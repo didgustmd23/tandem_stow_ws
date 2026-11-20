@@ -14,6 +14,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetDriveLock.srv"
   "msg/ActuationState.msg"
   "msg/LoadState.msg"
+  "msg/ControlAnomaly.msg"
   "msg/ReceiptEvent.msg"
   "msg/GroupTask.msg"
   "msg/GroupTaskList.msg"
