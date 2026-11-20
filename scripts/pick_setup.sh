@@ -52,7 +52,12 @@ fi
 bash scripts/mem_guard.sh &
 sleep 6
 echo "[준비] robot_1의 팔을 접는다"
-ros2 action send_goal /robot_1/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1
+# 목표 응답이 유실되면(Fast DDS에서 가끔 "Failed to send goal response (timeout)") send_goal이 끝없이 기다린다.
+# 시간 제한을 걸고 다시 보낸다(같은 자세라 여러 번 보내도 해가 없다).
+for PS_FOLD in 1 2 3; do
+  timeout 30 ros2 action send_goal /robot_1/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1 && break
+  echo "[준비] 팔 접기 응답이 없어 다시 보낸다 ($PS_FOLD/3)"
+done
 if [ $PS_DRIVE = 1 ]; then
   echo "[준비] 로봇마다 위치 추정·Nav2·정밀 정차 서버를 띄운다"
   # 한 대씩 띄우고 위치 추정(지도 서버 + AMCL)이 켜진 것을 로그로 확인한 뒤 다음으로 넘어간다.
@@ -85,15 +90,15 @@ import yaml; h = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['te
       && bash scripts/nav_ensure.sh "$r" \
       || { echo "[준비] $r의 주행 준비 실패"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1; }
     ros2 launch ts_docking docking.launch.py namespace:="$r" > "log/docking_$r.log" 2>&1 &
+    # 전원(모의 배터리 + 저전력 감시). 충전 자리는 대기 위치다. 시작 잔량은 환경 변수 TS_BATTERY_<robot_id>로 바꾼다(기본 100).
+    PS_BAT="TS_BATTERY_$r"
+    ros2 launch ts_power power.launch.py namespace:="$r" initial_percent:="${!PS_BAT:-100.0}" \
+      charger_x:="$PS_HX" charger_y:="$PS_HY" > "log/power_$r.log" 2>&1 &
   done
 else
   echo "[준비] robot_1을 정차 위치로 옮긴다"
   PS_MANIP_POSE='position: {x: -8.53, y: -1.6, z: 0.14}, orientation: {z: 1.0, w: 0.0}'
   [ $PS_DEST = 1 ] && PS_MANIP_POSE='position: {x: 8.30, y: -1.5, z: 0.14}, orientation: {z: 0.0, w: 1.0}'
-    # 전원(모의 배터리 + 저전력 감시). 충전 자리는 대기 위치다. 시작 잔량은 환경 변수 TS_BATTERY_<robot_id>로 바꾼다(기본 100).
-    PS_BAT="TS_BATTERY_$r"
-    ros2 launch ts_power power.launch.py namespace:="$r" initial_percent:="${!PS_BAT:-100.0}" \
-      charger_x:="$PS_HX" charger_y:="$PS_HY" > "log/power_$r.log" 2>&1 &
   gz service -s /world/tandem_warehouse/set_pose --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 3000 \
     --req "name: \"robot_1/robot\", $PS_MANIP_POSE" >/dev/null
 fi

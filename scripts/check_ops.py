@@ -174,7 +174,7 @@ for task_id in sorted(tasks):
 wrong = [f'{cid}={CORRIDOR.get(state, "?")}' for cid, (state, _) in sorted(corridors.items())
          if CORRIDOR.get(state, '?') != expect_corridor.get(cid, 'FREE')]
 print('[결과] 통로: ' + ', '.join(f'{cid} {CORRIDOR.get(state, "?")}' for cid, (state, _) in sorted(corridors.items()))
-      + (' — 기대한 대로' if not wrong else ' — 기대와 다름: ' + ', '.join(wrong)) + f'; 동시에 허가된 통로 수의 최대 {max_busy[0]}')
+      + (' — 판정하지 않음(로봇이 선 자리 그대로)' if any_corridor else ' — 기대한 대로' if not wrong else ' — 기대와 다름: ' + ', '.join(wrong)) + f'; 동시에 허가된 통로 수의 최대 {max_busy[0]}')
 ok = ok and (not wrong or any_corridor)
 retries = {}
 try:
@@ -232,9 +232,18 @@ for robot in ('robot_1', 'robot_2'):
     want = expect_lock.get(robot)
     if (want and want not in holders) or (not want and holders):
         print(f'[결과] {robot}의 잠금이 기대와 다르다(기대: {want or "없음"})'); ok = False
+# 대기 위치로 돌아왔다고 기록됐으면 실제로 거기 있는지 가제보의 위치로 확인한다. 작업 관리는 Nav2의 "도착" 보고만 믿는데,
+# 위치 추정이 어긋나면 엉뚱한 곳에 서서도 도착했다고 보고한다(실제로 그런 실행이 통과로 판정된 적이 있다).
+homes = {r: h for team in layout['teams'].values() for r, h in team['home'].items()}
+came_home = finished is not None and finished.get('returned_to') == 'home'
 for robot in ('robot_1', 'robot_2'):
     p = pose(f'{robot}/robot')
     if p:
-        print(f'[결과] {robot} 마지막 위치 ({p[0]:.2f}, {p[1]:.2f})')
+        away = math.hypot(p[0] - homes[robot][0], p[1] - homes[robot][1])
+        note = ''
+        if came_home:
+            note = f' — 대기 위치에서 {away:.2f} m' + ('' if away < 0.6 else ' (대기 위치가 아니다: 도착 보고와 실제가 다르다)')
+            ok = ok and away < 0.6
+        print(f'[결과] {robot} 마지막 위치 ({p[0]:.2f}, {p[1]:.2f}){note}')
 print('종합:', '통과' if ok else '실패')
 sys.exit(0 if ok else 1)
