@@ -122,6 +122,49 @@ RGB_RATE=${TS_RGB_RATE:-5.0}
     echo "[sim_fleet] RGB 카메라 주기 ${RGB_RATE} Hz 지정: $s"
   done
 ) &
+# 2D 라이다의 주기를 실행 중에 낮춘다(기본 10 Hz, 환경 변수 TS_LIDAR_RATE).
+# Clearpath의 Hokuyo 모델은 40 Hz로 고정돼 있고 설정 파일로 바꿀 수 없다. 주행·위치 추정·정밀 정차에는 10 Hz면 충분하다.
+# 낮추는 이유는 메모리다: WSL의 GPU 렌더링 드라이버(Mesa D3D12)가 라이다(gpu_lidar)를 한 번 그릴 때마다 메모리를
+# 조금씩(약 15 KB) 돌려주지 않아, 로봇 2대(라이다 4개 × 40 Hz)면 가제보 서버가 분당 약 370 MB씩 불어난다
+# (2026-11-20 측정: 월드만 0, 센서 없는 로봇 0, 카메라만 0, 라이다만 분당 79 MB, 같은 구성을 소프트웨어 렌더링으로 0).
+# 드라이버를 고칠 수는 없으니 그리는 횟수를 줄인다. 측정은 scripts/measure_gz_memory.sh.
+LIDAR_RATE=${TS_LIDAR_RATE:-10.0}
+(
+  # 모델에 들어간(urdf_enabled) 2D 라이다의 수
+  want=$(python3 -c "
+import sys, yaml
+print(sum(1 for r in sys.argv[1:] for l in yaml.safe_load(open('$TS_WS/robots/' + r + '/robot.yaml'))['sensors'].get('lidar2d', []) if l.get('urdf_enabled', True)))" "${ROBOTS[@]}")
+  [ "$want" -eq 0 ] && exit 0
+  for i in $(seq 1 60); do                       # 로봇 생성이 끝나 서비스가 나타날 때까지 기다린다
+    svcs=$(gz service -l 2>/dev/null | grep -E "/sensors/lidar2d_[0-9]+/scan/set_rate$")
+    [ "$(echo "$svcs" | grep -c .)" -ge "$want" ] && break
+    sleep 2
+  done
+  for s in $svcs; do
+    gz service -s "$s" --reqtype gz.msgs.Double --reptype gz.msgs.Empty --timeout 3000 --req "data: $LIDAR_RATE" >/dev/null 2>&1
+    echo "[sim_fleet] 라이다 주기 ${LIDAR_RATE} Hz 지정: $s"
+  done
+  # 2D 라이다 중계의 발행 큐 깊이를 바꾼다(환경 변수 TS_LIDAR_DEPTH. 지정하지 않으면 중계 프로그램 기본값 10 그대로).
+  # 중계 설정 파일(robots/<id>/sensors/config/lidar2d_N.yaml)은 로봇을 만들 때마다 Clearpath 생성기가 다시 쓰므로
+  # 고쳐 둘 수 없다. 그래서 생성기가 띄운 중계를 끝내고, 깊이 항목(publisher_queue)을 더한 설정으로 같은 이름의 중계를 다시 띄운다.
+  if [ -n "$TS_LIDAR_DEPTH" ]; then
+    for r in "${ROBOTS[@]}"; do
+      for cfg in "$TS_WS"/robots/"$r"/sensors/config/lidar2d_*.yaml; do
+        [ -f "$cfg" ] || continue
+        n=$(basename "$cfg" .yaml); new="$TS_WS/log/bridge_${r}_${n}.yaml"
+        { cat "$cfg"; echo "  publisher_queue: $TS_LIDAR_DEPTH"; } > "$new"
+        for pid in $(pgrep -x parameter_bridg); do
+          cmd=$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null)
+          case "$cmd" in *"__node:=${n}_gz_bridge"*"/$r/sensors"*) kill "$pid" 2>/dev/null ;; esac
+        done
+        ros2 run ros_gz_bridge parameter_bridge --ros-args -r __node:=${n}_gz_bridge -r __ns:=/$r/sensors \
+          -p use_sim_time:=true -p config_file:="$new" &
+        echo "[sim_fleet] 라이다 중계 발행 깊이 ${TS_LIDAR_DEPTH} 지정: /$r/sensors/$n/scan"
+      done
+    done
+    wait
+  fi
+) &
 if [ "$FEED" = true ]; then
   # 입고 상자를 유입 컨베이어로 흘려보내는 환경 장치
   python3 "$TS_WS/scripts/inbound_feeder.py" &
