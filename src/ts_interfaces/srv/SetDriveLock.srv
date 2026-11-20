@@ -1,0 +1,8 @@
+# 구동 잠금을 걸거나 푼다. 서버: 최종 구동 게이트(ts_executor/drive_gate), 로봇 namespace 아래 set_drive_lock.
+# 잠금은 주체(holder)별로 따로 관리한다: 한 주체가 풀어도 다른 주체의 잠금이 남아 있으면 구동은 잠긴 채다.
+# 응답은 "잠금을 기록했다"는 뜻일 뿐이다. 실제로 멈췄는지는 actuation_state의 motion으로 확인한다.
+string holder                    # 예: handover, protection:load
+bool locked
+---
+bool accepted
+string message

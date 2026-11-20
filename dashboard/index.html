@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TandemStow 통합 관제</title>
+<!--
+  TandemStow 통합 관제 화면. 중계 노드(ts_operations/dashboard_bridge)가 내주는 실제 운영 상태를 그린다.
+    /api/scene   창고 형상(가제보와 같은 상자들)   /api/layout  현장 배치   /api/state  작업·통로·로봇(0.2초마다)
+  읽기 전용이다. 화면에서 로봇이나 작업을 조작하지 않는다.
+  화면이 스스로 만들어 내는 값은 없다. 상자의 위치만은 작업 상태에서 추론해 그린다(작업대 / 적재함 / 선반).
+  로봇 팔의 움직임은 그리지 않는다(관절 상태를 받지 않는다).
+-->
+<style>
+:root{
+  --bg:#e8ecef; --card:#ffffff; --line:#e2e7eb; --ink:#17212b; --mute:#7d8a96; --soft:#f3f6f8;
+  --acc:#0f9d8a; --acc-soft:#dff4f0; --ok:#1f9d6b; --ok-soft:#e1f5ec; --info:#3b7de0; --info-soft:#e4edfb;
+  --warn:#d98a12; --warn-soft:#fdf1dc; --bad:#d9484a; --bad-soft:#fbe6e6;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,"D2Coding",monospace;
+  --sans:"Pretendard","Inter","Segoe UI","Malgun Gothic",sans-serif;
+  --sh:0 2px 10px #1b2a3a14,0 0 0 1px #1b2a3a0a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:linear-gradient(#eef1f4,#dfe5ea);color:var(--ink);font:13px/1.45 var(--sans)}
+button{font:inherit;color:inherit;cursor:pointer}
+.mono{font-family:var(--mono)}
+.scene{position:fixed;inset:0;cursor:grab}
+.scene canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.card{background:var(--card);border-radius:14px;box-shadow:var(--sh)}
+.top{position:fixed;left:0;right:0;top:0;height:52px;background:#fffffff2;backdrop-filter:blur(8px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 16px;z-index:5}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;margin-right:6px}
+.brand i{width:26px;height:26px;border-radius:8px;background:var(--acc);display:grid;place-items:center;color:#fff;font:800 11px var(--sans);font-style:normal}
+.sp{flex:1}
+.chip{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:6px 11px;font:12px var(--mono);display:flex;gap:7px;align-items:center;white-space:nowrap}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.kpis{position:fixed;left:14px;top:64px;display:flex;gap:10px;z-index:4}
+.kpi{padding:10px 12px;min-width:112px}
+.kpi h4{margin:0;font-size:11px;font-weight:500;color:var(--mute)}
+.kpi .v{font:700 19px var(--sans);letter-spacing:-.02em;line-height:1.2}.kpi .v small{font-size:11px;font-weight:500;color:var(--mute);margin-left:3px}
+.kpi .s{font-size:10.5px;color:var(--mute);margin-top:3px;white-space:nowrap}
+.acts{position:fixed;right:14px;top:64px;display:flex;gap:8px;align-items:center;z-index:4}
+.corr{background:#fff;border-radius:10px;box-shadow:var(--sh);padding:7px 11px;font:12px var(--mono);display:flex;gap:7px;align-items:center;white-space:nowrap}
+.corr i{width:9px;height:9px;border-radius:3px}
+.corr em{font-style:normal;color:var(--mute)}
+.tools{position:fixed;left:14px;top:50%;transform:translateY(-58%);display:flex;flex-direction:column;gap:2px;padding:5px;z-index:4}
+.tools button{width:36px;height:30px;border:0;background:none;border-radius:8px;font-size:14px;color:#4b5864}
+.tools button:hover{background:var(--soft)}
+.tools button.on{background:var(--acc-soft);color:var(--acc);font-weight:700}
+.tools hr{width:20px;border:0;border-top:1px solid var(--line);margin:3px auto}
+.tools button.v{font-size:10.5px;font-weight:600;white-space:nowrap}
+.lab{position:absolute;transform:translate(-50%,-100%);background:#fff;border-radius:7px;padding:2px 7px;font:10.5px var(--mono);white-space:nowrap;box-shadow:0 1px 4px #1b2a3a2a;pointer-events:none}
+.lab b{font-weight:600}.lab em{font-style:normal;color:var(--mute)}
+.banner{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:var(--bad);color:#fff;padding:12px 22px;border-radius:12px;font-weight:700;display:none;text-align:center;z-index:6;box-shadow:0 6px 24px #d9484a55}
+.banner small{display:block;font-weight:400;font-size:11px;opacity:.9}
+.dock{position:fixed;left:14px;bottom:14px;z-index:4;max-width:calc(100vw - 450px)}
+.route{padding:12px 14px 11px;min-width:0}
+.route .hd{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;white-space:nowrap}
+.route .hd small{margin-left:auto;font:11px var(--mono);color:var(--mute);font-weight:400;padding-left:16px}
+.nodes{display:flex}
+.nd{width:84px;flex:none;position:relative;text-align:center}
+.nd::before{content:"";position:absolute;left:-50%;right:50%;top:12px;height:2px;background:#dfe5ea}
+.nd:first-child::before{display:none}
+.nd.done::before,.nd.cur::before{background:var(--acc)}
+.nd .dot{position:relative;width:26px;height:26px;border-radius:50%;margin:0 auto;display:grid;place-items:center;background:#fff;border:2px solid #dfe5ea;font:600 9px var(--mono);color:var(--mute)}
+.nd.done .dot{background:var(--acc);border-color:var(--acc);color:#fff;font-size:12px}
+.nd.cur .dot{border-color:var(--acc);color:var(--ink);box-shadow:0 0 0 4px var(--acc-soft)}
+.nd.bad .dot{background:var(--bad);border-color:var(--bad);color:#fff}
+.nd b{display:block;font-size:11px;font-weight:600;margin-top:6px;white-space:nowrap}
+.nd small{font:10px var(--mono);color:var(--mute)}
+.nd:not(.done):not(.cur):not(.bad) b{color:var(--mute);font-weight:500}
+.list{position:fixed;right:14px;bottom:14px;width:420px;z-index:4;display:flex;flex-direction:column;max-height:min(48vh,400px)}
+.tabs{display:flex;gap:2px;padding:10px 10px 0;border-bottom:1px solid var(--line)}
+.tab{border:0;background:none;padding:5px 9px 9px;font-size:12px;color:var(--mute);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tab.on{color:var(--ink);font-weight:700;border-bottom-color:var(--acc)}
+.tab span{font:10.5px var(--mono);color:var(--mute);margin-left:4px;font-weight:400}
+.rows{overflow:auto;padding:4px 6px 6px}
+.row{display:flex;gap:10px;align-items:center;padding:7px 6px;border-radius:9px}
+.row .t{flex:1;min-width:0}
+.row .t b{display:block;font:600 12px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .t small{display:block;font-size:10.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .n{font:10.5px var(--mono);color:var(--mute);flex:none}
+.ico{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;color:#fff;font:700 11px var(--mono);flex:none}
+.pill{font:600 10px var(--mono);padding:3px 7px;border-radius:7px;white-space:nowrap;flex:none}
+.p-ok{background:var(--ok-soft);color:#187a53}.p-warn{background:var(--warn-soft);color:#9a5f08}
+.p-info{background:var(--info-soft);color:#2459ad}.p-bad{background:var(--bad-soft);color:#b02d30}.p-mute{background:#edf1f4;color:#66737f}
+.empty{padding:22px;text-align:center;color:var(--mute)}
+.note{position:fixed;left:50%;bottom:2px;transform:translateX(-50%);font-size:10px;color:#8794a0;z-index:3;white-space:nowrap}
+/* 좁은 창: 통로 표시는 지표 카드 아래로, 경로 카드는 목록 위로 올려 서로 겹치지 않게 한다 */
+@media (max-width:1280px){
+  .kpis{right:14px;flex-wrap:wrap;gap:8px}.kpi{min-width:0;flex:1 1 100px;padding:8px 10px}.kpi .s{display:none}
+  .acts{top:132px;left:14px;right:auto;flex-wrap:wrap}
+  .tools{top:calc(50% - 30px)}
+  .list{left:14px;right:14px;width:auto;max-height:26vh}
+  .dock{right:14px;max-width:none;bottom:calc(26vh + 24px)}
+  .route{overflow-x:auto}.nd{width:72px}
+  .note{display:none}
+}
+</style>
+</head>
+<body>
+<div class="scene" id="scene"><canvas id="cv"></canvas><div id="labels"></div></div>
+
+<header class="top">
+  <div class="brand"><i>TS</i>TandemStow 통합 관제 <span class="pill p-mute" id="live">연결 중</span></div>
+  <div class="sp"></div>
+  <div class="chip" title="시뮬레이션 시각"><i id="sysDot"></i><span id="sys">—</span> · <span id="clock">—</span></div>
+</header>
+
+<div class="kpis" id="kpis"></div>
+<div class="acts" id="corrs"></div>
+
+<div class="tools card" id="tools">
+  <button data-a="in" title="확대">＋</button><button data-a="out" title="축소">－</button>
+  <button data-a="l" title="왼쪽으로 회전">↺</button><button data-a="r" title="오른쪽으로 회전">↻</button>
+  <button data-a="home" title="처음 시점">⌂</button><hr>
+  <button class="v on" data-v="iso">3D</button><button class="v" data-v="side">측면</button><button class="v" data-v="top">상단</button><button class="v" data-v="plan">평면</button>
+</div>
+
+<div class="banner" id="banner">연결 끊김<small>중계 노드에서 상태를 받지 못하고 있다. 화면의 값은 마지막으로 받은 것이다</small></div>
+
+<div class="dock"><div class="card route" id="route"></div></div>
+
+<div class="card list">
+  <div class="tabs" id="tabs"></div>
+  <div class="rows" id="rows"></div>
+</div>
+<div class="note">로봇 위치는 위치 추정(AMCL + 주행 기록) 값 · 상자 위치는 작업 상태에서 추론 · 팔 동작은 표시하지 않음</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s), clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v)), lerp = (a, b, t) => a + (b - a) * t;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+/* ───────── 상태(모두 중계 노드에서 받은 값) ───────── */
+let layout = null, state = null, lastOk = 0, tab = "tasks", view = "iso", zoom = 1;
+const TEAM_COLOR = {team_1: 0xf0a020, team_2: 0x3b7de0}, TEAM_CSS = {team_1: "#f0a020", team_2: "#3b7de0"};
+// 적재함·선반의 자리 위치: src/ts_operations/ts_operations/site.py와 같은 값
+const TRAY_FORWARD = [0.15, 0, -0.15], TRAY_LATERAL = 0.10, TRAY_Z = 0.576, SHELF_LATERAL = [0, 0.15, -0.15], SHELF_INSET = 0.10, BOX = 0.10;
+const STEPS = [["입고 등록", "D"], ["배정 · 예약", "D"], ["싣기", "조작"], ["운송 · 통로", "D · 주행"], ["내려놓기", "조작"], ["완료 · 재고", "D"]];
+// 작업의 (상태, 단계) → 지금 진행 중인 단계 번호
+function stepIndex(t) {
+  if (t.state === "COMPLETED") return 6;
+  if (t.state === "QUEUED") return 1;
+  if (t.state === "ASSIGNED") return 2;
+  // RETRY_PENDING·FAILED는 멈춘 단계에 그대로 표시한다
+  return {LOAD: 2, LOADED: 3, TRANSPORT: 3, UNLOAD: 4, DONE: 6}[t.step] ?? 2;
+}
+
+/* ───────── 3D 장면 ───────── */
+const sceneEl = $("#scene");
+let renderer, scene, camera;
+const cam = {r: 52, az: -.5, el: .6, z: 1}, VIEWS = {iso: {r: 52, az: -.5, el: .6}, side: {r: 50, az: 0, el: .22}, top: {r: 54, az: 0, el: 1.15}, plan: {r: 62, az: 0, el: 1.555}};
+const HOME = JSON.parse(JSON.stringify(VIEWS)), TARGET = [-0.5, 0, -3.0];
+const robotMesh = {}, boxMesh = {}, corridorMesh = {}, labels = [];
+// 월드 좌표(x 동, y 북, z 위) → 화면 좌표(x, y 위, z = -y)
+const W = (x, y, z) => new THREE.Vector3(x, z, -y);
+function box(w, h, d, color, x, y, z, parent) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({color}));
+  m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; (parent || scene).add(m); return m;
+}
+function buildWarehouse(data) {
+  // 가제보와 같은 상자들을 색별로 한 번에 그린다
+  const unit = new THREE.BoxGeometry(1, 1, 1), m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+  for (const g of data.groups) {
+    const mat = new THREE.MeshLambertMaterial({color: new THREE.Color(g.color[0], g.color[1], g.color[2]), transparent: g.opacity < 1, opacity: g.opacity});
+    const inst = new THREE.InstancedMesh(unit, mat, g.boxes.length);
+    g.boxes.forEach(([sx, sy, sz, x, y, z], i) => { m4.compose(W(x, y, z), q, new THREE.Vector3(sx, sz, sy)); inst.setMatrixAt(i, m4); });
+    inst.castShadow = g.opacity >= 1; inst.receiveShadow = true; scene.add(inst);
+  }
+}
+function buildRobot(role, color) {
+  const g = new THREE.Group();
+  box(.99, .25, .67, 0xf2c230, 0, .26, 0, g);                                  // 차체(Husky)
+  box(.99, .03, .67, 0x2c2e34, 0, .40, 0, g);
+  [[-.26, .29], [.26, .29], [-.26, -.29], [.26, -.29]].forEach(([x, z]) => {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(.165, .165, .11, 18), new THREE.MeshLambertMaterial({color: 0x141518}));
+    w.rotation.x = Math.PI / 2; w.position.set(x, .165, z); w.castShadow = true; g.add(w);
+  });
+  box(.05, .06, .5, color, .5, .3, 0, g);                                      // 앞쪽 표시(팀 색)
+  if (role === "transport") {                                                  // 적재함
+    box(.30, .14, .30, 0x8a8d95, 0, .49, 0, g); box(.60, .02, .50, 0xf2a020, 0, .57, 0, g);
+    [.24, -.24].forEach(z => box(.60, .06, .02, 0xf2a020, 0, .61, z, g)); [.29, -.29].forEach(x => box(.02, .06, .50, 0xf2a020, x, .61, 0, g));
+  } else {                                                                     // 접은 팔(모양만)
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(.065, .075, .42, 14), new THREE.MeshLambertMaterial({color: 0x9aa3ad}));
+    col.position.set(.2, .62, 0); col.castShadow = true; g.add(col);
+    box(.42, .09, .09, 0x6f7a86, .0, .86, 0, g); box(.09, .30, .09, 0x6f7a86, -.2, .70, 0, g); box(.10, .12, .16, 0x2c2e34, -.2, .50, 0, g);
+  }
+  scene.add(g); return g;
+}
+function init3D() {
+  renderer = new THREE.WebGLRenderer({canvas: $("#cv"), antialias: true, alpha: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(30, 2, .1, 300);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xd8d4cc, .85));
+  const d = new THREE.DirectionalLight(0xffffff, .5); d.position.set(-9, 20, 12); d.castShadow = true; d.shadow.mapSize.set(2048, 2048);
+  Object.assign(d.shadow.camera, {left: -24, right: 24, top: 24, bottom: -24, near: 1, far: 70}); scene.add(d);
+  resize(); addEventListener("resize", resize);
+  let drag = null;
+  sceneEl.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; sceneEl.setPointerCapture(e.pointerId); });
+  sceneEl.addEventListener("pointermove", e => { if (!drag) return; const v = VIEWS[view]; v.az -= (e.clientX - drag[0]) * .006; v.el = clamp(v.el + (e.clientY - drag[1]) * .005, .1, 1.555); drag = [e.clientX, e.clientY]; });
+  sceneEl.addEventListener("pointerup", () => drag = null);
+  sceneEl.addEventListener("wheel", e => { zoom = clamp(zoom * (e.deltaY > 0 ? 1.1 : .9), .25, 1.8); e.preventDefault(); }, {passive: false});
+}
+function resize() { if (!renderer) return; const w = sceneEl.clientWidth, h = sceneEl.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+function addLabel(fn) { const el = document.createElement("div"); el.className = "lab"; $("#labels").appendChild(el); labels.push({el, fn}); }
+
+/* ───────── 배치에 딸린 것들: 통로 바닥 표시, 로봇, 라벨 ───────── */
+const CORR_COLOR = {FREE: 0x2fa56f, RESERVED: 0xf0a020, OCCUPIED: 0x3b7de0, BLOCKED_UNKNOWN: 0xd9484a};
+const CORR_CSS = {FREE: "#2fa56f", RESERVED: "#f0a020", OCCUPIED: "#3b7de0", BLOCKED_UNKNOWN: "#d9484a"};
+function buildDynamic() {
+  for (const [cid, c] of Object.entries(layout.corridors)) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(c.x_max - c.x_min, .014, 2 * c.half_width), new THREE.MeshBasicMaterial({color: CORR_COLOR.FREE, transparent: true, opacity: .0}));
+    m.position.copy(W((c.x_min + c.x_max) / 2, c.y, .012)); scene.add(m); corridorMesh[cid] = m;
+    addLabel(() => { const s = corridorState(cid); return {p: [(c.x_min + c.x_max) / 2, 1.3, -c.y], h: `<b>${cid}</b> <em>${s.state}${s.owner ? " · " + s.owner : ""}</em>`}; });
+  }
+  for (const [tid, team] of Object.entries(layout.teams)) {
+    for (const [role, rid] of [["manipulator", team.manipulator], ["transport", team.transport]]) {
+      robotMesh[rid] = buildRobot(role, TEAM_COLOR[tid] || 0x888888); robotMesh[rid].visible = false;
+      addLabel(() => { const r = robotOf(rid); if (!r || !r.localized) return null;
+        return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>`}; });
+    }
+  }
+}
+const corridorState = cid => (state && state.corridors.find(c => c.id === cid)) || {state: "—", owner: ""};
+const robotOf = rid => state && state.robots.find(r => r.id === rid);
+function teamTasks(tid) { return state ? state.tasks.filter(t => t.team === tid) : []; }
+function robotStatus(r) {
+  const c = state.corridors.find(c => c.owner === r.id);
+  if (c) return c.state === "OCCUPIED" ? `통로 ${c.id} 통과 중` : `통로 ${c.id} 허가 받음`;
+  const active = teamTasks(r.team).filter(t => t.state === "RUNNING");
+  if (!active.length) return "대기";
+  const step = active[0].step;
+  if (step === "LOAD" || step === "LOADED") return r.role === "manipulator" ? "싣는 중" : "적재 대기";
+  if (step === "UNLOAD") return r.role === "manipulator" ? "내려놓는 중" : "하역 대기";
+  return "운송 중";
+}
+// 상자 위치를 작업 상태에서 추론한다
+function boxPosition(t) {
+  const team = Object.values(layout.teams).find(x => x.dock === t.source);
+  if (!team) return null;
+  if (t.state === "COMPLETED" && t.destination) {
+    const [rack, level, index] = t.destination.split("/");
+    return [layout.rack_x - 0.40 + SHELF_INSET, layout.slots[rack].y + SHELF_LATERAL[+index], layout.shelf_top_z[+level.slice(1) - 1] + BOX / 2, 0];
+  }
+  if (t.state === "RUNNING" && ["LOADED", "TRANSPORT", "UNLOAD"].includes(t.step)) {
+    const carrier = robotOf(team.transport); if (!carrier) return null;
+    // 이번 회차에 실린 순서 = 적재함 자리 번호
+    const loaded = state.tasks.filter(x => x.team === t.team && x.destination.split("/")[0] === t.destination.split("/")[0] && x.state !== "QUEUED");
+    const i = Math.max(0, loaded.findIndex(x => x.id === t.id)) % 3, f = TRAY_FORWARD[i], l = -TRAY_LATERAL, c = Math.cos(carrier.yaw), s = Math.sin(carrier.yaw);
+    return [carrier.x + f * c - l * s, carrier.y + f * s + l * c, TRAY_Z, carrier.yaw];
+  }
+  if (t.state === "FAILED" || t.state === "CANCELED") return null;
+  return [layout.pick_x, team.dock_y, layout.table_top_z + BOX / 2, 0];               // 아직 작업대 위
+}
+
+/* ───────── 그리기 ───────── */
+function draw(dt) {
+  for (const k of ["r", "az", "el"]) cam[k] = lerp(cam[k], VIEWS[view][k], Math.min(1, dt * 5));
+  cam.z = lerp(cam.z, zoom, Math.min(1, dt * 8));
+  const ce = Math.cos(cam.el), rr = cam.r * cam.z;
+  camera.position.set(TARGET[0] + Math.sin(cam.az) * ce * rr, Math.sin(cam.el) * rr, TARGET[2] + Math.cos(cam.az) * ce * rr); camera.lookAt(TARGET[0], 0, TARGET[2]);
+  if (state && layout) {
+    for (const r of state.robots) { const m = robotMesh[r.id]; if (!m) continue; m.visible = r.localized;
+      // 받은 위치로 부드럽게 따라간다(0.2초마다 받는 값 사이를 메운다)
+      const p = W(r.x, r.y, 0); m.position.lerp(p, Math.min(1, dt * 10)); let e = r.yaw - m.rotation.y; e = Math.atan2(Math.sin(e), Math.cos(e)); m.rotation.y += e * Math.min(1, dt * 10); }
+    for (const [cid, m] of Object.entries(corridorMesh)) { const s = corridorState(cid).state; m.material.color.setHex(CORR_COLOR[s] ?? 0x999999); m.material.opacity = s === "FREE" ? .0 : .55; }
+    const seen = new Set();
+    for (const t of state.tasks) { const p = boxPosition(t); if (!p) continue; seen.add(t.object);
+      const m = boxMesh[t.object] || (boxMesh[t.object] = box(BOX, BOX, BOX, 0xc9a26b, 0, -5, 0));
+      m.visible = true; const target = W(p[0], p[1], p[2]); if (m.position.y < -1) m.position.copy(target); else m.position.lerp(target, Math.min(1, dt * 10)); m.rotation.y = p[3];
+      m.material.color.setHex(t.state === "COMPLETED" ? 0x4caf7a : 0xc9a26b); }
+    for (const [id, m] of Object.entries(boxMesh)) if (!seen.has(id)) m.visible = false;
+  }
+  renderer.render(scene, camera);
+  const w = sceneEl.clientWidth, h = sceneEl.clientHeight, v = new THREE.Vector3();
+  for (const l of labels) { const o = state && layout ? l.fn() : null; if (!o) { l.el.style.display = "none"; continue; }
+    v.set(o.p[0], o.p[1], o.p[2]).project(camera); l.el.style.display = ""; l.el.style.left = (v.x * .5 + .5) * w + "px"; l.el.style.top = (-v.y * .5 + .5) * h + "px"; l.el.innerHTML = o.h; }
+}
+const pill = (t, c) => `<span class="pill p-${c}">${esc(t)}</span>`;
+const TASK_PILL = {QUEUED: ["대기", "mute"], ASSIGNED: ["배정", "info"], RUNNING: ["진행", "warn"], RETRY_PENDING: ["재시도", "bad"], COMPLETED: ["완료", "ok"], FAILED: ["실패", "bad"], CANCELED: ["취소", "mute"]};
+const RETRY_KO = {reobserve: "재관측", grasp: "집기", motion: "팔 동작", place: "놓기", dock: "정차", reroute: "통로 변경"};
+const STEP_KO = {LOAD: "싣는 중", LOADED: "실림", TRANSPORT: "운송 중", UNLOAD: "내려놓는 중", DONE: "선반에 놓임"};
+const mmss = s => { const m = Math.floor(s / 60); return String(m).padStart(2, "0") + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
+
+function renderUI() {
+  const alive = Date.now() - lastOk < 2500;
+  $("#live").textContent = alive ? "실시간" : state ? "연결 끊김" : "연결 중"; $("#live").className = "pill " + (alive ? "p-ok" : state ? "p-bad" : "p-mute");
+  $("#banner").style.display = state && !alive ? "block" : "none";
+  if (!state || !layout) return;
+  const T = state.tasks, count = s => T.filter(t => t.state === s).length;
+  const slots = Object.values(layout.teams).reduce((n, team) => n + team.slots.length * SHELF_LATERAL.length, 0);
+  const failed = count("FAILED"), blocked = state.corridors.filter(c => c.state === "BLOCKED_UNKNOWN").length;
+  $("#sys").textContent = failed || blocked ? "확인 필요" : "정상 운영"; $("#sysDot").style.background = failed || blocked ? "var(--bad)" : "var(--ok)";
+  $("#clock").textContent = "시뮬레이션 " + mmss(state.sim_time);
+  $("#kpis").innerHTML = [["대기", count("QUEUED"), "입고됐고 아직 싣지 않음"], ["진행", count("ASSIGNED") + count("RUNNING"), "배정 · 싣기 · 운송 · 내려놓기"],
+    ["완료", count("COMPLETED"), "선반에 놓인 것이 확인됨"], ["실패", failed, failed ? "사람이 확인해야 한다" : "없음"], ["선반 재고", count("COMPLETED"), `자리 ${slots}곳 중`]]
+    .map(([h, v, s]) => `<div class="card kpi"><h4>${h}</h4><div class="v">${v}<small>${h === "선반 재고" ? "/ " + slots : "건"}</small></div><div class="s">${s}</div></div>`).join("");
+  $("#corrs").innerHTML = state.corridors.map(c => `<div class="corr"><i style="background:${CORR_CSS[c.state] || "#999"}"></i>${esc(c.id)} <em>${esc(c.state)}${c.owner ? " · " + esc(c.owner) : ""}</em></div>`).join("")
+    || `<div class="corr"><em>통로 상태 없음(작업 관리가 떠 있지 않다)</em></div>`;
+  // 경로 카드: 진행 중인 작업들(없으면 가장 최근 작업)
+  const active = T.filter(t => ["ASSIGNED", "RUNNING", "RETRY_PENDING"].includes(t.state)), shown = active.length ? active : T.slice(-1);
+  $("#route").innerHTML = shown.length ? shown.map(t => { const k = stepIndex(t), bad = t.state === "FAILED";
+    return `<div class="hd"><span class="ico" style="background:${TEAM_CSS[t.team] || "#9aa3ad"};width:22px;height:22px;font-size:9px">${esc((t.team || "—").replace("team_", "T"))}</span>${esc(t.id)} · ${esc(t.object)}
+      ${t.state === "RETRY_PENDING" ? pill("복구 중 · " + t.message, "bad") : t.state === "FAILED" ? pill("실패", "bad") : ""}<small>${esc(t.source)} → ${esc(t.destination || "목적지 미정")}</small></div>
+      <div class="nodes" style="margin-bottom:${shown.length > 1 ? 12 : 0}px">${STEPS.map(([n, who], i) => `<div class="nd ${i < k ? "done" : i === k ? (bad ? "bad" : "cur") : ""}"><div class="dot">${i < k ? "✓" : i + 1}</div><b>${n}</b><small>${who}</small></div>`).join("")}</div>`; }).join("")
+    : `<div class="empty">등록된 작업이 없다. 상자가 입고되면 여기에 진행 단계가 나온다</div>`;
+  renderList();
+}
+function renderList() {
+  const T = state.tasks, tabs = [["tasks", "작업", T.length], ["robots", "로봇", state.robots.filter(r => r.localized).length], ["stock", "선반", T.filter(t => t.state === "COMPLETED").length], ["log", "기록", state.events.length]];
+  $("#tabs").innerHTML = tabs.map(([k, n, c]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${n}<span>${c}</span></button>`).join("");
+  let rows = "";
+  if (tab === "tasks") rows = T.slice().reverse().map(t => { const [label, cls] = TASK_PILL[t.state] || [t.state, "mute"];
+    return `<div class="row"><div class="t"><b>${esc(t.id)} · ${esc(t.object)}</b><small>${esc(t.source)} → ${esc(t.destination || "—")} · ${esc(t.team || "팀 미배정")}${t.message ? " · " + esc(t.message) : ""}</small></div>
+      <span class="n">${esc(STEP_KO[t.step] || "")}</span>${pill(label, cls)}</div>`; }).join("");
+  else if (tab === "robots") rows = state.robots.map(r => `<div class="row"><span class="ico" style="background:${TEAM_CSS[r.team] || "#9aa3ad"}">${esc(r.id.replace("robot_", "R"))}</span>
+      <div class="t"><b>${esc(r.id)} · ${r.role === "manipulator" ? "조작" : "운송"}</b><small>${r.localized ? `(${r.x.toFixed(2)}, ${r.y.toFixed(2)}) · ${(r.yaw * 180 / Math.PI).toFixed(0)}°` : "위치 추정 없음(떠 있지 않다)"}</small></div>
+      ${pill(r.localized ? robotStatus(r) : "없음", r.localized ? "info" : "mute")}</div>`).join("");
+  else if (tab === "stock") { const all = []; for (const team of Object.values(layout.teams)) for (const rack of team.slots) for (let i = 0; i < SHELF_LATERAL.length; i++) all.push(`${rack}/L2/${i}`);
+    rows = all.map(id => { const done = T.find(t => t.destination === id && t.state === "COMPLETED"), res = T.find(t => t.destination === id && t.state !== "COMPLETED");
+      return `<div class="row"><div class="t"><b>${esc(id)}</b><small>${done ? esc(done.object) + " · " + esc(done.id) : res ? "예약: " + esc(res.id) + " (" + esc(res.object) + ")" : "비어 있음"}</small></div>${pill(done ? "재고" : res ? (res.state === "FAILED" ? "예약 유지(실패)" : "예약") : "빈 자리", done ? "ok" : res ? (res.state === "FAILED" ? "bad" : "warn") : "mute")}</div>`; }).join(""); }
+  else rows = state.events.slice().reverse().map(e => { const t = new Date(e.wall_time * 1000).toLocaleTimeString("ko-KR", {hour12: false});
+    const text = e.kind === "task" ? `${e.task_id} ${e.object} → ${e.state} ${e.step || ""}${e.message ? " — " + e.message : ""}` : e.kind === "corridor" ? `통로 ${e.corridor} → ${e.state}${e.owner ? " (" + e.owner + ", " + e.grant + ")" : ""}`
+      : e.kind === "receipt" ? `입고 사건 ${e.receipt} (${e.object}, ${e.station}) → ${e.task_id} 등록` : e.kind === "inventory" ? `재고 갱신: ${e.slot} ← ${e.object}` : e.kind === "trip_done" ? `회차 끝 (${e.returned_to === "home" ? "대기 위치로 복귀" : "입고 도크로 복귀"})`
+      : e.kind === "team_stopped" ? `팀 ${e.team} 정지` : e.kind === "start" ? "작업 관리 시작"
+      : e.kind === "retry" ? `${e.task_id || e.robot} 추가 시도: ${RETRY_KO[e.what] || e.what} ${e.used}/${e.limit}${e.corridor ? " (통로 " + e.corridor + ")" : ""}`
+      : e.kind === "station_hold" ? `입고 지점 ${e.station} 보류 — ${e.reason}` : e.kind;
+    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
+  $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;
+}
+
+/* ───────── 조작(시점·탭) ───────── */
+$("#tools").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.v) { view = b.dataset.v; document.querySelectorAll("#tools .v").forEach(x => x.classList.toggle("on", x === b)); return; }
+  const v = VIEWS[view], a = b.dataset.a;
+  if (a === "in") zoom = clamp(zoom * .85, .25, 1.8); if (a === "out") zoom = clamp(zoom * 1.18, .25, 1.8);
+  if (a === "l") v.az -= .3; if (a === "r") v.az += .3; if (a === "home") { Object.assign(v, HOME[view]); zoom = 1; } });
+$("#tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { tab = b.dataset.t; if (state && layout) renderList(); } });
+
+/* ───────── 시작 ───────── */
+async function poll() {
+  try { const r = await fetch("/api/state", {cache: "no-store"}); if (r.ok) { state = await r.json(); lastOk = Date.now(); } } catch (e) { /* 끊기면 마지막 값을 그대로 둔다 */ }
+  setTimeout(poll, 200);
+}
+async function start() {
+  init3D();
+  let last = performance.now();
+  (function frame(now) { const dt = Math.min(.05, (now - last) / 1000); last = now; draw(dt); requestAnimationFrame(frame); })(last);
+  setInterval(renderUI, 250);       // 카드·목록은 그리기 주기와 따로 갱신한다(창이 가려져 그리기가 멈춰도 값은 최신으로)
+  try {
+    const [sceneData, layoutData] = await Promise.all([fetch("/api/scene").then(r => r.json()), fetch("/api/layout").then(r => r.json())]);
+    buildWarehouse(sceneData); layout = layoutData; buildDynamic();
+  } catch (e) { $("#route").innerHTML = `<div class="empty">창고 형상을 받지 못했다: ${esc(e.message)}</div>`; }
+  poll();
+}
+start();
+</script>
+</body>
+</html>

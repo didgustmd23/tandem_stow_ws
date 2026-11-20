@@ -1,0 +1,56 @@
+# 물체 하나를 집거나 놓는다. 서버: 조작 로봇의 조작 노드(ts_manipulation), 로봇 namespace 아래 manipulate_object.
+# 설계 7.5절 ManipulateObject의 현재 구현 범위다. 배정·예산·lease·후보 선호도 필드는 해당 계층을 만들 때 추가한다.
+# enum의 0은 "값이 채워지지 않음"으로 남겨 두고 쓰지 않는다.
+
+uint8 OPERATION_PICK = 1     # 집기: 끝나면 물체를 든 채 집은 곳 위에 멈춘다
+uint8 OPERATION_PLACE = 2    # 놓기: 끝나면 팔을 접는다
+uint8 OPERATION_STOW = 3     # 팔만 접는다(target_pose는 보지 않는다). 실패 뒤 다음 시도를 깨끗한 자세에서 시작할 때 쓴다
+
+string task_id               # 작업 ID(기록용, 서버는 해석하지 않는다)
+string object_id             # 물품 ID(기록용)
+uint8 operation
+# 물체 중심 위치. frame_id는 로봇 차체 기준(base_link)이어야 하며 다른 좌표계는 거절한다. 자세(orientation)는 아직 쓰지 않는다.
+#   PICK, use_perception = false : 집을 물체의 중심
+#   PICK, use_perception = true  : 물체가 있을 것으로 예상하는 지점(이 위에서 카메라로 관측해 실제 위치를 정한다)
+#   PLACE                        : 물체를 놓았을 때 물체 중심이 올 지점
+geometry_msgs/PoseStamped target_pose
+bool use_perception
+# use_perception = true 일 때 쓴다: 물체를 놓을(PLACE) 또는 꺼낼(PICK) 용기(운송 로봇의 적재함)의 예상 자세.
+#   위치는 용기 바닥 윗면의 중심, 방향은 용기의 길이 방향. frame_id는 base_link여야 한다.
+#   서버는 집게 카메라로 용기의 실제 자세를 재고, target_pose를 "예상 용기에 대한 상대 위치"로 해석해
+#   실제 용기의 같은 자리로 옮겨서 놓거나 집는다. PICK에서는 물체 자체를 다시 찾지 않는다(놓아 둔 자리를 믿는다).
+#   PLACE + 인식에는 반드시 있어야 한다. PICK + 인식에서 비워 두면(frame_id 빈 문자열) 물체를 직접 찾는다.
+geometry_msgs/PoseStamped container_pose
+# 물체 위에서 접근을 시작하는 높이(m). 0이면 서버 기본값. 위 공간이 낮거나 팔이 멀리 뻗어야 하는 곳
+# (선반 등)에서 기본값으로는 닿지 않을 때 줄여서 준다.
+float32 approach_height_m
+---
+uint8 STATUS_SUCCEEDED = 1
+uint8 STATUS_FAILED = 2      # 단계 하나가 실패해 그 자리에서 멈췄다
+uint8 STATUS_CANCELED = 3    # 취소 요청을 받아 단계 사이에서 멈췄다
+uint8 STATUS_REJECTED = 4    # Goal이 잘못됐거나 다른 Goal을 수행 중이라 시작하지 않았다
+
+uint16 ERROR_NONE = 1
+uint16 ERROR_BAD_GOAL = 2
+uint16 ERROR_BUSY = 3
+uint16 ERROR_MOTION = 4          # 팔 경로 계획 또는 실행 실패
+uint16 ERROR_GRIPPER = 5
+uint16 ERROR_NO_DETECTION = 6    # 제한 시간 안에 인식 결과가 없었다
+uint16 ERROR_GRASP_FAILED = 7    # 집고 들어 올렸는데 집게에 물체가 없다(헛집기·놓침), 또는 보유 여부를 확인하지 못했다
+
+# 공구(집게)가 지금 물체를 물고 있는가. 서버가 집게 위치로 확인한 사실만 담는다.
+uint8 HOLDING_UNKNOWN = 1        # 확인하지 못했다. 받는 쪽은 이 값을 "비었다"로 해석하면 안 된다
+uint8 HOLDING_YES = 2
+uint8 HOLDING_NO = 3
+
+uint8 status
+uint16 error_code
+string message                   # 실패한 단계 등 사람이 읽을 설명
+uint8 tool_holding
+uint32 attempt_count             # 물리 시도 수(현재는 Goal당 1회, 재시도 없음)
+geometry_msgs/PoseStamped object_pose   # 실제로 집거나 놓은 물체 중심(PICK + 인식이면 인식된 위치)
+geometry_msgs/PoseStamped container_pose   # PLACE + 인식일 때 카메라로 잰 용기 자세. 그 밖에는 비어 있다(frame_id 빈 문자열)
+string failed_phase              # 실패했을 때 멈춘 단계(아래 phase와 같은 이름). 성공이면 빈 문자열
+---
+string phase                     # OBSERVE, DETECT, OPEN, CARRY, APPROACH, DESCEND, GRASP, LIFT, VERIFY, RELEASE, RETREAT, RETRACT, STOW
+float32 progress_ratio                 # 0~1, 끝난 단계 수 / 전체 단계 수

@@ -1,0 +1,44 @@
+# 가까이 와 있는 로봇을 목표 자세에 정밀하게 세운다. 서버: 각 로봇의 정밀 정차 노드(ts_docking), 로봇 namespace 아래 dock_at_pose.
+# Nav2로 목표 뒤쪽의 접근 시작점까지 온 다음에 부른다. 서버는 목표 자세를 지나는 직선(접근선)을 따라 저속으로 들어간다.
+# 설계의 배정·통로 허가·실행 허용 검사 필드는 해당 계층을 만들 때 추가한다.
+# enum의 0은 "값이 채워지지 않음"으로 남겨 두고 쓰지 않는다.
+
+string task_id                 # 작업 ID(기록용, 서버는 해석하지 않는다)
+string location_id             # 등록 지점 ID(기록용)
+# 정차할 차체 기준점(base_link)의 자세. frame_id는 map이어야 하며 다른 좌표계는 거절한다.
+geometry_msgs/PoseStamped target_pose
+# 정차 기준선(선택): 지점에 고정된 곧은 수직면의 양 끝점 2개(map 기준, z는 쓰지 않는다). 전방 라이다에 직선으로 보여야 한다.
+#   주면 서버는 라이다로 이 면을 찾아 그에 대한 차체 위치를 재고, 그 값으로 정차한다(지도 위치 추정 오차의 영향을 받지 않는다).
+#   비우면 위치 추정(map→base_link)만으로 정차한다. 점이 1개이거나 3개 이상이면 거절한다.
+geometry_msgs/Point[] reference_edge
+float32 position_tolerance_m     # 접근선 방향·옆 방향 각각의 허용 오차(m). 0이면 서버 기본값
+float32 yaw_tolerance_rad          # 방향 허용 오차(rad). 0이면 서버 기본값
+---
+uint8 STATUS_SUCCEEDED = 1
+uint8 STATUS_FAILED = 2
+uint8 STATUS_CANCELED = 3
+uint8 STATUS_REJECTED = 4
+
+uint16 ERROR_NONE = 1
+uint16 ERROR_BAD_GOAL = 2
+uint16 ERROR_BUSY = 3
+uint16 ERROR_BAD_START = 4       # 시작 위치가 접근선에서 너무 멀거나 목표를 이미 많이 지나쳤다
+uint16 ERROR_NO_POSE = 5         # 위치 추정(map→base_link)이 없거나 오래됐다
+uint16 ERROR_TOLERANCE = 6       # 보정 횟수 안에 허용 오차로 들어오지 못했다
+uint16 ERROR_TIMEOUT = 7
+uint16 ERROR_NO_REFERENCE = 8    # 정차 기준선을 라이다에서 찾지 못했다
+
+uint8 status
+uint16 error_code
+string message
+# 멈춘 뒤의 오차. 기준선을 준 경우 라이다로 잰 값, 아니면 위치 추정(map→base_link) 기준이다.
+# 어느 쪽이든 서버가 본 값이며 재는 방법 자체의 오차는 포함하지 않는다.
+float32 along_error_m              # 접근선 방향: 양수면 목표에 못 미침(m)
+float32 cross_error_m              # 옆 방향: 양수면 접근선의 왼쪽(m)
+float32 yaw_error_rad                # rad
+uint32 correction_count          # 뒤로 물러나 다시 들어온 횟수
+---
+string phase                     # ALIGN, APPROACH, FINAL_YAW, SETTLE, BACKOFF
+float32 along_error_m
+float32 cross_error_m
+float32 yaw_error_rad

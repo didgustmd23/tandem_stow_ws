@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<!-- robot_1 집게의 물체 감지 센서: 집게 손바닥에서 손가락 사이로 곧게 내다보는 한 줄기 거리 센서.
+     집게가 물체를 물고 있으면 바로 앞(몇 cm)에 물체 윗면이 잡히고, 비어 있으면 먼 거리가 나온다.
+     집은 뒤 "정말 물고 있는가"를 확인하는 데 쓴다(src/ts_perception/ts_perception/hand_monitor.py).
+
+     왜 따로 달았나: 집게 관절 위치로는 가릴 수 없고(닫는 목표가 상자 폭에 맞춰져 있어 빈 집게도 같은 위치까지
+     닫힌다), 집게 카메라는 0.3 m보다 가까운 것을 재지 못해 물고 있는 상자가 보이지 않는다.
+     실제 그리퍼에서도 손바닥의 근접 센서로 물체 유무를 본다. 설계의 "공구 중앙 근접 거리 센서"에 해당한다.
+
+     위치: 공구 기준점(tool0)에서 공구 축을 따라 0.12 m(집게 패드 중심 0.20 m보다 8 cm 안쪽), 축에서 옆으로 3.5 cm.
+     공구 축 방향을 본다. 폭 0.10 m 상자를 물면 상자 윗면까지 약 4 cm다. 표준 부품이 없어 직접 넣은 부분이다(개발 초깃값). -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <link name="grip_sensor_link">
+    <inertial>
+      <mass value="0.01"/>
+      <inertia ixx="0.000001" ixy="0" ixz="0" iyy="0.000001" iyz="0" izz="0.000001"/>
+    </inertial>
+  </link>
+
+  <joint name="grip_sensor_joint" type="fixed">
+    <parent link="arm_0_tool0"/>
+    <child link="grip_sensor_link"/>
+    <!-- 센서의 x축(보는 방향)이 공구의 z축을 향하게 돌린다 -->
+    <!-- x로 3.5 cm 비켜 단다: 손가락은 y 방향으로 닫히고 패드 폭이 x로 ±1.4 cm라, 축 정중앙에 달면 빈 집게를
+         닫았을 때 맞닿은 손가락 끝이 광선을 가려 물체를 문 것과 같은 거리(약 5 cm)가 나왔다. -->
+    <origin xyz="0.035 0 0.12" rpy="0 -1.5708 0"/>
+  </joint>
+
+  <gazebo reference="grip_sensor_link">
+    <sensor name="grip_sensor" type="gpu_lidar">
+      <topic>robot_1/sensors/grip_sensor/scan</topic>
+      <gz_frame_id>grip_sensor_link</gz_frame_id>
+      <update_rate>10</update_rate>
+      <always_on>1</always_on>
+      <visualize>false</visualize>
+      <lidar>
+        <scan>
+          <horizontal>
+            <samples>1</samples>
+            <resolution>1</resolution>
+            <min_angle>0</min_angle>
+            <max_angle>0</max_angle>
+          </horizontal>
+        </scan>
+        <range>
+          <min>0.01</min>
+          <max>1.0</max>
+          <resolution>0.001</resolution>
+        </range>
+      </lidar>
+    </sensor>
+  </gazebo>
+</robot>

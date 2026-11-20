@@ -1,0 +1,8 @@
+# SLAM(slam_toolbox)으로 작성한 지도. scripts/make_map.sh 가 생성한다. 원점은 월드 원점과 같게 시작했다.
+image: tandem_warehouse_slam.pgm
+mode: trinary
+resolution: 0.050
+origin: [-13.081, -7.602, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

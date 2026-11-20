@@ -1,0 +1,130 @@
+#!/bin/bash
+# 창고 월드에 여러 로봇을 띄운다.
+# 사용: scripts/sim_fleet.sh [--headless] [--no-feed] [robot_1 robot_2 ...]   (기본: robot_1 robot_2)
+#   --no-feed  입고 상자 유입 장치를 띄우지 않는다
+#
+# Clearpath의 robot_spawn.launch.py는 launch 프로세스 하나에 로봇 한 대를 전제로 한다
+# (한 launch에 두 번 넣으면 생성기 단계의 설정값이 섞인다). 그래서 가제보 1개와
+# 로봇별 spawn launch를 각각 별도 프로세스로 띄우고, 이 스크립트가 함께 종료시킨다.
+source "$(dirname "$0")/env.sh"
+WORLD=tandem_warehouse
+HEADLESS=false
+FEED=true
+ROBOTS=()
+for a in "$@"; do
+  case "$a" in
+    --headless) HEADLESS=true ;;
+    --no-feed) FEED=false ;;
+    *) ROBOTS+=("$a") ;;
+  esac
+done
+[ ${#ROBOTS[@]} -eq 0 ] && ROBOTS=(robot_1 robot_2)
+[ -f "$TS_WS/worlds/$WORLD.sdf" ] || python3 "$TS_WS/scripts/make_world.py" || exit 1
+mkdir -p "$TS_WS/log"
+
+# 로봇의 시작 위치(x y yaw)를 배치 파일의 home 항목에서 읽는다
+pose_of() {
+  python3 - "$TS_WS/worlds/$WORLD.layout.yaml" "$1" <<'EOF'
+import sys, yaml
+layout = yaml.safe_load(open(sys.argv[1]))
+for team in layout['teams'].values():
+    if sys.argv[2] in team['home']:
+        print(*team['home'][sys.argv[2]]); break
+else:
+    sys.exit(f'{sys.argv[2]}의 시작 위치가 배치 파일에 없다')
+EOF
+}
+
+PIDS=()
+cleanup() {
+  trap - INT TERM EXIT
+  for p in "${PIDS[@]}"; do kill -INT "$p" 2>/dev/null; done
+  sleep 4
+  pkill -9 -f "gz sim" 2>/dev/null
+  for p in "${PIDS[@]}"; do kill -9 "$p" 2>/dev/null; done
+  exit 0
+}
+trap cleanup INT TERM EXIT
+
+# 가제보가 로봇 메시(package://)와 월드 메시를 찾는 경로
+CP_GZ=$(ros2 pkg prefix clearpath_gz)/share/clearpath_gz
+export GZ_SIM_RESOURCE_PATH="$TS_WS/worlds:$CP_GZ/meshes:$(echo "$AMENT_PREFIX_PATH" | sed 's#:#/share:#g')/share"
+
+if [ "$HEADLESS" = true ]; then
+  # --headless-rendering(EGL)은 WSL에서 CPU 렌더링으로 떨어지므로 쓰지 않는다
+  MODE="-s"
+else
+  # 창 설정: Clearpath 기본 설정을 바탕으로 창을 화면 가운데에 두고 창고 전체가 보이는 시점으로 시작한다.
+  # 창 위치 지정은 X11에서만 적용되므로 Qt가 X11(xcb)을 쓰게 한다.
+  export QT_QPA_PLATFORM=xcb
+  GUI_CFG="$TS_WS/log/gui.config"
+  python3 "$TS_WS/scripts/make_gui_config.py" "$CP_GZ/config/gui.config" "$GUI_CFG" || exit 1
+  MODE="--gui-config $GUI_CFG"
+fi
+ros2 launch ros_gz_sim gz_sim.launch.py gz_args:="$TS_WS/worlds/$WORLD.sdf -r -v 3 $MODE" &
+PIDS+=($!)
+ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
+  --ros-args -r __node:=clock_bridge &
+PIDS+=($!)
+sleep 6
+for r in "${ROBOTS[@]}"; do
+  # 시작 위치는 배치 파일의 home 값. 환경 변수 TS_POSE_<robot_id>="x y yaw" 로 바꿀 수 있다
+  # (지도 작성 때 로봇을 월드 원점에 두어 SLAM 지도 좌표가 월드 좌표와 일치하게 하는 데 쓴다).
+  ov="TS_POSE_$r"
+  if [ -n "${!ov}" ]; then read -r X Y YAW <<<"${!ov}"; else read -r X Y YAW <<<"$(pose_of "$r")" || exit 1; fi
+  echo "[sim_fleet] $r 생성: x=$X y=$Y yaw=$YAW"
+  ros2 launch clearpath_gz robot_spawn.launch.py setup_path:="$TS_WS/robots/$r/" world:=$WORLD \
+    use_sim_time:=true x:=$X y:=$Y yaw:=$YAW &
+  PIDS+=($!)
+  sleep 5
+done
+# 집게의 물체 감지 센서(robots/<id>/grip_sensor.urdf.xacro)가 있는 로봇은 그 측정값을 ROS로 중계한다.
+# Clearpath 생성기는 직접 넣은 센서의 중계를 만들어 주지 않는다.
+for r in "${ROBOTS[@]}"; do
+  if grep -q "grip_sensor" "$TS_WS/robots/$r/robot.yaml"; then
+    ros2 run ros_gz_bridge parameter_bridge "/$r/sensors/grip_sensor/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
+      --ros-args -r __node:=grip_sensor_bridge -r __ns:=/$r &
+    PIDS+=($!)
+  fi
+done
+# 적재함의 자리별 감지 광선(robots/<id>/tray.urdf.xacro)이 있는 로봇은 그 측정값을 ROS로 중계한다.
+for r in "${ROBOTS[@]}"; do
+  if grep -q "load_beam" "$TS_WS/robots/$r/tray.urdf.xacro" 2>/dev/null; then
+    ros2 run ros_gz_bridge parameter_bridge \
+      "/$r/sensors/load_beam_0/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
+      "/$r/sensors/load_beam_1/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
+      "/$r/sensors/load_beam_2/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
+      --ros-args -r __node:=load_beam_bridge -r __ns:=/$r &
+    PIDS+=($!)
+  fi
+done
+# 최종 구동 게이트(src/ts_executor): 주행 명령(cmd_vel_request)이 차체(cmd_vel)로 나가기 전의 마지막 관문.
+# 로봇이 있는 동안 늘 떠 있어야 한다(Nav2와 정밀 정차 서버는 cmd_vel_request로만 낸다).
+for r in "${ROBOTS[@]}"; do
+  ros2 run ts_executor drive_gate --ros-args -r __ns:=/$r &
+  PIDS+=($!)
+done
+# RGB 카메라(FLIR Blackfly)의 주기를 실행 중에 지정한다.
+# Clearpath의 Blackfly 모델은 가제보 센서에 주기 설정이 빠져 있어, 그대로 두면 시뮬레이션
+# 매 단계(초당 약 333번)마다 영상을 그려 실시간 배율이 0.1 밑으로 떨어진다.
+# 표준 모델 파일은 고치지 않고, 가제보의 set_rate 서비스로 맞춘다.
+RGB_RATE=${TS_RGB_RATE:-5.0}
+(
+  want=$(grep -l "model: flir_blackfly" $(printf "$TS_WS/robots/%s/robot.yaml " "${ROBOTS[@]}") 2>/dev/null | wc -l)
+  [ "$want" -eq 0 ] && exit 0
+  for i in $(seq 1 60); do                       # 로봇 생성이 끝나 서비스가 나타날 때까지 기다린다
+    svcs=$(gz service -l 2>/dev/null | grep -E "/sensors/camera_[0-9]+/image/set_rate$")
+    [ "$(echo "$svcs" | grep -c .)" -ge "$want" ] && break
+    sleep 2
+  done
+  for s in $svcs; do
+    gz service -s "$s" --reqtype gz.msgs.Double --reptype gz.msgs.Empty --timeout 3000 --req "data: $RGB_RATE" >/dev/null 2>&1
+    echo "[sim_fleet] RGB 카메라 주기 ${RGB_RATE} Hz 지정: $s"
+  done
+) &
+if [ "$FEED" = true ]; then
+  # 입고 상자를 유입 컨베이어로 흘려보내는 환경 장치
+  python3 "$TS_WS/scripts/inbound_feeder.py" &
+  PIDS+=($!)
+fi
+wait

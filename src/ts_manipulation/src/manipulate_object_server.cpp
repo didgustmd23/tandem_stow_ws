@@ -1,0 +1,873 @@
+// 조작 액션 서버: 물체 하나를 집거나 놓는다 (UR5e + Robotiq 2F-140, MoveIt).
+//
+// 로봇 namespace 아래 manipulate_object 액션(ts_interfaces/action/ManipulateObject)을 제공한다.
+// 노드는 계속 떠 있고 move_group·집게 연결을 한 번만 맺는다. Goal마다 노드를 새로 띄우던 때는
+// 막 시작한 노드의 관절 상태가 불완전해 첫 동작이 거부되는 일이 있었다.
+//
+// 좌표는 모두 로봇 차체 기준(base_link)의 물체 중심 위치다. 위에서 아래로 접근해 잡는다.
+//
+// 동작(operation)별 단계:
+//   PICK   [관측 자세로 이동 → 인식 결과 대기]* → 집게 열기 → 집을 곳 위로 이동 → 직선 하강
+//          → 집게 닫기 → 직선 상승               (* use_perception일 때만)
+//   PLACE  운반 자세로 이동 → 놓을 곳 위로 직선 이동 → 직선 하강 → 집게 열기 → 직선 상승
+//          → 운반 자세로 직선 후퇴 → 접은 자세
+// 한 단계라도 실패하면 그 자리에서 멈추고 실패 결과를 낸다(다음 동작을 추측으로 이어가지 않는다).
+// 취소 요청은 단계와 단계 사이에서만 반영한다(움직이는 도중에 끊지 않는다).
+// 한 번에 Goal 하나만 수행하며, 수행 중에 온 Goal은 거절한다.
+//
+// 보유 판정: 들어 올린 뒤 집게 손바닥의 감지 센서로 물체를 물고 있는지 확인한다(VERIFY 단계). 물고 있지 않으면 집게를 열고
+// 물러난 뒤 GRASP_FAILED로 끝낸다. 결과의 tool_holding은 확인된 사실만 담고, 확인하지 못하면 UNKNOWN이다.
+//
+// 현재 범위의 한계:
+//   - 설계 7.5절의 배정·예산·lease·후보 선호도는 아직 없다. Goal을 받으면 바로 실행한다.
+//   - 작업대·적재함을 MoveIt 계획 장면에 넣지 않았다. 자유 이동 구간은 물체 위 approach_height에서만 한다.
+//   - 보유 판정은 손바닥 앞에 물체가 있는지만 본다. 비뚤게 물린 것이나 다른 물체를 문 것은 구분하지 못한다.
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <control_msgs/action/gripper_command.hpp>
+#include <geometry_msgs/msg/pose.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <moveit/move_group_interface/move_group_interface.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/utils.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_ros/buffer.h>
+#include <ts_interfaces/action/manipulate_object.hpp>
+
+using GripperCommand = control_msgs::action::GripperCommand;
+using ManipulateObject = ts_interfaces::action::ManipulateObject;
+using GoalHandle = rclcpp_action::ServerGoalHandle<ManipulateObject>;
+using moveit::planning_interface::MoveGroupInterface;
+
+class ManipulationServer
+{
+public:
+  explicit ManipulationServer(const rclcpp::Node::SharedPtr & node)
+  : node_(node), log_(node->get_logger())
+  {
+    group_ = param<std::string>("planning_group", "arm_0");
+    ee_link_ = param<std::string>("ee_link", "arm_0_tool0");
+    base_frame_ = param<std::string>("base_frame", "base_link");
+    stow_state_ = param<std::string>("stow_state", "stow");
+    gripper_action_ = param<std::string>("gripper_action", "arm_0_gripper_controller/gripper_cmd");
+    // 관측 지점에서 tool0까지의 높이. 관측 지점이 팔 받침에서 0.65 m일 때 0.55는 도달 한계에 가까워 0.50으로 둔다.
+    observe_height_ = param<double>("observe_height", 0.50);
+    detection_timeout_ = param<double>("detection_timeout", 15.0);
+    // 집을 때 공구의 방향(공구 x축이 차체 x축과 이루는 각). 집게는 180도 돌려도 같으므로 0과 π는 잡는 모양이 같다.
+    // π로 두는 이유: 집게 카메라가 공구의 y축 쪽에 달려 있는데, π일 때 그쪽이 차체의 왼쪽(운송 로봇이 서는 쪽)이다.
+    // 0으로 두면 적재함을 볼 때 손목을 180도 돌려야 하고, 그 동작의 경로 계획이 자주 실패했다.
+    grasp_yaw_ = param<double>("grasp_yaw", M_PI);
+    tcp_offset_ = param<double>("tcp_offset", 0.20);            // tool0에서 집게 패드 중심까지(개발 초깃값)
+    // 물체 위에서 접근을 시작하는 높이. 0.12면 든 상자의 밑면이 적재함 테두리(높이 0.06 m)를 약 7 cm 위로 넘는다.
+    // 더 높이면 적재함의 먼 자리(팔 받침에서 0.71 m 이상)는 팔이 닿지 않는다(0.20에서 역기구학 해 없음을 확인).
+    approach_height_ = param<double>("approach_height", 0.12);
+    carry_radius_ = param<double>("carry_radius", 0.45);        // 운반 자세: 팔 받침에서의 수평 거리(개발 초깃값)
+    carry_lift_ = param<double>("carry_lift", 0.15);            // 운반 자세: 접근 높이보다 더 올리는 높이(개발 초깃값)
+    carry_max_tool_z_ = param<double>("carry_max_tool_z", 0.99); // 운반 자세의 tool0 높이 상한(차체 기준, 개발 초깃값)
+    gripper_open_ = param<double>("gripper_open", 0.0);        // 집게 관절 위치: 0 = 완전히 벌림
+    gripper_grasp_ = param<double>("gripper_grasp", 0.26);      // 폭 0.10 m 상자를 무는 위치(개발 초깃값)
+    gripper_effort_ = param<double>("gripper_effort", 40.0);
+    // 집게가 이 위치보다 덜 닫혀 있으면 벌어진 것으로 본다(시작할 때 "물고 있지 않다"를 확정하는 데 쓴다)
+    gripper_group_ = param<std::string>("gripper_group", "arm_0_gripper");
+    gripper_holding_min_ = param<double>("gripper_holding_min", 0.05);
+    gripper_holding_margin_ = param<double>("gripper_holding_margin", 0.004);
+    inject_grasp_failures_ = param<int>("inject_grasp_failures", 0);   // 시험용: 처음 N번의 집기를 헛집기로 만든다
+    velocity_scale_ = param<double>("velocity_scale", 0.3);
+
+    detection_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
+      "perception/box_pose", 10, [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        detection_ = *msg;
+        detection_wall_time_ = std::chrono::steady_clock::now();
+      });
+    // 보유 판정: 집게 감지 센서의 결과
+    verify_holding_ = param<bool>("verify_holding", true);       // false면 확인하지 않고 물었다고 가정한다(측정·시험용)
+    in_hand_sub_ = node_->create_subscription<std_msgs::msg::Bool>(
+      "perception/in_hand", 10, [this](std_msgs::msg::Bool::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        in_hand_ = msg->data;
+        in_hand_wall_time_ = std::chrono::steady_clock::now();
+      });
+    // 적재함 인식: 예상 자세를 보내면(tray_hint) 인식 노드가 실제 자세를 돌려준다(tray_pose)
+    tray_observe_radius_ = param<double>("tray_observe_radius", 0.45);   // 관측 자세: 팔 받침에서의 수평 거리(개발 초깃값)
+    tray_observe_height_ = param<double>("tray_observe_height", 0.60);   // 관측 자세: 용기 바닥에서 tool0까지의 높이(개발 초깃값)
+    tray_hint_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>("perception/tray_hint", 10);
+    tray_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
+      "perception/tray_pose", 10, [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        tray_ = *msg;
+        tray_wall_time_ = std::chrono::steady_clock::now();
+      });
+  }
+
+  ~ManipulationServer()
+  {
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+  }
+
+  // move_group과 집게 서버에 연결한 뒤 액션 서버를 연다. 노드가 돌고 있는 상태에서 불러야 한다.
+  bool start()
+  {
+    // move_group의 namespace를 명시한다. MoveGroupInterface는 노드의 namespace를 따르지 않고,
+    // 지정하지 않으면 최상위 경로(/move_action)에서 서버를 찾는다(로봇별 namespace에서는 연결 실패).
+    // 기본값은 서버를 무한정 기다리므로 제한 시간을 두고, 아직 안 떠 있으면 다시 시도한다.
+    while (rclcpp::ok() && !arm_) {
+      try {
+        arm_ = std::make_shared<MoveGroupInterface>(
+          node_, MoveGroupInterface::Options(group_, "robot_description", node_->get_namespace()),
+          std::shared_ptr<tf2_ros::Buffer>(), rclcpp::Duration::from_seconds(30.0));
+      } catch (const std::exception & e) {
+        RCLCPP_WARN(log_, "move_group에 아직 연결하지 못했다(다시 시도): %s", e.what());
+      }
+    }
+    if (!arm_) {
+      return false;
+    }
+    arm_->setPoseReferenceFrame(base_frame_);
+    arm_->setEndEffectorLink(ee_link_);
+    arm_->setMaxVelocityScalingFactor(velocity_scale_);
+    arm_->setMaxAccelerationScalingFactor(velocity_scale_);
+    arm_->setPlanningTime(5.0);
+    arm_->setNumPlanningAttempts(5);
+
+    gripper_ = rclcpp_action::create_client<GripperCommand>(node_, gripper_action_);
+    while (rclcpp::ok() && !gripper_->wait_for_action_server(std::chrono::seconds(10))) {
+      RCLCPP_WARN(log_, "집게 액션 서버를 기다린다: %s", gripper_action_.c_str());
+    }
+    if (!rclcpp::ok()) {
+      return false;
+    }
+
+    if (!armBase()) {
+      RCLCPP_WARN(log_, "팔 받침 위치를 아직 구하지 못했다(관절 상태 미수신). 첫 동작 때 다시 구한다");
+    }
+    // 시작할 때의 보유 상태: 집게가 벌어져 있으면 물고 있지 않다. 그 밖에는 알 수 없다.
+    if (const auto position = gripperPosition(); position && *position < gripper_holding_min_) {
+      holding_ = ManipulateObject::Result::HOLDING_NO;
+    }
+    server_ = rclcpp_action::create_server<ManipulateObject>(
+      node_, "manipulate_object",
+      [this](const rclcpp_action::GoalUUID &, ManipulateObject::Goal::ConstSharedPtr goal) {
+        return handleGoal(*goal);
+      },
+      [this](const std::shared_ptr<GoalHandle>) {
+        RCLCPP_INFO(log_, "취소 요청을 받았다 — 현재 단계가 끝나면 멈춘다");
+        return rclcpp_action::CancelResponse::ACCEPT;
+      },
+      [this](const std::shared_ptr<GoalHandle> handle) {
+        if (worker_.joinable()) {
+          worker_.join();          // 앞 Goal의 스레드는 이미 끝나 있다(busy_가 false일 때만 수락하므로)
+        }
+        worker_ = std::thread([this, handle] {execute(handle);});
+      });
+    RCLCPP_INFO(log_, "조작 액션 서버 준비됨: %s/manipulate_object (계획 그룹 %s)",
+      node_->get_namespace(), group_.c_str());
+    return true;
+  }
+
+private:
+  enum class Outcome {kDone, kFailed, kCanceled};
+
+  struct Step
+  {
+    const char * phase;
+    const char * what;
+    uint16_t error;                  // 이 단계가 실패했을 때의 오류 코드
+    std::function<bool()> action;
+  };
+
+  template<typename T>
+  T param(const std::string & name, const T & fallback)
+  {
+    if (!node_->has_parameter(name)) {
+      node_->declare_parameter<T>(name, fallback);
+    }
+    return node_->get_parameter(name).get_value<T>();
+  }
+
+  rclcpp_action::GoalResponse handleGoal(const ManipulateObject::Goal & goal)
+  {
+    const auto & p = goal.target_pose.pose.position;
+    const bool is_stow = goal.operation == ManipulateObject::Goal::OPERATION_STOW;
+    if (!is_stow && goal.operation != ManipulateObject::Goal::OPERATION_PICK &&
+      goal.operation != ManipulateObject::Goal::OPERATION_PLACE)
+    {
+      RCLCPP_ERROR(log_, "Goal 거절: 알 수 없는 operation %u", goal.operation);
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (!is_stow && goal.target_pose.header.frame_id != base_frame_) {
+      RCLCPP_ERROR(log_, "Goal 거절: target_pose의 좌표계가 %s가 아니다: '%s'", base_frame_.c_str(),
+        goal.target_pose.header.frame_id.c_str());
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (!is_stow && (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))) {
+      RCLCPP_ERROR(log_, "Goal 거절: target_pose에 유한하지 않은 값이 있다");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (!std::isfinite(goal.approach_height_m) || goal.approach_height_m < 0.0f) {
+      RCLCPP_ERROR(log_, "Goal 거절: approach_height_m가 음수이거나 유한하지 않다");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    // 용기를 보고 자리를 정하는 경우: 놓기 + 인식에는 반드시, 집기 + 인식에는 container_pose를 줬을 때
+    if (goal.use_perception && (goal.operation == ManipulateObject::Goal::OPERATION_PLACE ||
+      !goal.container_pose.header.frame_id.empty()))
+    {
+      const auto & c = goal.container_pose.pose;
+      const double q_norm = std::sqrt(c.orientation.x * c.orientation.x + c.orientation.y * c.orientation.y +
+          c.orientation.z * c.orientation.z + c.orientation.w * c.orientation.w);
+      if (goal.container_pose.header.frame_id != base_frame_ || !std::isfinite(c.position.x + c.position.y + c.position.z) ||
+        !(std::fabs(q_norm - 1.0) < 0.01))
+      {
+        RCLCPP_ERROR(log_, "Goal 거절: container_pose가 없거나 잘못됐다(%s 기준, 방향 포함이어야 한다)",
+          base_frame_.c_str());
+        return rclcpp_action::GoalResponse::REJECT;
+      }
+    }
+    if (busy_.exchange(true)) {
+      RCLCPP_ERROR(log_, "Goal 거절: 다른 Goal을 수행 중이다");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+  }
+
+  void execute(const std::shared_ptr<GoalHandle> handle)
+  {
+    const auto goal = handle->get_goal();
+    const bool is_pick = goal->operation == ManipulateObject::Goal::OPERATION_PICK;
+    const bool is_stow = goal->operation == ManipulateObject::Goal::OPERATION_STOW;
+    const char * operation_name = is_stow ? "STOW" : is_pick ? "PICK" : "PLACE";
+    const auto & t = goal->target_pose.pose.position;
+    RCLCPP_INFO(log_, "Goal 시작: %s, 작업 '%s', 물품 '%s', 목표 (%.3f, %.3f, %.3f)%s",
+      operation_name, goal->task_id.c_str(), goal->object_id.c_str(), t.x, t.y, t.z,
+      !goal->use_perception ? "" :
+      !goal->container_pose.header.frame_id.empty() ? " — 카메라로 용기를 보고 위치 보정" : " — 카메라 인식으로 위치 결정");
+
+    // 물체 중심. PICK + 인식이면 DETECT 단계가 인식된 위치로 바꾼다(뒤 단계는 실행 시점의 값을 쓴다).
+    std::vector<double> object = {t.x, t.y, t.z};
+    const double approach = goal->approach_height_m > 0.0f ? goal->approach_height_m : approach_height_;
+    // 용기(적재함)를 카메라로 보고 그 안의 자리를 정하는 경우
+    const bool via_container = goal->use_perception && !goal->container_pose.header.frame_id.empty();
+    const auto above = [&] {return toolDown(object[0], object[1], object[2] + approach);};
+    const auto at = [&] {return toolDown(object[0], object[1], object[2]);};
+    const uint16_t motion = ManipulateObject::Result::ERROR_MOTION;
+    const uint16_t gripper = ManipulateObject::Result::ERROR_GRIPPER;
+
+    std::optional<geometry_msgs::msg::Pose> carry;     // 단계들이 실행 시점에 참조하므로 여기서 선언한다
+    std::optional<geometry_msgs::msg::PoseStamped> measured_container;
+    std::vector<Step> steps;
+    if (is_stow) {
+      // 팔만 접는다. 작업 관리가 실패 뒤 복구할 때, 다음 시도를 깨끗한 자세에서 시작하려고 부른다.
+      steps.push_back({"STOW", "접은 자세로 복귀", motion, [&] {return moveToNamed(stow_state_);}});
+    } else if (is_pick && via_container) {
+      // 용기에서 꺼내기: 용기를 보고 자리를 정한 뒤, 놓을 때와 같은 길(운반 자세 → 곧게 진입)로 들어가 집고
+      // 같은 길로 나온다. 끝나면 물체를 든 채 운반 자세(용기 바깥의 높은 곳)에 멈춘다.
+      steps.push_back({"OBSERVE", "용기 관측 자세로 이동", motion, [&] {
+            const auto pose = containerObservePose(goal->container_pose.pose);
+            return pose && moveTo(*pose);
+          }});
+      steps.push_back({"DETECT", "용기 인식 결과 대기", ManipulateObject::Result::ERROR_NO_DETECTION,
+          [&] {return waitForContainer(goal->container_pose, object, measured_container);}});
+      steps.push_back({"OPEN", "집게 열기", gripper, [&] {return release();}});
+      steps.push_back({"CARRY", "운반 자세로 이동", motion, [&] {
+            carry = carryPose(object, approach);
+            return !carry || moveTo(*carry);
+          }});
+      steps.push_back({"APPROACH", "집을 곳 위로 이동", motion,
+          [&] {return carry ? moveStraight(above()) : moveTo(above());}});
+      steps.push_back({"DESCEND", "직선 하강", motion, [&] {return moveStraight(at());}});
+      steps.push_back({"GRASP", "집게 닫기", gripper, [&] {return grasp();}});
+      steps.push_back({"LIFT", "직선 상승", motion, [&] {return moveStraight(above());}});
+      steps.push_back({"VERIFY", "보유 확인", ManipulateObject::Result::ERROR_GRASP_FAILED, [&] {return verifyHolding();}});
+      steps.push_back({"RETRACT", "운반 자세로 후퇴", motion, [&] {return !carry || moveStraight(*carry);}});
+    } else if (is_pick) {
+      if (goal->use_perception) {
+        // 관측 자세: 예상 지점 바로 위에서 공구가 아래를 향한다(tool0 높이 = 지점 높이 + observe_height).
+        steps.push_back({"OBSERVE", "관측 자세로 이동", motion,
+            [&] {return moveTo(toolDownAt(t.x, t.y, t.z + observe_height_));}});
+        steps.push_back({"DETECT", "상자 인식 결과 대기", ManipulateObject::Result::ERROR_NO_DETECTION,
+            [&] {return waitForDetection(object);}});
+      }
+      steps.push_back({"OPEN", "집게 열기", gripper, [&] {return release();}});
+      steps.push_back({"APPROACH", "집을 곳 위로 이동", motion, [&] {return moveTo(above());}});
+      steps.push_back({"DESCEND", "직선 하강", motion, [&] {return moveStraight(at());}});
+      steps.push_back({"GRASP", "집게 닫기", gripper, [&] {return grasp();}});
+      steps.push_back({"LIFT", "직선 상승", motion, [&] {return moveStraight(above());}});
+      steps.push_back({"VERIFY", "보유 확인", ManipulateObject::Result::ERROR_GRASP_FAILED, [&] {return verifyHolding();}});
+    } else {
+      // 놓을 곳으로 곧장 돌아가면 팔이 놓을 곳 주변(적재함 안)을 낮게 쓸고 지나가, 먼저 놓아 둔 상자를
+      // 밀어낸다(실제로 관찰했다). 그래서 놓을 곳과 같은 방향의 더 가깝고 높은 "운반 자세"까지 먼저 돌고,
+      // 거기서 놓을 곳 위로 곧게 들어갔다가 같은 길로 나온다. 놓을 곳이 팔에 가까우면 운반 자세를 생략한다.
+      //
+      // 인식으로 놓을 때는 그 앞에 용기(적재함)를 먼저 본다: 용기 쪽으로 카메라를 향한 높은 관측 자세로 가서
+      // 용기의 실제 자세를 받고, 놓을 곳을 실제 용기의 같은 자리로 옮긴다(DETECT가 object를 바꾼다).
+      if (goal->use_perception) {
+        steps.push_back({"OBSERVE", "용기 관측 자세로 이동", motion, [&] {
+              const auto pose = containerObservePose(goal->container_pose.pose);
+              return pose && moveTo(*pose);
+            }});
+        steps.push_back({"DETECT", "용기 인식 결과 대기", ManipulateObject::Result::ERROR_NO_DETECTION,
+            [&] {return waitForContainer(goal->container_pose, object, measured_container);}});
+      }
+      steps.push_back({"CARRY", "운반 자세로 이동", motion, [&] {
+            carry = carryPose(object, approach);   // 놓을 곳이 정해진 뒤에 계산한다
+            return !carry || moveTo(*carry);
+          }});
+      steps.push_back({"APPROACH", "놓을 곳 위로 이동", motion,
+          [&] {return carry ? moveStraight(above()) : moveTo(above());}});
+      steps.push_back({"DESCEND", "직선 하강", motion, [&] {return moveStraight(at());}});
+      steps.push_back({"RELEASE", "집게 열기", gripper, [&] {return release();}});
+      steps.push_back({"RETREAT", "직선 상승", motion, [&] {return moveStraight(above());}});
+      steps.push_back({"RETRACT", "운반 자세로 후퇴", motion, [&] {return !carry || moveStraight(*carry);}});
+      steps.push_back({"STOW", "접은 자세로 복귀", motion, [&] {return moveToNamed(stow_state_);}});
+    }
+
+    auto result = std::make_shared<ManipulateObject::Result>();
+    result->status = ManipulateObject::Result::STATUS_SUCCEEDED;
+    result->error_code = ManipulateObject::Result::ERROR_NONE;
+    result->attempt_count = 1;
+    Outcome outcome = Outcome::kDone;
+    auto feedback = std::make_shared<ManipulateObject::Feedback>();
+    for (size_t i = 0; i < steps.size(); ++i) {
+      if (handle->is_canceling()) {
+        outcome = Outcome::kCanceled;
+        result->status = ManipulateObject::Result::STATUS_CANCELED;
+        result->message = std::string(steps[i].what) + " 단계 앞에서 취소로 멈췄다";
+        break;
+      }
+      feedback->phase = steps[i].phase;
+      feedback->progress_ratio = static_cast<float>(i) / static_cast<float>(steps.size());
+      handle->publish_feedback(feedback);
+      RCLCPP_INFO(log_, "[단계 %zu/%zu] %s", i + 1, steps.size(), steps[i].what);
+      if (!steps[i].action()) {
+        outcome = Outcome::kFailed;
+        result->status = ManipulateObject::Result::STATUS_FAILED;
+        result->error_code = steps[i].error;
+        result->message = std::string(steps[i].what) + " 단계 실패";
+        result->failed_phase = steps[i].phase;
+        RCLCPP_ERROR(log_, "[단계 %zu/%zu] %s 실패 — 중단", i + 1, steps.size(), steps[i].what);
+        break;
+      }
+    }
+
+    // 집다가 실패했을 때의 보유 상태를 정한다. 확인할 수 없으면 "알 수 없음"으로 두고, 추측으로 채우지 않는다.
+    if (outcome == Outcome::kFailed && is_pick) {
+      const std::string & phase = result->failed_phase;
+      if (phase == "VERIFY" && holding_ == ManipulateObject::Result::HOLDING_NO) {
+        // 헛집기로 확인됐다: 물체는 제자리에 남았다. 집게를 열고, 용기에서 꺼내던 중이면 바깥으로 물러나 둔다.
+        RCLCPP_WARN(log_, "집지 못했다(집게에 물체 없음). 집게를 열고 물러난다");
+        moveGripper(gripper_open_);
+        if (carry) {
+          moveStraight(*carry);
+        }
+      } else if (phase == "GRASP" || phase == "LIFT" || phase == "RETRACT") {
+        const auto has = gripperHasObject();
+        holding_ = !has ? ManipulateObject::Result::HOLDING_UNKNOWN : *has ? ManipulateObject::Result::HOLDING_YES : ManipulateObject::Result::HOLDING_NO;
+      }
+    }
+    result->tool_holding = holding_;
+
+    result->object_pose.header.frame_id = base_frame_;
+    result->object_pose.header.stamp = node_->now();
+    result->object_pose.pose.position.x = object[0];
+    result->object_pose.pose.position.y = object[1];
+    result->object_pose.pose.position.z = object[2];
+    result->object_pose.pose.orientation.w = 1.0;
+    if (measured_container) {
+      result->container_pose = *measured_container;
+    }
+
+    // busy_를 먼저 풀어야 결과를 받은 쪽이 곧바로 보낸 다음 Goal이 거절되지 않는다
+    busy_ = false;
+    if (outcome == Outcome::kDone) {
+      feedback->progress_ratio = 1.0f;
+      handle->publish_feedback(feedback);
+      handle->succeed(result);
+      RCLCPP_INFO(log_, "Goal 완료: %s", operation_name);
+    } else if (outcome == Outcome::kCanceled) {
+      handle->canceled(result);
+      RCLCPP_WARN(log_, "Goal 취소됨: %s", result->message.c_str());
+    } else {
+      handle->abort(result);
+      RCLCPP_ERROR(log_, "Goal 실패: %s", result->message.c_str());
+    }
+  }
+
+  // 팔 받침(계획 그룹의 첫 링크)의 위치, 차체 기준. 차체에 고정돼 있어 변하지 않으므로 한 번 구해 두고 쓴다.
+  // 구하려면 관절 상태를 한 번은 받아야 한다. 매번 새로 구했을 때는, 부하로 관절 상태가 잠깐 늦은 순간에
+  // 관측 자세를 계산하지 못해 동작이 다시 시도해 보지도 않고 실패했다.
+  std::optional<Eigen::Vector3d> armBase()
+  {
+    if (!arm_base_ && arm_->getPlanningFrame() == base_frame_) {
+      for (int attempt = 0; attempt < 3 && !arm_base_; ++attempt) {
+        if (const auto current = arm_->getCurrentState(5.0)) {
+          const auto * group = current->getJointModelGroup(group_);
+          arm_base_ = current->getGlobalLinkTransform(group->getLinkModelNames().front()).translation();
+        }
+      }
+    }
+    return arm_base_;
+  }
+
+  // 용기를 내려다보는 관측 자세. 팔 받침에서 용기 중심 쪽으로 tray_observe_radius 떨어진 곳, 용기 바닥에서
+  // tray_observe_height 위에 공구를 둔다. 공구의 y축(카메라가 7.5 cm 치우쳐 달린 쪽이자 영상의 넓은 쪽 시야
+  // ±43도의 방향)이 용기의 길이 방향을 따르도록 돌린다. 집게가 든 상자는 카메라 반대쪽 절반을 가리므로,
+  // 보이는 것은 가까운 긴 변의 절반과 카메라 쪽 짧은 변 하나다. 사각형을 맞추는 데는 그것으로 충분하다.
+  // (카메라를 용기 쪽으로 향하게 했을 때는 짧은 변 둘이 좁은 쪽 시야 ±29도의 가장자리에 걸려 일부만 보였고,
+  //  그 때문에 길이 방향 위치가 10 mm 치우쳤다.)
+  std::optional<geometry_msgs::msg::Pose> containerObservePose(const geometry_msgs::msg::Pose & container)
+  {
+    const auto arm_base = armBase();
+    if (!arm_base) {
+      return std::nullopt;
+    }
+    const Eigen::Vector3d & base = *arm_base;
+    const double azimuth = std::atan2(container.position.y - base.y(), container.position.x - base.x());
+    // 공구 y축 = (sin yaw, -cos yaw). yaw = az 이면 용기를 바라보는 방향의 오른쪽(= 용기의 길이 방향)이다.
+    return toolDownAt(base.x() + std::cos(azimuth) * tray_observe_radius_,
+             base.y() + std::sin(azimuth) * tray_observe_radius_,
+             container.position.z + tray_observe_height_, azimuth);
+  }
+
+  // 관측 자세에 도착한 뒤 예상 자세를 인식 노드에 보내고, 새로 들어온 용기 자세를 기다린다.
+  // 받으면 놓을 곳(object)을 "예상 용기에 대한 상대 위치"로 풀어 실제 용기의 같은 자리로 옮긴다.
+  bool waitForContainer(
+    const geometry_msgs::msg::PoseStamped & expected, std::vector<double> & object,
+    std::optional<geometry_msgs::msg::PoseStamped> & measured)
+  {
+    rclcpp::sleep_for(std::chrono::milliseconds(1500));       // 팔이 안착할 때까지
+    const auto arrived = std::chrono::steady_clock::now();
+    const auto deadline = arrived + std::chrono::duration<double>(detection_timeout_);
+    while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
+      auto hint = expected;
+      hint.header.stamp = node_->now();
+      tray_hint_pub_->publish(hint);                          // 인식 노드가 늦게 떠도 받도록 계속 보낸다
+      {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        if (tray_ && tray_wall_time_ > arrived && tray_->header.frame_id == base_frame_) {
+          const double yaw0 = tf2::getYaw(expected.pose.orientation);
+          const double yaw1 = tf2::getYaw(tray_->pose.orientation);
+          // 예상 용기 좌표에서 본 놓을 곳
+          const double dx = object[0] - expected.pose.position.x, dy = object[1] - expected.pose.position.y;
+          const double ox = std::cos(yaw0) * dx + std::sin(yaw0) * dy;
+          const double oy = -std::sin(yaw0) * dx + std::cos(yaw0) * dy;
+          const double nx = tray_->pose.position.x + std::cos(yaw1) * ox - std::sin(yaw1) * oy;
+          const double ny = tray_->pose.position.y + std::sin(yaw1) * ox + std::cos(yaw1) * oy;
+          RCLCPP_INFO(log_, "인식된 용기 (%.3f, %.3f, %.1f도): 예상과의 차이 (%+.3f, %+.3f) m, %+.1f도 → 놓을 곳을 "
+            "(%.3f, %.3f)에서 (%.3f, %.3f)로 옮긴다", tray_->pose.position.x, tray_->pose.position.y,
+            yaw1 * 180.0 / M_PI, tray_->pose.position.x - expected.pose.position.x,
+            tray_->pose.position.y - expected.pose.position.y, (yaw1 - yaw0) * 180.0 / M_PI,
+            object[0], object[1], nx, ny);
+          object[0] = nx;
+          object[1] = ny;
+          measured = *tray_;
+          return true;
+        }
+      }
+      rclcpp::sleep_for(std::chrono::milliseconds(200));
+    }
+    RCLCPP_ERROR(log_, "%.0f초 안에 용기 인식 결과가 오지 않았다", detection_timeout_);
+    return false;
+  }
+
+  // tool0를 (x, y, tool0_z)에 두고 공구 z축이 아래를 향하게 한 자세. yaw를 주지 않으면 집는 방향(grasp_yaw)이다.
+  geometry_msgs::msg::Pose toolDownAt(double x, double y, double tool0_z) const
+  {
+    return toolDownAt(x, y, tool0_z, grasp_yaw_);
+  }
+
+  geometry_msgs::msg::Pose toolDownAt(double x, double y, double tool0_z, double yaw) const
+  {
+    tf2::Quaternion q;
+    q.setRPY(M_PI, 0.0, yaw);
+    geometry_msgs::msg::Pose pose;
+    pose.position.x = x;
+    pose.position.y = y;
+    pose.position.z = tool0_z;
+    pose.orientation = tf2::toMsg(q);
+    return pose;
+  }
+
+  // 물체 중심 (x, y, z)를 위에서 잡는 tool0 자세: 물체보다 tcp_offset만큼 위.
+  geometry_msgs::msg::Pose toolDown(double x, double y, double z) const
+  {
+    return toolDownAt(x, y, z + tcp_offset_);
+  }
+
+  // 놓을 물체 중심에 대한 운반 자세: 팔 받침에서 본 방향은 같고, 거리는 carry_radius, 높이는 접근 높이보다
+  // carry_lift만큼 위. 물체가 carry_radius + 0.05 m보다 가깝거나 팔 상태를 알 수 없으면 비어 있다.
+  std::optional<geometry_msgs::msg::Pose> carryPose(const std::vector<double> & object, double approach)
+  {
+    const auto arm_base = armBase();
+    if (!arm_base) {
+      return std::nullopt;
+    }
+    const Eigen::Vector3d & base = *arm_base;
+    const double dx = object[0] - base.x(), dy = object[1] - base.y();
+    const double radius = std::hypot(dx, dy);
+    if (radius < carry_radius_ + 0.05) {
+      return std::nullopt;
+    }
+    // 높이는 접근 높이보다 carry_lift만큼 위. 다만 높은 곳(선반 2단)에 놓을 때는 그만큼 올리면 팔이 닿지 않으므로
+    // carry_max_tool_z(이 거리에서 닿는 것을 확인한 높이)를 넘지 않게 한다.
+    return toolDownAt(base.x() + dx / radius * carry_radius_, base.y() + dy / radius * carry_radius_,
+             std::min(object[2] + tcp_offset_ + approach + carry_lift_, carry_max_tool_z_));
+  }
+
+  // 관측 자세에 도착한 뒤에 새로 들어온 인식 결과를 기다려 물체 위치로 쓴다.
+  // 팔이 움직이는 동안의 결과는 카메라 자세가 달라 쓸 수 없으므로, 도착 후 잠깐 안착시킨 다음의 것만 받는다.
+  bool waitForDetection(std::vector<double> & object)
+  {
+    rclcpp::sleep_for(std::chrono::milliseconds(1500));
+    const auto arrived = std::chrono::steady_clock::now();
+    const auto deadline = arrived + std::chrono::duration<double>(detection_timeout_);
+    while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
+      {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        if (detection_ && detection_wall_time_ > arrived) {
+          if (detection_->header.frame_id != base_frame_) {
+            RCLCPP_ERROR(log_, "인식 결과의 좌표계가 %s가 아니다: %s", base_frame_.c_str(),
+              detection_->header.frame_id.c_str());
+            return false;
+          }
+          const auto & p = detection_->pose.position;
+          object = {p.x, p.y, p.z};
+          RCLCPP_INFO(log_, "인식된 상자 중심 (%.3f, %.3f, %.3f)", p.x, p.y, p.z);
+          return true;
+        }
+      }
+      rclcpp::sleep_for(std::chrono::milliseconds(100));
+    }
+    RCLCPP_ERROR(log_, "%.0f초 안에 인식 결과가 오지 않았다", detection_timeout_);
+    return false;
+  }
+
+  // 계획의 시작점을 '지금 막 받은' 관절 상태로 맞춘다. 앞 동작이 끝난 직후에는 팔이 아직 미세하게
+  // 움직이고 인터페이스가 가진 상태도 한 박자 늦어서, 그대로 계획하면 move_group이
+  // "시작점이 현재 상태와 0.01 rad 넘게 다르다"며 실행을 거부한다.
+  void syncStartState()
+  {
+    rclcpp::sleep_for(std::chrono::milliseconds(800));       // 안착 대기
+    const auto state = arm_->getCurrentState(3.0);           // 새 관절 상태를 기다려 받는다
+    if (state) {
+      arm_->setStartState(*state);
+    } else {
+      RCLCPP_WARN(log_, "현재 관절 상태를 받지 못해 인터페이스의 마지막 상태로 계획한다");
+      arm_->setStartStateToCurrentState();
+    }
+  }
+
+  // 이미 설정된 목표로 계획하고 실행한다. 계획이나 실행이 거부되면 다시 계획해 본다.
+  // 시작점은 비워 둬서 move_group이 직접 관측한 현재 상태를 쓰게 한다
+  // (거부는 움직이기 전에 일어나므로 다시 시도해도 안전하다).
+  //
+  // 계획기: 먼저 Pilz의 PTP(관절 공간에서 시작과 목표를 곧게 잇는 방식)를 쓴다. 같은 입력이면 항상 같은
+  // 경로가 나오고 팔이 필요한 만큼만 움직인다. PTP가 두 번 실패하면(중간 자세의 충돌 등) OMPL로 넘어간다.
+  // OMPL은 무작위 탐색이라 경로가 매번 다르고 크게 돌아가기도 한다. 상자를 든 채 그런 경로로 움직이다
+  // 떨어뜨린 적이 있어서 기본으로 쓰지 않는다.
+  bool planAndExecute()
+  {
+    for (int attempt = 1; attempt <= kPlanAttempts; ++attempt) {
+      rclcpp::sleep_for(std::chrono::milliseconds(800));     // 앞 동작의 안착 대기
+      const bool ptp = attempt <= 2;
+      arm_->setPlanningPipelineId(ptp ? "pilz" : "ompl");
+      arm_->setPlannerId(ptp ? "PTP" : "");
+      if (!ptp) {
+        RCLCPP_WARN(log_, "PTP로 계획하지 못해 OMPL로 계획한다(경로가 돌아갈 수 있다)");
+      }
+      arm_->setStartStateToCurrentState();
+      MoveGroupInterface::Plan plan;
+      if (arm_->plan(plan) != moveit::core::MoveItErrorCode::SUCCESS) {
+        RCLCPP_WARN(log_, "경로 계획 실패 (%d/%d)", attempt, kPlanAttempts);
+      } else if (arm_->execute(plan) == moveit::core::MoveItErrorCode::SUCCESS) {
+        return true;
+      } else {
+        RCLCPP_WARN(log_, "경로 실행 거부 또는 실패 (%d/%d)", attempt, kPlanAttempts);
+      }
+      rclcpp::sleep_for(std::chrono::seconds(2));
+    }
+    return false;
+  }
+
+  // 공구 자세 목표를 관절 목표로 바꾼다: 현재 관절값에서 출발해 역기구학을 풀고, 여러 해 가운데
+  // 현재 자세에서 관절이 가장 덜 움직이는 것을 고른다. 성공하면 관절 목표가 설정되고 true.
+  // 자세 목표를 그대로 넘기면 PTP 계획기가 역기구학을 한 번만 시도해 해를 못 찾는 일이 있었고,
+  // 그러면 무작위 계획기로 넘어가 경로가 돌아갔다.
+  bool setNearestJointTarget(const geometry_msgs::msg::Pose & target)
+  {
+    const auto current = arm_->getCurrentState(3.0);
+    if (!current || arm_->getPlanningFrame() != base_frame_) {
+      return false;
+    }
+    const auto * group = current->getJointModelGroup(group_);
+    std::vector<double> now, best;
+    current->copyJointGroupPositions(group, now);
+    // 풀이의 출발값: 위에서 잡는 자세끼리는 어깨 회전(첫 관절)만 목표 방향으로 돌리면 거의 해가 된다.
+    // 그래서 팔 받침에서 본 방향이 현재 공구 위치에서 목표까지 얼마나 도는지 구해 첫 관절에 더한다.
+    // (현재 관절값 그대로 출발하면 90도쯤 떨어진 목표에서 수치 풀이가 자주 실패했다.)
+    const auto & base = current->getGlobalLinkTransform(group->getLinkModelNames().front()).translation();
+    const auto & tool = current->getGlobalLinkTransform(ee_link_).translation();
+    const double turn = std::remainder(
+      std::atan2(target.position.y - base.y(), target.position.x - base.x()) -
+      std::atan2(tool.y() - base.y(), tool.x() - base.x()), 2.0 * M_PI);
+    // 손목 끝 관절의 출발값: 어깨가 turn만큼 돌면 공구도 같이 돈다. 목표의 공구 방향이 지금과 spin만큼 다르다면
+    // 손목 끝 관절이 그 차이(spin - turn)를 메워야 한다. 관절의 회전 방향 부호는 자세에 따라 달라 양쪽을 다 넣는다.
+    const auto & tool_rotation = current->getGlobalLinkTransform(ee_link_).rotation();
+    tf2::Quaternion target_q;
+    tf2::fromMsg(target.orientation, target_q);
+    const tf2::Vector3 target_x = tf2::quatRotate(target_q, tf2::Vector3(1, 0, 0));
+    const double spin = std::remainder(
+      std::atan2(target_x.y(), target_x.x()) - std::atan2(tool_rotation(1, 0), tool_rotation(0, 0)), 2.0 * M_PI);
+    const double wrist = std::remainder(spin - turn, 2.0 * M_PI);
+    double best_move = 3.0;                     // 어느 관절이든 이보다 많이 도는 해는 쓰지 않는다(rad)
+    for (int k = 0; k < 8 && best_move > 2.0; ++k) {
+      moveit::core::RobotState trial(*current);
+      if (k < 6) {                              // 마지막 두 번은 현재 관절값 그대로 출발
+        std::vector<double> seed = now;
+        seed.front() += turn;
+        seed.back() += (k % 3 == 0 ? -wrist : k % 3 == 1 ? wrist : 0.0);
+        trial.setJointGroupPositions(group, seed);
+      }
+      if (!trial.setFromIK(group, target, ee_link_, 0.1)) {
+        continue;
+      }
+      std::vector<double> q;
+      trial.copyJointGroupPositions(group, q);
+      double move = 0.0;
+      for (size_t i = 0; i < q.size(); ++i) {
+        move = std::max(move, std::fabs(q[i] - now[i]));
+      }
+      if (move < best_move) {
+        best_move = move;
+        best = q;
+      }
+    }
+    return !best.empty() && arm_->setJointValueTarget(best);
+  }
+
+  bool moveTo(const geometry_msgs::msg::Pose & target)
+  {
+    if (!setNearestJointTarget(target)) {
+      RCLCPP_WARN(log_, "가까운 역기구학 해를 찾지 못해 자세 목표를 계획기에 그대로 넘긴다");
+      arm_->setPoseTarget(target, ee_link_);
+    }
+    if (!planAndExecute()) {
+      RCLCPP_ERROR(log_, "이동 실패 (%.3f, %.3f, %.3f)", target.position.x, target.position.y, target.position.z);
+      return false;
+    }
+    return true;
+  }
+
+  bool moveToNamed(const std::string & name)
+  {
+    arm_->setNamedTarget(name);
+    return planAndExecute();
+  }
+
+  // 현재 자세에서 목표까지 공구를 직선으로 움직인다(접근·이탈용).
+  // 직선 경로 계산은 이 노드가 시작점을 보내야 하므로, 새 관절 상태를 기다려 받은 뒤 쓴다.
+  bool moveStraight(const geometry_msgs::msg::Pose & target)
+  {
+    for (int attempt = 1; attempt <= kPlanAttempts; ++attempt) {
+      syncStartState();
+      moveit_msgs::msg::RobotTrajectory trajectory;
+      const double fraction = arm_->computeCartesianPath({target}, 0.01, trajectory);
+      if (fraction < 0.98) {
+        RCLCPP_WARN(log_, "직선 경로 %.0f%% (%d/%d)", fraction * 100.0, attempt, kPlanAttempts);
+      } else if (arm_->execute(trajectory) == moveit::core::MoveItErrorCode::SUCCESS) {
+        return true;
+      } else {
+        RCLCPP_WARN(log_, "직선 경로 실행 거부 또는 실패 (%d/%d)", attempt, kPlanAttempts);
+      }
+      rclcpp::sleep_for(std::chrono::seconds(2));
+    }
+    return false;
+  }
+
+  // 집게 관절의 지금 위치(0 = 완전히 벌림). 관절 상태를 받지 못하면 비어 있다.
+  std::optional<double> gripperPosition()
+  {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      const auto state = arm_->getCurrentState(3.0);
+      if (!state) {
+        continue;
+      }
+      if (gripper_joint_.empty()) {
+        const auto * group = state->getJointModelGroup(gripper_group_);
+        if (!group || group->getActiveJointModelNames().empty()) {
+          return std::nullopt;
+        }
+        gripper_joint_ = group->getActiveJointModelNames().front();
+      }
+      return state->getVariablePosition(gripper_joint_);
+    }
+    return std::nullopt;
+  }
+
+  // 집게가 물체를 물고 있는가. 집게 손바닥의 감지 센서 판정(perception/in_hand, ts_perception/hand_monitor)을 쓴다:
+  // 물고 있으면 손바닥 바로 앞에 물체 윗면이 잡힌다. since 이후에 온 판정만 쓰고, wait초 안에 오지 않으면
+  // 비어 있다(알 수 없음).
+  // 집게 관절 위치로는 가릴 수 없었다: 닫는 목표 위치가 상자 폭에 맞춰져 있어, 상자를 물었을 때도 조금 지나면
+  // 목표 위치까지 닫힌다. 그 값으로 판정했더니 잘 문 상자를 "물고 있지 않다"고 보고 도로 내려놓았다.
+  std::optional<bool> gripperHasObject(std::chrono::steady_clock::time_point since, double wait)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(wait);
+    while (rclcpp::ok()) {
+      {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        if (in_hand_ && in_hand_wall_time_ > since) {
+          return *in_hand_;
+        }
+      }
+      if (std::chrono::steady_clock::now() > deadline) {
+        break;
+      }
+      rclcpp::sleep_for(std::chrono::milliseconds(100));
+    }
+    return std::nullopt;
+  }
+
+  std::optional<bool> gripperHasObject()
+  {
+    return gripperHasObject(std::chrono::steady_clock::now(), 4.0);
+  }
+
+  // 들어 올린 뒤에 확인한다: 들다가 놓쳤거나 처음부터 허공을 물었으면 카메라 앞에 물체가 없다.
+  bool verifyHolding()
+  {
+    if (!verify_holding_) {
+      holding_ = ManipulateObject::Result::HOLDING_YES;
+      RCLCPP_WARN(log_, "보유 확인을 생략한다(verify_holding = false): 물고 있다고 가정한다");
+      return true;
+    }
+    rclcpp::sleep_for(std::chrono::milliseconds(700));      // 팔이 멈추고 영상이 새로 올 때까지
+    const auto has = gripperHasObject();
+    if (!has) {
+      holding_ = ManipulateObject::Result::HOLDING_UNKNOWN;
+      RCLCPP_ERROR(log_, "집게 감지 센서의 판정을 받지 못해 보유 여부를 알 수 없다");
+      return false;
+    }
+    holding_ = *has ? ManipulateObject::Result::HOLDING_YES : ManipulateObject::Result::HOLDING_NO;
+    RCLCPP_INFO(log_, "보유 확인(집게 감지 센서): %s", *has ? "물고 있다" : "물고 있지 않다");
+    return *has;
+  }
+
+  bool grasp()
+  {
+    if (inject_grasp_failures_ > 0) {
+      // 시험용 고장 주입(inject_grasp_failures): 집게를 닫지 않아 헛집기를 만든다. 운용에서는 0이다.
+      --inject_grasp_failures_;
+      RCLCPP_WARN(log_, "[시험용 고장 주입] 이번 집기는 집게를 닫지 않는다");
+      return moveGripper(gripper_open_);
+    }
+    return moveGripper(gripper_grasp_);
+  }
+
+  // 집게를 연다. 열렸으면 물고 있지 않은 것이 확실하다.
+  bool release()
+  {
+    if (!moveGripper(gripper_open_)) {
+      holding_ = ManipulateObject::Result::HOLDING_UNKNOWN;
+      return false;
+    }
+    holding_ = ManipulateObject::Result::HOLDING_NO;
+    return true;
+  }
+
+  bool moveGripper(double position)
+  {
+    GripperCommand::Goal goal;
+    goal.command.position = position;
+    goal.command.max_effort = gripper_effort_;
+    auto goal_future = gripper_->async_send_goal(goal);
+    if (goal_future.wait_for(std::chrono::seconds(5)) != std::future_status::ready || !goal_future.get()) {
+      RCLCPP_ERROR(log_, "집게 목표가 수락되지 않았다");
+      return false;
+    }
+    auto result_future = gripper_->async_get_result(goal_future.get());
+    if (result_future.wait_for(std::chrono::seconds(15)) != std::future_status::ready) {
+      RCLCPP_ERROR(log_, "집게 결과가 시간 안에 오지 않았다");
+      return false;
+    }
+    const auto wrapped = result_future.get();
+    // 물체에 막혀 목표 위치에 못 가는 것(stalled)은 잡은 상태로 본다. 그 밖의 실패만 오류로 처리한다.
+    const bool ok = wrapped.code == rclcpp_action::ResultCode::SUCCEEDED ||
+      (wrapped.result && wrapped.result->stalled);
+    RCLCPP_INFO(log_, "집게 위치 %.3f (목표 %.3f, 막힘 %s)", wrapped.result ? wrapped.result->position : NAN,
+      position, wrapped.result && wrapped.result->stalled ? "예" : "아니오");
+    rclcpp::sleep_for(std::chrono::milliseconds(700));   // 접촉이 안정될 때까지 잠깐 기다린다
+    return ok;
+  }
+
+  static constexpr int kPlanAttempts = 4;
+
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Logger log_;
+  std::shared_ptr<MoveGroupInterface> arm_;
+  rclcpp_action::Client<GripperCommand>::SharedPtr gripper_;
+  rclcpp_action::Server<ManipulateObject>::SharedPtr server_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr detection_sub_;
+  std::mutex detection_mutex_;
+  std::optional<geometry_msgs::msg::PoseStamped> detection_;
+  std::chrono::steady_clock::time_point detection_wall_time_;
+  std::atomic<bool> busy_{false};
+  std::thread worker_;
+  std::string group_, ee_link_, base_frame_, stow_state_, gripper_action_;
+  double observe_height_{0.55}, detection_timeout_{15.0};
+  double grasp_yaw_{M_PI}, tcp_offset_{0.2}, approach_height_{0.12};
+  double carry_radius_{0.45}, carry_lift_{0.15}, carry_max_tool_z_{0.99};
+  std::optional<Eigen::Vector3d> arm_base_;
+  std::string gripper_group_, gripper_joint_;
+  double gripper_holding_min_{0.05}, gripper_holding_margin_{0.004};
+  int inject_grasp_failures_{0};
+  bool verify_holding_{true};
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr in_hand_sub_;
+  std::optional<bool> in_hand_;
+  std::chrono::steady_clock::time_point in_hand_wall_time_;
+  uint8_t holding_{ManipulateObject::Result::HOLDING_UNKNOWN};      // 지금 물체를 물고 있는가(확인된 사실만)
+  double tray_observe_radius_{0.45}, tray_observe_height_{0.60};
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr tray_hint_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr tray_sub_;
+  std::optional<geometry_msgs::msg::PoseStamped> tray_;
+  std::chrono::steady_clock::time_point tray_wall_time_;
+  double gripper_open_{0.0}, gripper_grasp_{0.26}, gripper_effort_{40.0}, velocity_scale_{0.3};
+};
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  auto node = std::make_shared<rclcpp::Node>(
+    "manipulation_server", rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true));
+  // MoveGroupInterface와 액션 처리 모두 노드가 돌고 있어야 한다. 동작은 Goal별 스레드에서 수행한다.
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  std::thread spinner([&executor] {executor.spin();});
+
+  int code = 0;
+  {
+    ManipulationServer server(node);
+    if (server.start()) {
+      spinner.join();              // Ctrl-C로 executor가 멈출 때까지 서비스한다
+    } else {
+      code = 1;
+      executor.cancel();
+      spinner.join();
+    }
+  }
+  rclcpp::shutdown();
+  return code;
+}

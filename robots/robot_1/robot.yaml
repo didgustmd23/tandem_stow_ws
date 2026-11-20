@@ -1,0 +1,136 @@
+# robot_1 — 조작 역할: Clearpath Husky A200 + Universal Robots UR5e + Robotiq 2F-140 집게
+# Clearpath 생성기가 이 파일에서 URDF·제어기·센서 launch를 만든다.
+# hosts·ip·robot_ip는 실물 연결용 자리값이며 시뮬레이션에서는 쓰이지 않는다.
+serial_number: a200-0001
+version: 0
+system:
+  hosts:
+    - hostname: cpr-a200-0001
+      ip: 192.168.131.1
+  ros2:
+    namespace: robot_1
+platform:
+  attachments:
+    - name: front_bumper
+      type: a200.bumper
+      parent: front_bumper_mount
+    - name: rear_bumper
+      type: a200.bumper
+      parent: rear_bumper_mount
+    - name: top_plate
+      type: a200.top_plate
+      model: pacs
+  # 집게의 물체 감지 센서(손바닥의 한 줄기 거리 센서). 표준 부품 목록에 없어 직접 넣었다.
+  extras:
+    urdf:
+      path: /home/yhs/tandem_stow_ws/robots/robot_1/grip_sensor.urdf.xacro
+manipulators:
+  arms:
+    - model: universal_robots
+      parent: default_mount
+      # 상판 중심에서 앞으로 0.20 m: 차체 앞의 작업대까지 닿는 거리를 확보한다(전방 라이다와 2 cm 간격).
+      xyz: [0.20, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      ur_type: ur5e
+      robbot_ip: 192.168.131.40
+      headless_mode: false
+      kinematics_parameters_file: "$(find ur_description)/config/ur5e/default_kinematics.yaml"
+      poses:
+        - name: stow
+          joints: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0]
+      # 표준 집게: Robotiq 2F-140(최대 벌림 140 mm). 2F-85(85 mm)보다 넓어 운반 상자(폭 0.10 m)를 잡을 수 있다.
+      gripper:
+        model: robotiq_2f_140
+        xyz: [0.0, 0.0, 0.0]
+        rpy: [0.0, 0.0, 0.0]
+        # Clearpath의 집게 모델은 이 값이 꺼져 있으면 실물 드라이버(robotiq_driver)를 붙여
+        # 가제보에서 집게 명령 인터페이스가 생기지 않는다. 시뮬레이션 전용 설정이다.
+        sim_gazebo: true
+sensors:
+  # 주기·해상도를 낮게 둔 이유: WSL의 GPU 경로에서는 카메라 한 장을 그리는 비용이 커서,
+  # 기본값(30 Hz)으로 6대를 켜면 시뮬레이션이 실시간의 6%로 떨어진다.
+  # 카메라 이름은 나열 순서대로 camera_0, camera_1, ... 이 된다. 장착 위치·방향은 개발 초깃값이다.
+  camera:
+    # camera_0 — 차량 전면 RGB-D (Intel RealSense D435)
+    - model: intel_realsense
+      urdf_enabled: true
+      launch_enabled: true
+      parent: front_bumper_mount
+      xyz: [0.08, 0.07, 0.07]
+      rpy: [0.0, 0.0, 0.0]
+      ros_parameters:
+        intel_realsense:
+          camera_name: camera_0
+          device_type: d435
+          serial_no: "0"
+          enable_color: true
+          rgb_camera.color_profile: 320,240,5
+          enable_depth: true
+          depth_module.depth_profile: 320,240,5
+          pointcloud.enable: false
+    # camera_1 — 팔 상완(upper arm) RGB: 상완 바깥면에서 팔꿈치 쪽을 본다
+    - model: flir_blackfly
+      ros_parameters:
+        flir_blackfly:
+          frame_rate: 5
+      urdf_enabled: true
+      launch_enabled: true
+      parent: arm_0_upper_arm_link
+      xyz: [-0.2125, 0.0, 0.26]   # 링크 표면에서 띄운다(0.20이면 렌즈가 상완 링크와 겹쳐 MoveIt이 항상 충돌로 판정)
+      rpy: [0.0, 0.0, 3.1416]
+    # camera_2 — 집게 RGB-D (Intel RealSense D435): 손목 플랜지 옆에서 집게가 향하는 쪽을 본다
+    - model: intel_realsense
+      urdf_enabled: true
+      launch_enabled: true
+      parent: arm_0_tool0
+      xyz: [0.0, 0.075, 0.02]
+      rpy: [0.0, -1.5708, 0.0]
+      ros_parameters:
+        intel_realsense:
+          camera_name: camera_2
+          device_type: d435
+          serial_no: "0"
+          enable_color: true
+          rgb_camera.color_profile: 320,240,5
+          enable_depth: true
+          depth_module.depth_profile: 320,240,5
+          pointcloud.enable: false
+  imu:
+    - model: microstrain_imu
+      urdf_enabled: true
+      launch_enabled: true
+      parent: base_link
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      ros_parameters:
+        microstrain_inertial_driver:
+          imu_frame_id: imu_0_link
+          port: /dev/microstrain_main
+          use_enu_frame: true
+  lidar2d:
+    - model: hokuyo_ust
+      urdf_enabled: true
+      launch_enabled: true
+      parent: top_plate_mount_d1
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      ros_parameters:
+        urg_node:
+          laser_frame_id: lidar2d_0_laser
+          ip_address: 192.168.131.20
+          ip_port: 10940
+          angle_min: -1.5708
+          angle_max: 1.5708
+    - model: hokuyo_ust
+      urdf_enabled: true
+      launch_enabled: true
+      parent: top_plate_mount_d8
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 3.1415]
+      ros_parameters:
+        urg_node:
+          laser_frame_id: lidar2d_1_laser
+          ip_address: 192.168.131.21
+          ip_port: 10940
+          angle_min: -1.5708
+          angle_max: 1.5708

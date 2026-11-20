@@ -1,0 +1,150 @@
+"""집게 카메라(RGB-D)의 깊이 영상에서 작업대 위 상자를 찾아 로봇 차체 기준 위치를 낸다.
+
+방법(학습 모델 없이 깊이만 사용):
+  1. 카메라가 아래를 보고 있을 때, 깊이 영상에서 가장 넓게 나타나는 깊이를 받침면(작업대·적재함 바닥)으로 본다.
+  2. 받침면보다 일정 높이(기본 5~16 cm) 가까운 화소 덩어리 중 가장 큰 것을 상자 윗면으로 본다.
+  3. 덩어리 중심 화소와 깊이로 3D 점을 계산하고, 카메라 → 차체(base_link) 변환을 적용한다.
+  4. 상자 중심 = 윗면 중심에서 (측정된 높이 / 2)만큼 아래.
+
+출력: perception/box_pose (geometry_msgs/PoseStamped, frame = base_link). 방향은 추정하지 않는다(단위 사원수).
+      perception/box_info (std_msgs/String): 측정된 크기 등 진단용 문자열.
+
+한계:
+  - 상자가 차체 축에 나란히 놓였다고 가정한다(회전 추정 없음).
+  - 받침면 위에 상자가 하나만 있다고 가정한다(가장 큰 덩어리만 사용).
+  - 설계의 검출 모델(YOLO)·식별은 아직 아니다. 이 노드는 "카메라 → 좌표 → 집기" 흐름을 잇기 위한 첫 구현이다.
+
+좌표 주의: Clearpath의 RealSense 모델은 영상 머리말의 좌표계(…_color_optical_frame)가 실제 가제보 센서
+위치(…_link)에서 15 mm 떨어져 있다. 영상은 …_link 원점에서 그려지므로, 광학 좌표를 …_link 축으로
+옮긴 뒤 …_link → base_link 변환을 쓴다(광학 좌표계를 그대로 쓰면 15 mm 오차가 난다).
+"""
+import math
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformListener
+
+try:
+    import cv2
+except ImportError:          # 없으면 덩어리 분리 없이 전체 화소를 쓴다
+    cv2 = None
+
+
+def quat_to_matrix(q):
+    x, y, z, w = q.x, q.y, q.z, q.w
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+class BoxDetector(Node):
+    def __init__(self):
+        super().__init__('box_detector')
+        p = self.declare_parameter
+        self.camera = p('camera', 'sensors/camera_2').value
+        self.camera_link = p('camera_link', 'camera_2_link').value
+        self.base_frame = p('base_frame', 'base_link').value
+        self.min_height = p('min_height', 0.05).value      # 받침면 위로 이만큼 이상 솟은 것만 상자로 본다
+        self.max_height = p('max_height', 0.16).value
+        self.min_pixels = p('min_pixels', 150).value
+        self.max_tilt_deg = p('max_tilt_deg', 12.0).value  # 카메라가 수직에서 이보다 기울면 내지 않는다
+        self.info = None
+        self.tf = Buffer()
+        self.tf_listener = TransformListener(self.tf, self)
+        self.pub = self.create_publisher(PoseStamped, 'perception/box_pose', 10)
+        self.pub_info = self.create_publisher(String, 'perception/box_info', 10)
+        self.create_subscription(CameraInfo, self.camera + '/color/camera_info',
+                                 lambda m: setattr(self, 'info', m), qos_profile_sensor_data)
+        self.create_subscription(Image, self.camera + '/depth/image', self.on_depth, qos_profile_sensor_data)
+        self.last_reason = ''
+        self.get_logger().info(f'상자 인식 시작: 카메라 {self.camera}, 기준 좌표계 {self.base_frame}')
+
+    def skip(self, reason):
+        if reason != self.last_reason:          # 같은 이유는 한 번만 알린다
+            self.get_logger().info(f'인식 결과 없음: {reason}')
+            self.last_reason = reason
+
+    def on_depth(self, msg):
+        if self.info is None:
+            return self.skip('카메라 보정값(camera_info) 미수신')
+        if msg.encoding != '32FC1':
+            return self.skip(f'지원하지 않는 깊이 형식 {msg.encoding}')
+        try:
+            tf = self.tf.lookup_transform(self.base_frame, self.camera_link, Time()).transform
+        except Exception as e:      # 변환이 아직 없을 수 있다
+            return self.skip(f'좌표 변환 없음 ({str(e)[:60]})')
+        rot = quat_to_matrix(tf.rotation)
+        origin = np.array([tf.translation.x, tf.translation.y, tf.translation.z])
+        # 카메라가 보는 방향 = 링크의 x축. 아래(-z)를 보고 있을 때만 받침면 가정이 성립한다.
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, -rot[2, 0]))))
+        if tilt > self.max_tilt_deg:
+            return self.skip(f'카메라가 아래를 보고 있지 않음 (수직에서 {tilt:.0f}도)')
+
+        depth = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width)
+        valid = np.isfinite(depth) & (depth > 0.05)
+        if valid.sum() < 0.3 * depth.size:
+            return self.skip('유효한 깊이 화소가 30% 미만')
+        # 받침면: 1 cm 간격 도수분포에서 가장 흔한 깊이
+        values = depth[valid]
+        bins = np.arange(values.min(), values.max() + 0.02, 0.01)
+        hist, edges = np.histogram(values, bins=bins)
+        k = int(hist.argmax())
+        in_plane = valid & (depth >= edges[k] - 0.01) & (depth <= edges[k + 1] + 0.01)
+        plane = float(np.median(depth[in_plane]))
+        mask = valid & (depth < plane - self.min_height) & (depth > plane - self.max_height)
+        if cv2 is not None and mask.any():
+            count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+            if count > 1:
+                best = 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())
+                mask = labels == best
+        if mask.sum() < self.min_pixels:
+            return self.skip(f'받침면({plane:.3f} m) 위에 상자로 볼 덩어리가 없음 (화소 {int(mask.sum())}개)')
+
+        rows, cols = np.nonzero(mask)
+        top = float(np.median(depth[mask]))
+        fx, fy, cx, cy = self.info.k[0], self.info.k[4], self.info.k[2], self.info.k[5]
+        # 화소 중심 기준(+0.5)으로 계산한다
+        u, v = cols.mean() + 0.5, rows.mean() + 0.5
+        optical = np.array([(u - cx) / fx * top, (v - cy) / fy * top, top])      # 광학 좌표: x 오른쪽, y 아래, z 앞
+        link = np.array([optical[2], -optical[0], -optical[1]])                 # 링크 좌표: x 앞, y 왼쪽, z 위
+        top_center = origin + rot @ link
+        height = plane - top
+        center = top_center.copy()
+        center[2] -= height / 2.0
+        size_u = (cols.max() - cols.min() + 1) / fx * top
+        size_v = (rows.max() - rows.min() + 1) / fy * top
+
+        out = PoseStamped()
+        out.header.stamp = msg.header.stamp
+        out.header.frame_id = self.base_frame
+        out.pose.position.x, out.pose.position.y, out.pose.position.z = (float(c) for c in center)
+        out.pose.orientation.w = 1.0
+        self.pub.publish(out)
+        self.pub_info.publish(String(data=f'center=({center[0]:.3f},{center[1]:.3f},{center[2]:.3f}) '
+                                          f'height={height:.3f} size=({size_u:.3f},{size_v:.3f}) '
+                                          f'plane={plane:.3f} pixels={int(mask.sum())} tilt={tilt:.1f}'))
+        self.last_reason = ''
+
+
+def main():
+    rclpy.init()
+    node = BoxDetector()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

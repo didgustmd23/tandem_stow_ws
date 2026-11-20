@@ -1,0 +1,110 @@
+#!/bin/bash
+# 작업 시험 환경을 준비한다: 로봇 2대 생성, 팔 접기, 상자 N개 투입 시작, MoveIt·조작 액션 서버 실행.
+# 다른 스크립트가 source 해서 쓴다(변수 SIM에 시뮬레이션 PID가 남는다).
+# 사용: source scripts/pick_setup.sh [--headless] [--drive] [상자 수=1]
+#
+#   기본      두 로봇을 도크 정차 위치에 직접 배치한다(주행·정차 없이 집기만 시험할 때).
+#             robot_1은 팔을 편 채 생성되므로 작업대에서 떨어진 곳에 만든 뒤, 팔을 접고 정차 위치로 순간 이동시킨다.
+#   --tray-shift  (기본 배치에서만) 운송 로봇을 정차 자세에서 몇 cm·몇 도 어긋나게 세운다.
+#   --dest    (기본 배치에서만) 입고 도크 대신 목적지 선반 앞 정차 자세에 배치하고, 상자 유입 장치를 띄우지 않는다.
+#   --drive   두 로봇을 대기 위치(home)에 두고, 로봇마다 위치 추정 + Nav2 + 정밀 정차 액션 서버를 띄운다.
+#             도크까지 가는 것은 부르는 쪽이 한다(scripts/check_dock.py).
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+cd "$TS_WS"; mkdir -p log
+PS_MODE=(); PS_COUNT=1; PS_DRIVE=0; PS_TRAY_SHIFT=0; PS_DEST=0
+for a in "$@"; do case "$a" in --headless) PS_MODE=(--headless) ;; --drive) PS_DRIVE=1 ;; --tray-shift) PS_TRAY_SHIFT=1 ;; --dest) PS_DEST=1 ;; *) PS_COUNT=$a ;; esac; done
+
+if [ $PS_DRIVE = 1 ]; then
+  unset TS_POSE_robot_1 TS_POSE_robot_2          # 배치 파일의 home 위치에 생성
+else
+  export TS_POSE_robot_1="-7.6 -1.6 3.1416" TS_POSE_robot_2="-8.68 -2.38 3.1416"
+  # --tray-shift: 운송 로봇을 정차 자세에서 앞으로 3 cm, 조작 로봇 쪽으로 3 cm, 왼쪽으로 약 3도 어긋나게 세운다
+  [ $PS_TRAY_SHIFT = 1 ] && export TS_POSE_robot_2="-8.71 -2.35 3.19"
+  if [ $PS_DEST = 1 ]; then
+    # --dest: 목적지 선반(rack_A-03) 앞 정차 자세에 배치한다. --tray-shift는 뒤로 3 cm, 조작 로봇 쪽으로 3 cm, 약 3도.
+    export TS_POSE_robot_1="6.9 -1.5 0.0" TS_POSE_robot_2="8.45 -0.72 0.0"
+    [ $PS_TRAY_SHIFT = 1 ] && export TS_POSE_robot_2="8.42 -0.75 0.05"
+  fi
+fi
+# Clearpath는 로봇마다 제어기 시작 프로세스(spawner) 여러 개를 동시에 띄우는데, 이들이 잠금을 다투다
+# 하나가 죽는 일이 가끔 있다(세 번에 한 번꼴로 관찰). 죽은 것을 로그에서 감지하면 처음부터 다시 띄운다.
+PS_OK=0
+for PS_TRY in 1 2 3; do
+  bash scripts/sim_stop.sh >/dev/null 2>&1; sleep 2
+  bash scripts/sim_fleet.sh "${PS_MODE[@]}" --no-feed robot_1 robot_2 > log/pick_sim.log 2>&1 &
+  SIM=$!
+  echo "[준비] 시뮬레이션 시작 대기 (약 1분, 시도 $PS_TRY/3)"
+  for i in $(seq 1 50); do
+    # 제어기 6개(robot_1: 집게·팔·관절 상태·주행, robot_2: 관절 상태·주행)가 켜졌는지 실행 로그로 확인한다.
+    # ros2 control 명령으로 묻는 방식은 부하가 클 때 응답을 못 받아 준비된 것을 놓친 적이 있다.
+    a=$(grep -a -c "robot_1\..*Configured and activated" log/pick_sim.log)
+    b=$(grep -a -c "robot_2\..*Configured and activated" log/pick_sim.log)
+    [ "$a" -ge 4 ] && [ "$b" -ge 2 ] && { PS_OK=1; break; }
+    grep -a -q "spawner.*process has died" log/pick_sim.log && { echo "[준비] 제어기 시작 프로세스가 죽었다 — 다시 띄운다"; break; }
+    sleep 3
+  done
+  [ $PS_OK = 1 ] && break
+done
+if [ $PS_OK != 1 ]; then
+  echo "[준비] 시뮬레이션 시작 실패 — log/pick_sim.log 확인"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1
+fi
+sleep 6
+echo "[준비] robot_1의 팔을 접는다"
+ros2 action send_goal /robot_1/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1
+if [ $PS_DRIVE = 1 ]; then
+  echo "[준비] 로봇마다 위치 추정·Nav2·정밀 정차 서버를 띄운다"
+  # 한 대씩 띄우고 위치 추정(지도 서버 + AMCL)이 켜진 것을 로그로 확인한 뒤 다음으로 넘어간다.
+  # 두 대를 동시에 띄웠을 때 지도 서버의 상태 전환 응답이 유실되어 위치 추정이 켜지지 않은 적이 있다.
+  for r in robot_1 robot_2; do
+    PS_NAV=0
+    for PS_TRY in 1 2 3; do
+      bash scripts/nav.sh "$r" > "log/nav_$r.log" 2>&1 &
+      PS_NAV_PID=$!
+      for i in $(seq 1 30); do
+        grep -a -q "lifecycle_manager_localization.*Managed nodes are active" "log/nav_$r.log" && { PS_NAV=1; break; }
+        sleep 2
+      done
+      [ $PS_NAV = 1 ] && break
+      echo "[준비] $r의 위치 추정이 켜지지 않았다 — 다시 띄운다 ($PS_TRY/3)"
+      # 앞서 띄운 것을 확실히 없앤 뒤 다시 띄운다. 남아 있으면 같은 이름의 노드가 둘이 되어 Nav2가 켜지지 않는다
+      # (실제로 겪었다: 백그라운드로 띄운 스크립트는 INT 신호를 무시해서 종료되지 않았다).
+      kill -TERM $PS_NAV_PID 2>/dev/null; sleep 6
+      pgrep -af "__ns:=/$r( |$)" | grep -E "nav2_|opennav_" | awk '{print $1}' | xargs -r kill -9 2>/dev/null
+      sleep 2
+    done
+    if [ $PS_NAV != 1 ]; then
+      echo "[준비] $r의 위치 추정 시작 실패 — log/nav_$r.log 확인"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1
+    fi
+    # 위치 추정을 대기 위치(home)로 초기화한다. Nav2는 위치 추정이 시작돼야 켜지므로, 이어서 Nav2가 켜진 것까지
+    # 확인하고(안 켜졌으면 다시 띄우고) 다음 로봇으로 넘어간다.
+    read -r PS_HX PS_HY PS_HYAW <<<"$(python3 -c "
+import yaml; h = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']['team_1']['home']['$r']; print(*h)")"
+    python3 scripts/check_dock.py "$r" "$PS_HX" "$PS_HY" "$PS_HYAW" --init "$PS_HX" "$PS_HY" "$PS_HYAW" --init-only \
+      && bash scripts/nav_ensure.sh "$r" \
+      || { echo "[준비] $r의 주행 준비 실패"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1; }
+    ros2 launch ts_docking docking.launch.py namespace:="$r" > "log/docking_$r.log" 2>&1 &
+  done
+else
+  echo "[준비] robot_1을 정차 위치로 옮긴다"
+  PS_MANIP_POSE='position: {x: -8.53, y: -1.6, z: 0.14}, orientation: {z: 1.0, w: 0.0}'
+  [ $PS_DEST = 1 ] && PS_MANIP_POSE='position: {x: 8.30, y: -1.5, z: 0.14}, orientation: {z: 0.0, w: 1.0}'
+  gz service -s /world/tandem_warehouse/set_pose --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 3000 \
+    --req "name: \"robot_1/robot\", $PS_MANIP_POSE" >/dev/null
+fi
+# 실행 계층(A)의 로컬 작업 실행기: 작업 관리(D)는 조작 서버를 직접 부르지 않고 이것을 거친다.
+# (최종 구동 게이트는 sim_fleet.sh가 로봇마다 띄운다.)
+ros2 launch ts_executor executor.launch.py namespace:=robot_1 role:=manipulator > log/executor_robot_1.log 2>&1 &
+ros2 launch ts_executor executor.launch.py namespace:=robot_2 role:=transport > log/executor_robot_2.log 2>&1 &
+sleep 3
+ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/robot_1/" use_sim_time:=true > log/moveit_robot_1.log 2>&1 &
+# 조작 액션 서버(/robot_1/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.
+# 환경 변수 TS_INJECT_GRASP_FAILURES=N 을 주면 처음 N번의 집기를 헛집기로 만든다(복구 시험용 고장 주입).
+ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/robot_1/" \
+  inject_grasp_failures:="${TS_INJECT_GRASP_FAILURES:-0}" verify_holding:="${TS_VERIFY_HOLDING:-true}" > log/manipulation_robot_1.log 2>&1 &
+# 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.
+ros2 run ts_perception hand_monitor --ros-args -r __ns:=/robot_1 -p use_sim_time:=true > log/hand_monitor.log 2>&1 &
+# 상자 유입 장치(목적지 배치에서는 띄우지 않는다)
+[ $PS_DEST = 1 ] || python3 scripts/inbound_feeder.py --only team_1 --max "$PS_COUNT" --speed 1.0 --interval 3 > log/feeder_test.log 2>&1 &
+sleep 15
+# n번째 상자가 작업대에 도착할 때까지 기다리는 함수
+wait_box() { for i in $(seq 1 60); do grep -q "$1 → IB-01 작업대 도착" log/feeder_test.log && { sleep 2; return 0; }; sleep 2; done; return 1; }

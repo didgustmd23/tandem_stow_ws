@@ -1,0 +1,62 @@
+# 로봇 한 대의 로컬 작업 하나를 실행한다. 서버: 그 로봇의 로컬 작업 실행기(ts_executor/task_executor), 로봇 namespace 아래 execute_local_task.
+# 설계 7.1절: 작업 관리(D)는 조작(C)을 직접 부르지 않고 이 액션으로 A에 맡긴다. A는 구동 잠금·실제 정지·상대 로봇 상태를
+# 확인한 뒤에만 조작을 C에 넘기고, 실행 중에도 그 조건을 감시한다. 한 번에 하나만 실행한다(나머지는 거절).
+# enum의 0은 "값이 채워지지 않음"으로 남겨 두고 쓰지 않는다.
+
+uint8 KIND_LOCK = 1            # 인계 잠금: 구동을 잠그고 실제 정지가 확인될 때까지 기다린다
+uint8 KIND_UNLOCK = 2          # 인계 잠금 해제. 조작 로봇은 팔이 접힌 것이 확인된 경우에만 받아들인다
+uint8 KIND_MANIPULATE = 3      # 조작(조작 로봇만): 아래 manipulation 필드를 조작 서버(ManipulateObject)에 넘긴다
+uint8 KIND_CONFIRM_LOAD = 4    # 적재 확인(운송 로봇만): slot_index 자리가 expected_load_state인지 확인하고 등록·해제한다
+
+string task_id                 # 작업 ID(기록용)
+string object_id               # 물품 ID. CONFIRM_LOAD에서 자리에 등록하는 이름
+string transfer_id             # 인계 ID(기록용)
+uint8 kind
+# MANIPULATE에서 쓴다: 함께 인계 중인 상대 로봇. 비워 두지 않으면 상대의 구동 잠금·실제 정지·상태 최신성도 조건에 넣는다.
+string partner_robot_id
+
+# ── KIND_MANIPULATE: ManipulateObject Goal과 같은 뜻의 필드
+uint8 operation
+geometry_msgs/PoseStamped target_pose
+bool use_perception
+geometry_msgs/PoseStamped container_pose
+float32 approach_height_m
+
+# ── KIND_CONFIRM_LOAD
+uint8 slot_index
+uint8 expected_load_state      # LoadState.SLOT_STOWED(실은 뒤) 또는 LoadState.SLOT_EMPTY(꺼낸 뒤)
+---
+uint8 STATUS_SUCCEEDED = 1
+uint8 STATUS_FAILED = 2
+uint8 STATUS_CANCELED = 3
+uint8 STATUS_REJECTED = 4      # 조건이 맞지 않아 시작하지 않았다(물리 동작 없음)
+
+uint16 ERROR_NONE = 1
+uint16 ERROR_BAD_GOAL = 2
+uint16 ERROR_BUSY = 3
+uint16 ERROR_NOT_STOPPED = 4         # 제한 시간 안에 실제 정지가 확인되지 않았다
+uint16 ERROR_NOT_LOCKED = 5          # 이 로봇의 구동이 인계 잠금 상태가 아니다
+uint16 ERROR_PARTNER_NOT_READY = 6   # 상대 로봇의 상태가 오래됐거나, 잠기지 않았거나, 멈추지 않았다
+uint16 ERROR_INTERLOCK_TRIPPED = 7   # 실행 중에 위 조건이 깨져 조작을 중단시켰다
+uint16 ERROR_MANIPULATION = 8        # 조작 서버가 실패를 보고했다. 아래 manipulation_* 필드에 내용이 있다
+uint16 ERROR_LOAD_MISMATCH = 9       # 적재함의 그 자리가 기대한 상태가 아니다
+uint16 ERROR_ARM_NOT_STOWED = 10     # 팔이 접힌 것이 확인되지 않아 잠금을 풀지 않았다
+uint16 ERROR_UNAVAILABLE = 11        # 필요한 하위 기능(구동 게이트·조작 서버)이 응답하지 않았다
+
+uint8 status
+uint16 error_code
+string message
+
+# ── KIND_MANIPULATE: 조작 서버 결과를 그대로 옮긴다. 조작 서버까지 가지 못했으면 0과 빈 값이다
+uint8 manipulation_status
+uint16 manipulation_error_code
+uint8 tool_holding
+string failed_phase
+geometry_msgs/PoseStamped object_pose
+geometry_msgs/PoseStamped container_pose
+
+# ── KIND_CONFIRM_LOAD: 판정한 그 자리의 상태(LoadState.SLOT_*)
+uint8 load_state
+---
+string phase                   # LOCK·UNLOCK·CONFIRM_LOAD는 작업 이름, MANIPULATE는 조작 서버의 단계 이름
+float32 progress_ratio

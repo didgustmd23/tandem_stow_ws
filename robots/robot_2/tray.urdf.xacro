@@ -1,0 +1,88 @@
+<?xml version="1.0"?>
+<!-- robot_2 적재함: Husky 상판 위에 받침대로 띄운 얕은 상자.
+     바닥판 윗면이 상판에서 0.16 m 위에 있어 전후 라이다(높이 약 0.08 m)의 시야를 가리지 않는다.
+     안쪽 치수 0.56 x 0.46 m, 테두리 높이 0.06 m. 표준 부품이 없어 직접 모델링한 유일한 부분이다.
+     속성 이름에 tray_ 접두사를 붙인다: xacro는 len 같은 이름을 쓰면 경고를 내고,
+     Clearpath launch는 그 경고(stderr)를 오류로 처리해 로봇 생성을 중단한다. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:property name="tray_floor_z" value="0.15"/>
+  <xacro:property name="tray_len" value="0.60"/>
+  <xacro:property name="tray_wid" value="0.50"/>
+  <xacro:property name="tray_rim_h" value="0.06"/>
+  <xacro:property name="tray_rim_t" value="0.02"/>
+  <xacro:property name="tray_rim_z" value="${tray_floor_z + 0.01 + tray_rim_h / 2}"/>
+
+  <xacro:macro name="tray_box" params="name size xyz">
+    <visual name="${name}_visual">
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry><box size="${size}"/></geometry>
+      <material name="tray_${name}"><color rgba="0.95 0.63 0.13 1"/></material>
+    </visual>
+    <collision name="${name}_collision">
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry><box size="${size}"/></geometry>
+    </collision>
+  </xacro:macro>
+
+  <link name="tray_link">
+    <inertial>
+      <origin xyz="0 0 ${tray_floor_z}" rpy="0 0 0"/>
+      <mass value="4.0"/>
+      <inertia ixx="0.09" ixy="0" ixz="0" iyy="0.13" iyz="0" izz="0.20"/>
+    </inertial>
+    <xacro:tray_box name="pedestal" size="0.30 0.30 ${tray_floor_z - 0.01}" xyz="0 0 ${(tray_floor_z - 0.01) / 2}"/>
+    <xacro:tray_box name="floor" size="${tray_len} ${tray_wid} 0.02" xyz="0 0 ${tray_floor_z}"/>
+    <xacro:tray_box name="rim_front" size="${tray_rim_t} ${tray_wid} ${tray_rim_h}" xyz="${tray_len / 2 - tray_rim_t / 2} 0 ${tray_rim_z}"/>
+    <xacro:tray_box name="rim_rear" size="${tray_rim_t} ${tray_wid} ${tray_rim_h}" xyz="${-tray_len / 2 + tray_rim_t / 2} 0 ${tray_rim_z}"/>
+    <xacro:tray_box name="rim_left" size="${tray_len} ${tray_rim_t} ${tray_rim_h}" xyz="0 ${tray_wid / 2 - tray_rim_t / 2} ${tray_rim_z}"/>
+    <xacro:tray_box name="rim_right" size="${tray_len} ${tray_rim_t} ${tray_rim_h}" xyz="0 ${-tray_wid / 2 + tray_rim_t / 2} ${tray_rim_z}"/>
+  </link>
+
+  <joint name="tray_joint" type="fixed">
+    <parent link="default_mount"/>
+    <child link="tray_link"/>
+    <origin xyz="0 0 0.01" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 자리별 적재 감지 광선: 적재함 왼쪽 테두리 안쪽에서 오른쪽 테두리를 향해, 바닥 윗면에서 4 cm 높이로 가로지른다.
+       자리가 비면 반대쪽 테두리까지의 거리(약 0.455 m)가, 상자가 제자리(오른쪽으로 0.10 m 치우친 자리)에 있으면
+       상자 옆면까지의 거리(약 0.275 m)가 나온다. 거리로 "있다/없다"와 "제자리인가"를 함께 본다
+       (src/ts_executor/src/task_executor.cpp의 적재 판정). 반대쪽 테두리가 늘 보이므로 센서가 살아 있는지도 알 수 있다.
+       설계의 "적재함 접촉 센서 + 적재 영역 판정"을 이 광선 하나로 대신했다(개발용 근사, 표준 부품 없음).
+       자리 번호와 앞뒤 위치는 src/ts_operations/ts_operations/site.py의 TRAY_SLOTS_FORWARD와 같아야 한다. -->
+  <xacro:macro name="load_beam" params="index x">
+    <link name="load_beam_${index}_link">
+      <inertial>
+        <mass value="0.01"/>
+        <inertia ixx="0.000001" ixy="0" ixz="0" iyy="0.000001" iyz="0" izz="0.000001"/>
+      </inertial>
+    </link>
+    <joint name="load_beam_${index}_joint" type="fixed">
+      <parent link="tray_link"/>
+      <child link="load_beam_${index}_link"/>
+      <origin xyz="${x} ${tray_wid / 2 - tray_rim_t - 0.005} ${tray_floor_z + 0.01 + 0.04}" rpy="0 0 -1.5708"/>
+    </joint>
+    <gazebo reference="load_beam_${index}_link">
+      <sensor name="load_beam_${index}" type="gpu_lidar">
+        <topic>robot_2/sensors/load_beam_${index}/scan</topic>
+        <gz_frame_id>load_beam_${index}_link</gz_frame_id>
+        <update_rate>5</update_rate>
+        <always_on>1</always_on>
+        <visualize>false</visualize>
+        <lidar>
+          <scan><horizontal><samples>1</samples><resolution>1</resolution><min_angle>0</min_angle><max_angle>0</max_angle></horizontal></scan>
+          <range><min>0.01</min><max>1.0</max><resolution>0.001</resolution></range>
+        </lidar>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+  <xacro:load_beam index="0" x="0.15"/>
+  <xacro:load_beam index="1" x="0.0"/>
+  <xacro:load_beam index="2" x="-0.15"/>
+
+  <!-- 적재물이 미끄러지지 않도록 바닥 마찰을 높인다(개발 초깃값) -->
+  <gazebo reference="tray_link">
+    <mu1>1.0</mu1>
+    <mu2>1.0</mu2>
+  </gazebo>
+</robot>
