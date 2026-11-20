@@ -207,6 +207,9 @@ try:
             counts['실행 조건 위반'] = counts.get('실행 조건 위반', 0) + 1
         elif entry['kind'] == 'load_alarm':
             print(f'[결과] 적재 경보: {entry["reason"]}')
+        elif entry['kind'] == 'charge':
+            print(f'[결과] 충전 {"시작" if entry["phase"] == "start" else "끝" if entry["ok"] else "실패"}: 잔량 {entry["percent"]}'
+                  + (f' (저전력: {", ".join(entry["low"])})' if entry['phase'] == 'start' else ''))
 except (OSError, ValueError):
     pass
 print('[결과] 실행 계층: ' + (', '.join(f'{k} {v}건' for k, v in sorted(counts.items())) or '기록 없음'))

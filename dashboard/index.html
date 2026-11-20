@@ -247,7 +247,7 @@ function buildDynamic() {
     for (const [role, rid] of [["manipulator", team.manipulator], ["transport", team.transport]]) {
       robotMesh[rid] = buildRobot(role, TEAM_COLOR[tid] || 0x888888); robotMesh[rid].visible = false;
       addLabel(() => { const r = robotOf(rid); if (!r || !r.localized) return null;
-        return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>`}; });
+        return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>${r.battery == null ? "" : ` <span style="font-weight:700;color:${r.charging ? "#2f6fdb" : r.battery < 30 ? "#d64545" : r.battery < 60 ? "#c98a00" : "#2e9e6a"}">${r.charging ? "⚡" : "▮"} ${r.battery.toFixed(0)}%</span>`}`}; });
     }
   }
 }
@@ -346,7 +346,8 @@ function renderList() {
     return `<div class="row"><div class="t"><b>${esc(t.id)} · ${esc(t.object)}</b><small>${esc(t.source)} → ${esc(t.destination || "—")} · ${esc(t.team || "팀 미배정")}${t.message ? " · " + esc(t.message) : ""}</small></div>
       <span class="n">${esc(STEP_KO[t.step] || "")}</span>${pill(label, cls)}</div>`; }).join("");
   else if (tab === "robots") rows = state.robots.map(r => `<div class="row"><span class="ico" style="background:${TEAM_CSS[r.team] || "#9aa3ad"}">${esc(r.id.replace("robot_", "R"))}</span>
-      <div class="t"><b>${esc(r.id)} · ${r.role === "manipulator" ? "조작" : "운송"}</b><small>${r.localized ? `(${r.x.toFixed(2)}, ${r.y.toFixed(2)}) · ${(r.yaw * 180 / Math.PI).toFixed(0)}°` : "위치 추정 없음(떠 있지 않다)"}</small></div>
+      <div class="t"><b>${esc(r.id)} · ${r.role === "manipulator" ? "조작" : "운송"}</b><small>${r.localized ? `(${r.x.toFixed(2)}, ${r.y.toFixed(2)}) · ${(r.yaw * 180 / Math.PI).toFixed(0)}°` : "위치 추정 없음(떠 있지 않다)"}${r.battery == null ? "" : ` · 배터리 ${r.battery.toFixed(0)}%${r.charging ? " (충전 중)" : ""}`}</small></div>
+      ${r.battery == null ? "" : pill(r.charging ? "충전 " + r.battery.toFixed(0) + "%" : r.battery.toFixed(0) + "%", r.charging ? "info" : r.battery < 30 ? "bad" : r.battery < 60 ? "warn" : "ok")}
       ${pill(r.localized ? robotStatus(r) : "없음", r.localized ? "info" : "mute")}</div>`).join("");
   else if (tab === "stock") { const all = []; for (const team of Object.values(layout.teams)) for (const rack of team.slots) for (let i = 0; i < SHELF_LATERAL.length; i++) all.push(`${rack}/L2/${i}`);
     rows = all.map(id => { const done = T.find(t => t.destination === id && t.state === "COMPLETED"), res = T.find(t => t.destination === id && t.state !== "COMPLETED");
@@ -356,21 +357,25 @@ function renderList() {
       : e.kind === "receipt" ? `입고 사건 ${e.receipt} (${e.object}, ${e.station}) → ${e.task_id} 등록` : e.kind === "inventory" ? `재고 갱신: ${e.slot} ← ${e.object}` : e.kind === "trip_done" ? `회차 끝 (${e.returned_to === "home" ? "대기 위치로 복귀" : "입고 도크로 복귀"})`
       : e.kind === "team_stopped" ? `팀 ${e.team} 정지` : e.kind === "start" ? "작업 관리 시작"
       : e.kind === "retry" ? `${e.task_id || e.robot} 추가 시도: ${RETRY_KO[e.what] || e.what} ${e.used}/${e.limit}${e.corridor ? " (통로 " + e.corridor + ")" : ""}`
-      : e.kind === "station_hold" ? `입고 지점 ${e.station} 보류 — ${e.reason}` : e.kind;
-    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
+      : e.kind === "station_hold" ? `입고 지점 ${e.station} 보류 — ${e.reason}`
+      : e.kind === "charge" ? (e.phase === "start" ? `충전 시작 (${(e.low || []).join(", ")} 저전력, 목표 ${e.target}%) — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}` : `충전 ${e.ok ? "끝" : "실패"} — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}`)
+      : e.kind === "handover" ? `${e.robot} 인계 잠금 ${e.action === "lock" ? "설정" : "해제"}${e.ok ? "" : " 실패 — " + e.message}`
+      : e.kind === "load_confirm" ? `${e.robot} 적재 확인 자리 ${e.slot} (${e.expected === "STOWED" ? "실림" : "비었음"}) ${e.ok ? "성공" : "실패"}`
+      : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;
+    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
   $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;
 }
 
 /* ───────── 조작(시점·탭) ───────── */
 $("#tools").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.v) { view = b.dataset.v; document.querySelectorAll("#tools .v").forEach(x => x.classList.toggle("on", x === b)); return; }
+  if (b.dataset.f) { setFollow(follow === b.dataset.f ? null : b.dataset.f); return; }
   const v = VIEWS[view], a = b.dataset.a;
   if (a === "in") zoom = clamp(zoom * .8, ZOOM_MIN, 1.8); if (a === "out") zoom = clamp(zoom * 1.25, ZOOM_MIN, 1.8);
   if (a === "l") v.az -= .3; if (a === "r") v.az += .3;
   if (a === "home") { Object.assign(v, HOME[view]); zoom = 1; setFollow(null); look.x = TARGET[0]; look.z = TARGET[2]; } });
 $("#tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { tab = b.dataset.t; if (state && layout) renderList(); } });
 
-  if (b.dataset.f) { setFollow(follow === b.dataset.f ? null : b.dataset.f); return; }
 /* ───────── 시작 ───────── */
 async function poll() {
   try { const r = await fetch("/api/state", {cache: "no-store"}); if (r.ok) { state = await r.json(); lastOk = Date.now(); } } catch (e) { /* 끊기면 마지막 값을 그대로 둔다 */ }

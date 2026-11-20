@@ -25,6 +25,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import BatteryState
 
 from ts_interfaces.msg import CorridorState, CorridorStateList, GroupTask, GroupTaskList
 
@@ -58,7 +59,10 @@ class DashboardBridge(Node):
         self.create_subscription(CorridorStateList, '/fleet/corridors', self.on_corridors, latched)
         for team_id, team in self.layout['teams'].items():
             for role, robot in (('manipulator', team['manipulator']), ('transport', team['transport'])):
-                self.robots[robot] = dict(team=team_id, role=role, home=team['home'][robot], amcl=None, odom_at_amcl=None, odom=None)
+                self.robots[robot] = dict(team=team_id, role=role, home=team['home'][robot], amcl=None, odom_at_amcl=None, odom=None,
+                                          battery=None, charging=False)
+                self.create_subscription(BatteryState, f'/{robot}/battery_state',
+                                         lambda m, r=robot: self.on_battery(r, m), pose_qos)
                 self.create_subscription(PoseWithCovarianceStamped, f'/{robot}/amcl_pose',
                                          lambda m, r=robot: self.on_amcl(r, m), pose_qos)
                 self.create_subscription(Odometry, f'/{robot}/platform/odom/filtered',
@@ -84,6 +88,11 @@ class DashboardBridge(Node):
         p = msg.pose.pose
         with self.lock:
             self.robots[robot]['odom'] = (p.position.x, p.position.y, yaw_of(p.orientation))
+
+    def on_battery(self, robot, msg):
+        with self.lock:
+            self.robots[robot]['battery'] = round(msg.percentage * 100.0, 1)
+            self.robots[robot]['charging'] = msg.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
 
     def on_amcl(self, robot, msg):
         p = msg.pose.pose
@@ -113,7 +122,7 @@ class DashboardBridge(Node):
                 pose = self.robot_pose(r)
                 x, y, yaw = pose if pose else r['home']
                 robots.append(dict(id=robot_id, team=r['team'], role=r['role'], x=round(x, 3), y=round(y, 3),
-                                   yaw=round(yaw, 4), localized=pose is not None))
+                                   yaw=round(yaw, 4), localized=pose is not None, battery=r['battery'], charging=r['charging']))
             tasks, corridors = list(self.tasks), list(self.corridors)
         events = []
         try:                                   # 기록 파일의 마지막 80줄

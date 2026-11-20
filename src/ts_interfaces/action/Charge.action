@@ -1,0 +1,14 @@
+# 목표 잔량까지 충전한다. 서버: 그 로봇의 배터리 노드(ts_power/battery_sim), 로봇 namespace 아래 battery/charge.
+# 로봇이 충전 자리에 멈춰 서 있을 때만 충전한다. enum의 0은 "값이 채워지지 않음"으로 남겨 두고 쓰지 않는다.
+float32 target_percent           # 이 잔량(%)까지. 0보다 크고 100 이하
+---
+uint8 STATUS_SUCCEEDED = 1       # 목표 잔량에 도달했다
+uint8 STATUS_CANCELED = 2        # 취소 요청으로 멈췄다
+uint8 STATUS_REJECTED = 3        # 시작하지 않았다(목표가 잘못됨, 이미 충전 중, 충전 자리가 아님, 움직이는 중)
+uint8 STATUS_INTERRUPTED = 4     # 충전 도중 조건이 깨져 끊겼다(로봇이 움직였다)
+
+uint8 status
+float32 final_percent            # 끝났을 때의 잔량(%)
+string message
+---
+float32 percent                  # 지금 잔량(%)

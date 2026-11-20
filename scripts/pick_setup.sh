@@ -90,6 +90,10 @@ else
   echo "[준비] robot_1을 정차 위치로 옮긴다"
   PS_MANIP_POSE='position: {x: -8.53, y: -1.6, z: 0.14}, orientation: {z: 1.0, w: 0.0}'
   [ $PS_DEST = 1 ] && PS_MANIP_POSE='position: {x: 8.30, y: -1.5, z: 0.14}, orientation: {z: 0.0, w: 1.0}'
+    # 전원(모의 배터리 + 저전력 감시). 충전 자리는 대기 위치다. 시작 잔량은 환경 변수 TS_BATTERY_<robot_id>로 바꾼다(기본 100).
+    PS_BAT="TS_BATTERY_$r"
+    ros2 launch ts_power power.launch.py namespace:="$r" initial_percent:="${!PS_BAT:-100.0}" \
+      charger_x:="$PS_HX" charger_y:="$PS_HY" > "log/power_$r.log" 2>&1 &
   gz service -s /world/tandem_warehouse/set_pose --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 3000 \
     --req "name: \"robot_1/robot\", $PS_MANIP_POSE" >/dev/null
 fi

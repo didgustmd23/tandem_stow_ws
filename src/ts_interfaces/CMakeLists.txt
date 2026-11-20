@@ -10,6 +10,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/ManipulateObject.action"
   "action/DockAtPose.action"
   "action/ExecuteLocalTask.action"
+  "action/Charge.action"
   "srv/SetDriveLock.srv"
   "msg/ActuationState.msg"
   "msg/LoadState.msg"
