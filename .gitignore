@@ -22,3 +22,6 @@ __pycache__/
 # slam_toolbox serialized pose graph (regenerable; .data is its pair file)
 maps/*.posegraph
 maps/*.data
+
+# Control anomaly model, retrained by scripts/demo_anomaly.sh on every run
+models/*.pkl

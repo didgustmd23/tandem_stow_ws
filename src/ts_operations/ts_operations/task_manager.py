@@ -58,7 +58,10 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
-from ts_interfaces.action import DockAtPose, ExecuteLocalTask, ManipulateObject
+from sensor_msgs.msg import BatteryState
+from std_msgs.msg import Bool
+
+from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, ManipulateObject
 from ts_interfaces.msg import CorridorState, CorridorStateList, GroupTask, GroupTaskList, LoadState, ReceiptEvent
 from ts_operations.site import SHELF_APPROACH, Site
 
@@ -67,6 +70,7 @@ STATE_NAMES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSI
                GroupTask.STATE_COMPLETED: 'COMPLETED', GroupTask.STATE_FAILED: 'FAILED', GroupTask.STATE_CANCELED: 'CANCELED',
                GroupTask.STATE_RETRY_PENDING: 'RETRY_PENDING'}
 # 추가 시도 예산(작업 하나당, 설계 9.2절의 초깃값). 처음 시도는 세지 않는다.
+CHARGE_TARGET = 90.0                         # 저전력이면 이 잔량(%)까지 충전하고 다음 회차를 시작한다
 LOAD_UNKNOWN_HOLD = 3.0                      # 운송 중 적재 판정 불가가 이만큼 이어지면 팀을 세운다(벽시계 초)
 LIMITS = {'reobserve': 3, 'grasp': 2, 'motion': 2, 'place': 2, 'dock': 2, 'reroute': 2}
 KIND_NAMES = {'reobserve': '재관측', 'grasp': '집기 재시도', 'motion': '동작 재시도', 'place': '놓기 재시도'}
@@ -106,6 +110,8 @@ class TaskManager(Node):
         self.partner = {}                             # 로봇 -> 같은 팀의 상대 로봇
         self.halted = {}                              # 로봇 -> 세운 사유. 들어 있는 동안 그 로봇에 주행을 시키지 않는다
         self.in_handover, self.load_unknown_since, self.transfer_count = {}, {}, 0
+        # 전원: 로봇 -> 잔량(%), 저전력 여부, 충전 액션. 배터리 노드(ts_power)가 떠 있지 않으면 값이 없고, 그러면 전원을 따지지 않는다
+        self.battery, self.battery_low, self.charger = {}, {}, {}
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for team_id in self.team_ids:
             team = self.site.team(team_id)
@@ -113,6 +119,13 @@ class TaskManager(Node):
                 self.nav[robot] = ActionClient(self, NavigateToPose, f'/{robot}/navigate_to_pose', callback_group=self.group)
                 self.dock[robot] = ActionClient(self, DockAtPose, f'/{robot}/dock_at_pose', callback_group=self.group)
                 self.local[robot] = ActionClient(self, ExecuteLocalTask, f'/{robot}/execute_local_task', callback_group=self.group)
+                self.charger[robot] = ActionClient(self, Charge, f'/{robot}/battery/charge', callback_group=self.group)
+                self.create_subscription(BatteryState, f'/{robot}/battery_state',
+                                         lambda m, r=robot: self.battery.__setitem__(r, m.percentage * 100.0),
+                                         pose_qos, callback_group=self.group)
+                self.create_subscription(Bool, f'/{robot}/battery_low',
+                                         lambda m, r=robot: self.battery_low.__setitem__(r, m.data),
+                                         pose_qos, callback_group=self.group)
                 self.create_subscription(
                     PoseWithCovarianceStamped, f'/{robot}/amcl_pose',
                     lambda m, r=robot: self.poses.__setitem__(r, (m.pose.pose.position.x, m.pose.pose.position.y)),
@@ -301,6 +314,43 @@ class TaskManager(Node):
                 return False
             cid = granted[robot]
         return False
+
+    # ── 전원 ────────────────────────────────────────────────────────────
+    def team_low(self, team_id):
+        """팀에서 저전력인 로봇들(배터리 감시 노드의 판정)."""
+        team = self.site.team(team_id)
+        return [r for r in (team['manipulator'], team['transport']) if self.battery_low.get(r)]
+
+    def ensure_charged(self, team_id, waiting=None):
+        """팀에 저전력 로봇이 있으면 두 로봇 모두 CHARGE_TARGET까지 충전한다. 로봇이 대기 위치(= 충전 자리)에 있을 때 부른다.
+        저전력이 없으면 바로 True. waiting은 그동안 기다리는 작업(사유를 붙여 둔다)."""
+        low = self.team_low(team_id)
+        if not low:
+            return True
+        team = self.site.team(team_id)
+        robots = (team['manipulator'], team['transport'])
+        percent = lambda: {r: (None if r not in self.battery else round(self.battery[r], 1)) for r in robots}   # noqa: E731
+        self.record('charge', team=team_id, phase='start', low=low, percent=percent(), target=CHARGE_TARGET)
+        self.get_logger().warn(f'[{team_id}] 저전력({", ".join(low)}): 다음 회차 전에 {CHARGE_TARGET:.0f}%까지 충전한다 — 지금 {percent()}')
+        if waiting is not None:
+            self.set_task(waiting, message=f'충전 대기({", ".join(low)} 저전력)')
+        detail = {}
+
+        def charge(robot):
+            response = self.call(self.charger[robot], Charge.Goal(target_percent=CHARGE_TARGET), 900.0)
+            if response is None or response == 'stopped':
+                detail[robot] = '충전 서버가 응답하지 않았다'
+                return False
+            detail[robot] = response.result.message
+            return response.result.status == Charge.Result.STATUS_SUCCEEDED
+
+        ok = self.together(*[lambda r=r: charge(r) for r in robots])
+        self.record('charge', team=team_id, phase='done', ok=ok, percent=percent(), detail=detail)
+        if waiting is not None:
+            self.set_task(waiting, message='')
+        if not ok:
+            self.get_logger().error(f'[{team_id}] 충전 실패: {detail}')
+        return ok
 
     # ── 적재 감시 ────────────────────────────────────────────────────────
     def on_load(self, team_id, msg):
@@ -589,6 +639,9 @@ class TaskManager(Node):
             first = self.next_queued(team_id, None)
             if first is None:
                 return
+            # 대기 위치(충전 자리)에 있을 때만 전원을 본다. 저전력이면 충전부터 한다
+            if not docked and not self.ensure_charged(team_id, first):
+                return self.stop_team(team_id, [], '충전하지 못했다')
             rack, slots = self.free_slots(team_id)
             if rack is None:
                 self.set_task(first, state=GroupTask.STATE_FAILED, message='목적지에 빈 자리가 없다')
@@ -675,7 +728,8 @@ class TaskManager(Node):
                 ok = True
 
             # 복귀: 기다리는 작업이 있으면 입고 도크로, 없거나 입고 지점이 보류됐으면 대기 위치로
-            more = not hold and self.next_queued(team_id, 0.0) is not None
+            # 저전력이면 입고 도크로 바로 가지 않고 대기 위치로 돌아가 충전한 뒤 다음 회차를 시작한다
+            more = not hold and self.next_queued(team_id, 0.0) is not None and not self.team_low(team_id)
             go_home = (lambda: self.navigate(m, self.site.home(team_id, m)), lambda: self.navigate(t, self.site.home(team_id, t)))
             if at_dest and more:
                 ok = ok and self.cross(team_id, False, lambda: self.arrive(m, *source[m]), lambda: self.arrive(t, *source[t]))

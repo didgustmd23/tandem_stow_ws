@@ -47,7 +47,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 .tools button:hover{background:var(--soft)}
 .tools button.on{background:var(--acc-soft);color:var(--acc);font-weight:700}
 .tools hr{width:20px;border:0;border-top:1px solid var(--line);margin:3px auto}
-.tools button.v{font-size:10.5px;font-weight:600;white-space:nowrap}
+.tools button.v,.tools button.f{font-size:10.5px;font-weight:600;white-space:nowrap}
+#scene{cursor:grab}#scene:active{cursor:grabbing}
 .lab{position:absolute;transform:translate(-50%,-100%);background:#fff;border-radius:7px;padding:2px 7px;font:10.5px var(--mono);white-space:nowrap;box-shadow:0 1px 4px #1b2a3a2a;pointer-events:none}
 .lab b{font-weight:600}.lab em{font-style:normal;color:var(--mute)}
 .banner{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:var(--bad);color:#fff;padding:12px 22px;border-radius:12px;font-weight:700;display:none;text-align:center;z-index:6;box-shadow:0 6px 24px #d9484a55}
@@ -112,7 +113,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 <div class="tools card" id="tools">
   <button data-a="in" title="확대">＋</button><button data-a="out" title="축소">－</button>
   <button data-a="l" title="왼쪽으로 회전">↺</button><button data-a="r" title="오른쪽으로 회전">↻</button>
-  <button data-a="home" title="처음 시점">⌂</button><hr>
+  <button data-a="home" title="처음 시점(전체 보기)">⌂</button><hr>
+  <button class="f" data-f="robot_1" title="robot_1(조작 로봇)을 따라간다. 다시 누르면 해제">R1</button><button class="f" data-f="robot_2" title="robot_2(운송 로봇)을 따라간다. 다시 누르면 해제">R2</button><hr>
   <button class="v on" data-v="iso">3D</button><button class="v" data-v="side">측면</button><button class="v" data-v="top">상단</button><button class="v" data-v="plan">평면</button>
 </div>
 
@@ -124,7 +126,7 @@ button{font:inherit;color:inherit;cursor:pointer}
   <div class="tabs" id="tabs"></div>
   <div class="rows" id="rows"></div>
 </div>
-<div class="note">로봇 위치는 위치 추정(AMCL + 주행 기록) 값 · 상자 위치는 작업 상태에서 추론 · 팔 동작은 표시하지 않음</div>
+<div class="note">끌기: 이동 · 오른쪽 버튼(또는 Shift) 끌기: 회전 · 휠: 확대 · 두 번 누르기: 그 지점으로 · R1/R2: 로봇 따라가기 &nbsp;|&nbsp; 로봇 위치는 위치 추정(AMCL + 주행 기록) 값 · 상자 위치는 작업 상태에서 추론 · 팔 동작은 표시하지 않음</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -152,6 +154,9 @@ const sceneEl = $("#scene");
 let renderer, scene, camera;
 const cam = {r: 52, az: -.5, el: .6, z: 1}, VIEWS = {iso: {r: 52, az: -.5, el: .6}, side: {r: 50, az: 0, el: .22}, top: {r: 54, az: 0, el: 1.15}, plan: {r: 62, az: 0, el: 1.555}};
 const HOME = JSON.parse(JSON.stringify(VIEWS)), TARGET = [-0.5, 0, -3.0];
+// 시점이 바라보는 바닥 지점: look은 목표, at은 화면에 쓰는 값(부드럽게 따라간다). follow는 따라갈 로봇 ID
+const look = {x: TARGET[0], z: TARGET[2]}, at = {x: TARGET[0], z: TARGET[2]}, LOOK_MAX = 22, ZOOM_MIN = .08;
+let follow = null;
 const robotMesh = {}, boxMesh = {}, corridorMesh = {}, labels = [];
 // 월드 좌표(x 동, y 북, z 위) → 화면 좌표(x, y 위, z = -y)
 const W = (x, y, z) => new THREE.Vector3(x, z, -y);
@@ -196,11 +201,35 @@ function init3D() {
   const d = new THREE.DirectionalLight(0xffffff, .5); d.position.set(-9, 20, 12); d.castShadow = true; d.shadow.mapSize.set(2048, 2048);
   Object.assign(d.shadow.camera, {left: -24, right: 24, top: 24, bottom: -24, near: 1, far: 70}); scene.add(d);
   resize(); addEventListener("resize", resize);
+  // 끌기: 왼쪽 버튼 = 시점 이동(바닥을 잡고 끄는 느낌), 오른쪽 버튼 또는 Shift + 끌기 = 회전. 두 번 누르면 그 지점이 가운데로 온다.
   let drag = null;
-  sceneEl.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; sceneEl.setPointerCapture(e.pointerId); });
-  sceneEl.addEventListener("pointermove", e => { if (!drag) return; const v = VIEWS[view]; v.az -= (e.clientX - drag[0]) * .006; v.el = clamp(v.el + (e.clientY - drag[1]) * .005, .1, 1.555); drag = [e.clientX, e.clientY]; });
+  sceneEl.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY, e.button === 2 || e.shiftKey]; sceneEl.setPointerCapture(e.pointerId); });
+  sceneEl.addEventListener("pointermove", e => { if (!drag) return; const v = VIEWS[view], dx = e.clientX - drag[0], dy = e.clientY - drag[1];
+    if (drag[2]) { v.az -= dx * .006; v.el = clamp(v.el + dy * .005, .1, 1.555); }
+    else pan(-dx, dy);
+    drag[0] = e.clientX; drag[1] = e.clientY; });
   sceneEl.addEventListener("pointerup", () => drag = null);
-  sceneEl.addEventListener("wheel", e => { zoom = clamp(zoom * (e.deltaY > 0 ? 1.1 : .9), .25, 1.8); e.preventDefault(); }, {passive: false});
+  sceneEl.addEventListener("contextmenu", e => e.preventDefault());
+  sceneEl.addEventListener("wheel", e => { zoom = clamp(zoom * (e.deltaY > 0 ? 1.1 : .9), ZOOM_MIN, 1.8); e.preventDefault(); }, {passive: false});
+  sceneEl.addEventListener("dblclick", e => { const p = groundAt(e.clientX, e.clientY); if (p) { setFollow(null); look.x = clamp(p.x, -LOOK_MAX, LOOK_MAX); look.z = clamp(p.z, -LOOK_MAX, LOOK_MAX); zoom = Math.min(zoom, .45); } });
+  addEventListener("keydown", e => { const k = {ArrowLeft: [-40, 0], ArrowRight: [40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40]}[e.key]; if (k && !e.target.closest("input,textarea")) { pan(k[0], k[1]); e.preventDefault(); } });
+}
+// 시점이 바라보는 바닥 지점을 화면 기준으로 옮긴다(right: 화면 오른쪽으로, up: 화면 위쪽=멀리). 단위는 화면 픽셀.
+function pan(right, up) {
+  setFollow(null);
+  const s = cam.r * cam.z * 2 * Math.tan(15 * Math.PI / 180) / sceneEl.clientHeight, f = up * s / Math.max(Math.sin(cam.el), .3);
+  look.x = clamp(look.x + Math.cos(cam.az) * right * s - Math.sin(cam.az) * f, -LOOK_MAX, LOOK_MAX);
+  look.z = clamp(look.z - Math.sin(cam.az) * right * s - Math.cos(cam.az) * f, -LOOK_MAX, LOOK_MAX);
+}
+// 화면의 한 점이 가리키는 바닥(높이 0) 위의 점
+function groundAt(cx, cy) {
+  const b = sceneEl.getBoundingClientRect(), ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((cx - b.left) / b.width * 2 - 1, -(cy - b.top) / b.height * 2 + 1), camera);
+  return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+}
+function setFollow(id) {
+  follow = id; document.querySelectorAll("#tools .f").forEach(x => x.classList.toggle("on", x.dataset.f === id));
+  if (id) zoom = Math.min(zoom, .4);
 }
 function resize() { if (!renderer) return; const w = sceneEl.clientWidth, h = sceneEl.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
 function addLabel(fn) { const el = document.createElement("div"); el.className = "lab"; $("#labels").appendChild(el); labels.push({el, fn}); }
@@ -218,7 +247,7 @@ function buildDynamic() {
     for (const [role, rid] of [["manipulator", team.manipulator], ["transport", team.transport]]) {
       robotMesh[rid] = buildRobot(role, TEAM_COLOR[tid] || 0x888888); robotMesh[rid].visible = false;
       addLabel(() => { const r = robotOf(rid); if (!r || !r.localized) return null;
-        return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>`}; });
+        return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>${r.battery == null ? "" : ` <span style="font-weight:700;color:${r.charging ? "#2f6fdb" : r.battery < 30 ? "#d64545" : r.battery < 60 ? "#c98a00" : "#2e9e6a"}">${r.charging ? "⚡" : "▮"} ${r.battery.toFixed(0)}%</span>`}`}; });
     }
   }
 }
@@ -259,7 +288,9 @@ function draw(dt) {
   for (const k of ["r", "az", "el"]) cam[k] = lerp(cam[k], VIEWS[view][k], Math.min(1, dt * 5));
   cam.z = lerp(cam.z, zoom, Math.min(1, dt * 8));
   const ce = Math.cos(cam.el), rr = cam.r * cam.z;
-  camera.position.set(TARGET[0] + Math.sin(cam.az) * ce * rr, Math.sin(cam.el) * rr, TARGET[2] + Math.cos(cam.az) * ce * rr); camera.lookAt(TARGET[0], 0, TARGET[2]);
+  if (follow && robotMesh[follow] && robotMesh[follow].visible) { look.x = robotMesh[follow].position.x; look.z = robotMesh[follow].position.z; }
+  at.x = lerp(at.x, look.x, Math.min(1, dt * 8)); at.z = lerp(at.z, look.z, Math.min(1, dt * 8));
+  camera.position.set(at.x + Math.sin(cam.az) * ce * rr, Math.sin(cam.el) * rr, at.z + Math.cos(cam.az) * ce * rr); camera.lookAt(at.x, 0, at.z);
   if (state && layout) {
     for (const r of state.robots) { const m = robotMesh[r.id]; if (!m) continue; m.visible = r.localized;
       // 받은 위치로 부드럽게 따라간다(0.2초마다 받는 값 사이를 메운다)
@@ -315,7 +346,8 @@ function renderList() {
     return `<div class="row"><div class="t"><b>${esc(t.id)} · ${esc(t.object)}</b><small>${esc(t.source)} → ${esc(t.destination || "—")} · ${esc(t.team || "팀 미배정")}${t.message ? " · " + esc(t.message) : ""}</small></div>
       <span class="n">${esc(STEP_KO[t.step] || "")}</span>${pill(label, cls)}</div>`; }).join("");
   else if (tab === "robots") rows = state.robots.map(r => `<div class="row"><span class="ico" style="background:${TEAM_CSS[r.team] || "#9aa3ad"}">${esc(r.id.replace("robot_", "R"))}</span>
-      <div class="t"><b>${esc(r.id)} · ${r.role === "manipulator" ? "조작" : "운송"}</b><small>${r.localized ? `(${r.x.toFixed(2)}, ${r.y.toFixed(2)}) · ${(r.yaw * 180 / Math.PI).toFixed(0)}°` : "위치 추정 없음(떠 있지 않다)"}</small></div>
+      <div class="t"><b>${esc(r.id)} · ${r.role === "manipulator" ? "조작" : "운송"}</b><small>${r.localized ? `(${r.x.toFixed(2)}, ${r.y.toFixed(2)}) · ${(r.yaw * 180 / Math.PI).toFixed(0)}°` : "위치 추정 없음(떠 있지 않다)"}${r.battery == null ? "" : ` · 배터리 ${r.battery.toFixed(0)}%${r.charging ? " (충전 중)" : ""}`}</small></div>
+      ${r.battery == null ? "" : pill(r.charging ? "충전 " + r.battery.toFixed(0) + "%" : r.battery.toFixed(0) + "%", r.charging ? "info" : r.battery < 30 ? "bad" : r.battery < 60 ? "warn" : "ok")}
       ${pill(r.localized ? robotStatus(r) : "없음", r.localized ? "info" : "mute")}</div>`).join("");
   else if (tab === "stock") { const all = []; for (const team of Object.values(layout.teams)) for (const rack of team.slots) for (let i = 0; i < SHELF_LATERAL.length; i++) all.push(`${rack}/L2/${i}`);
     rows = all.map(id => { const done = T.find(t => t.destination === id && t.state === "COMPLETED"), res = T.find(t => t.destination === id && t.state !== "COMPLETED");
@@ -325,17 +357,23 @@ function renderList() {
       : e.kind === "receipt" ? `입고 사건 ${e.receipt} (${e.object}, ${e.station}) → ${e.task_id} 등록` : e.kind === "inventory" ? `재고 갱신: ${e.slot} ← ${e.object}` : e.kind === "trip_done" ? `회차 끝 (${e.returned_to === "home" ? "대기 위치로 복귀" : "입고 도크로 복귀"})`
       : e.kind === "team_stopped" ? `팀 ${e.team} 정지` : e.kind === "start" ? "작업 관리 시작"
       : e.kind === "retry" ? `${e.task_id || e.robot} 추가 시도: ${RETRY_KO[e.what] || e.what} ${e.used}/${e.limit}${e.corridor ? " (통로 " + e.corridor + ")" : ""}`
-      : e.kind === "station_hold" ? `입고 지점 ${e.station} 보류 — ${e.reason}` : e.kind;
-    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
+      : e.kind === "station_hold" ? `입고 지점 ${e.station} 보류 — ${e.reason}`
+      : e.kind === "charge" ? (e.phase === "start" ? `충전 시작 (${(e.low || []).join(", ")} 저전력, 목표 ${e.target}%) — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}` : `충전 ${e.ok ? "끝" : "실패"} — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}`)
+      : e.kind === "handover" ? `${e.robot} 인계 잠금 ${e.action === "lock" ? "설정" : "해제"}${e.ok ? "" : " 실패 — " + e.message}`
+      : e.kind === "load_confirm" ? `${e.robot} 적재 확인 자리 ${e.slot} (${e.expected === "STOWED" ? "실림" : "비었음"}) ${e.ok ? "성공" : "실패"}`
+      : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;
+    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
   $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;
 }
 
 /* ───────── 조작(시점·탭) ───────── */
 $("#tools").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.v) { view = b.dataset.v; document.querySelectorAll("#tools .v").forEach(x => x.classList.toggle("on", x === b)); return; }
+  if (b.dataset.f) { setFollow(follow === b.dataset.f ? null : b.dataset.f); return; }
   const v = VIEWS[view], a = b.dataset.a;
-  if (a === "in") zoom = clamp(zoom * .85, .25, 1.8); if (a === "out") zoom = clamp(zoom * 1.18, .25, 1.8);
-  if (a === "l") v.az -= .3; if (a === "r") v.az += .3; if (a === "home") { Object.assign(v, HOME[view]); zoom = 1; } });
+  if (a === "in") zoom = clamp(zoom * .8, ZOOM_MIN, 1.8); if (a === "out") zoom = clamp(zoom * 1.25, ZOOM_MIN, 1.8);
+  if (a === "l") v.az -= .3; if (a === "r") v.az += .3;
+  if (a === "home") { Object.assign(v, HOME[view]); zoom = 1; setFollow(null); look.x = TARGET[0]; look.z = TARGET[2]; } });
 $("#tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { tab = b.dataset.t; if (state && layout) renderList(); } });
 
 /* ───────── 시작 ───────── */

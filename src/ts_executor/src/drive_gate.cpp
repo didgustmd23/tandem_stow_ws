@@ -16,7 +16,9 @@
 // (차체 쪽 twist_mux가 표준 부품이라 그 안에 넣지 않았다).
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <mutex>
+#include <utility>
 #include <set>
 #include <string>
 
@@ -48,6 +50,9 @@ public:
     stop_hold_ = declare_parameter<double>("stop_hold", 0.5);
     max_linear_ = declare_parameter<double>("max_linear_mps", 1.0);
     max_angular_ = declare_parameter<double>("max_angular_radps", 2.0);
+    // 시험용 고장 주입. 실행 중에 ros2 param set으로 바꾼다. 1.0 / 0.0이 "주입 없음"이다.
+    declare_parameter<double>("inject_gain", 1.0);             // 나가는 명령에 곱한다(0.5 = 구동력이 절반)
+    declare_parameter<double>("inject_delay_s", 0.0);          // 나가는 명령을 이만큼 늦춘다(s)
 
     out_pub_ = create_publisher<TwistStamped>("cmd_vel", 10);
     state_pub_ = create_publisher<ActuationState>("actuation_state", 10);
@@ -107,8 +112,17 @@ private:
     TwistStamped out = msg;
     out.twist.linear.x = std::clamp(msg.twist.linear.x, -max_linear_, max_linear_);
     out.twist.angular.z = std::clamp(msg.twist.angular.z, -max_angular_, max_angular_);
-    out_pub_->publish(out);
     passing_ = true;
+    // 시험용 고장 주입(제어 이상 탐지 평가용, 운용에서는 기본값 그대로): 구동력 저하와 응답 지연
+    double gain = get_parameter("inject_gain").as_double();
+    double delay = get_parameter("inject_delay_s").as_double();
+    out.twist.linear.x *= gain;
+    out.twist.angular.z *= gain;
+    if (delay > 0.0) {
+      delayed_.emplace_back(nowSec() + delay, out);          // 타이머가 때가 된 것을 내보낸다
+    } else {
+      out_pub_->publish(out);
+    }
   }
 
   void onOdom(const nav_msgs::msg::Odometry & msg)
@@ -141,6 +155,10 @@ private:
   {
     std::lock_guard<std::mutex> guard(mutex_);
     double now_s = nowSec();
+    while (!delayed_.empty() && delayed_.front().first <= now_s) {
+      if (holders_.empty()) {out_pub_->publish(delayed_.front().second);}   // 잠겼으면 밀린 명령도 버린다
+      delayed_.pop_front();
+    }
     if (!holders_.empty()) {
       publishZero();                           // 잠겨 있는 동안 계속 0을 낸다
       passing_ = false;
@@ -174,6 +192,7 @@ private:
   double max_linear_, max_angular_;
   std::mutex mutex_;
   std::set<std::string> holders_;
+  std::deque<std::pair<double, TwistStamped>> delayed_;
   double last_input_{0.0}, last_odom_{0.0}, below_since_{-1.0}, linear_{0.0}, angular_{0.0};
   bool stopped_{false}, passing_{false};
   uint32_t blocked_{0};

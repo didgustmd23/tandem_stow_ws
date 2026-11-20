@@ -5,7 +5,7 @@
 #   --truth       카메라 대신 가제보의 실제 위치를 쓴다(상자·적재함 모두. 인식 없이 조작만 볼 때)
 #   --shift       두 번째 상자부터 예상 위치에서 몇 cm 어긋나게 놓는다(상자를 카메라로 찾는지 확인용)
 #   --tray-shift  운송 로봇을 정차 자세에서 몇 cm·몇 도 어긋나게 세운다(적재함을 카메라로 찾는지 확인용)
-#   끝난 뒤에도 시뮬레이션은 떠 있다. Ctrl-C로 종료한다.
+#   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 #
 # 이 시연은 주행·정차를 건너뛰고 두 로봇을 도크 정차 위치에 직접 배치한다(scripts/pick_setup.sh).
 # 주행부터 이어서 보려면 scripts/demo_dock.sh --pick 을 쓴다.
@@ -48,6 +48,6 @@ for n in $(seq 1 "$COUNT"); do
   [ "${PIPESTATUS[0]}" = 0 ] || RESULT=1
 done
 pkill -f inbound_feeder 2>/dev/null
-echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션은 계속 떠 있다 — Ctrl-C로 종료."
-wait $SIM
+echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
+if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi
 exit $RESULT

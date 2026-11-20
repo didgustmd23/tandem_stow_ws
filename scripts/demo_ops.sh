@@ -5,7 +5,9 @@
 #   상자 수가 적재함 용량(3)보다 많으면 여러 번 왕복한다(선반 자리는 팀당 6곳).
 #   관제 화면은 브라우저에서 http://localhost:8765/ 로 본다.
 #   진행 상황(작업·통로 상태)은 이 창에도 한 줄씩 나온다. 기록은 log/ops_ledger.jsonl, 관리 노드 로그는 log/task_manager.log.
-#   끝난 뒤에도 시뮬레이션은 떠 있다. Ctrl-C로 종료한다.
+#   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
+#   환경 변수 TS_BATTERY_robot_1 / TS_BATTERY_robot_2 로 시작 잔량(%)을 준다(기본 100). 30 미만이면 싣기 전에 충전부터 한다.
+#   환경 변수 TS_EXPECT 에 판정 조건을 더 줄 수 있다(예: TS_EXPECT="--expect-event charge").
 ARGS=(); COUNT=2
 for a in "$@"; do
   case "$a" in
@@ -26,9 +28,9 @@ ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true > log/task_
 ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 echo "[시연] 작업 관리를 띄웠다. 입고 상자 $COUNT개를 기다린다"
 echo "[시연] 관제 화면: http://localhost:8765/"
-python3 scripts/check_ops.py "$COUNT" --timeout $((600 + 500 * ((COUNT + 2) / 3)))
+python3 scripts/check_ops.py "$COUNT" --timeout $((600 + 500 * ((COUNT + 2) / 3))) $TS_EXPECT
 RESULT=$?
 pkill -f inbound_feeder 2>/dev/null
-echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션은 계속 떠 있다 — Ctrl-C로 종료."
-wait $SIM
+echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
+if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi
 exit $RESULT

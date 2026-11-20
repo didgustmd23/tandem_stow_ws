@@ -9,6 +9,7 @@ odom 토픽 지정이 빠져 있어 로봇이 0.15 m/s로만 움직였다(config
 """
 import os
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
@@ -35,8 +36,15 @@ def setup(context):
     ns = LaunchConfiguration('namespace').perform(context)
     scan = f'/{ns}/sensors/lidar2d_0/scan'
     rewrites = {p: scan for p in SCAN_TOPIC_PARAMS}
-    for p in REAR_SCAN_TOPIC_PARAMS:
-        rewrites[p] = f'/{ns}/sensors/lidar2d_1/scan'
+    # 후방 라이다가 있는 로봇만 후방 관측원을 쓴다(robots/<id>/robot.yaml의 두 번째 lidar2d 항목, scripts/set_rear_lidar.py로 켜고 끈다).
+    # 없는데 관측원으로 남겨 두면 costmap이 오지 않는 자료를 기다리게 된다.
+    lidars = yaml.safe_load(open(os.path.join(WS, 'robots', ns, 'robot.yaml')))['sensors'].get('lidar2d', [])
+    if len(lidars) > 1 and lidars[1].get('urdf_enabled', True):
+        for p in REAR_SCAN_TOPIC_PARAMS:
+            rewrites[p] = f'/{ns}/sensors/lidar2d_1/scan'
+    else:
+        for p in REAR_SCAN_TOPIC_PARAMS:
+            rewrites[p.replace('.scan_rear.topic', '.observation_sources')] = 'scan'
     if LaunchConfiguration('slam').perform(context) != 'true':
         # 위치 추정 모드에서는 전역 costmap을 지도 전체 크기로 쓴다(SLAM 중에는 이동 창)
         rewrites['global_costmap.global_costmap.ros__parameters.rolling_window'] = 'false'

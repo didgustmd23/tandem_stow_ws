@@ -2,7 +2,7 @@
 # 통로 우회 시연: 운송 로봇(robot_2)이 가운데 통로 C-01로 동쪽에 갔다가, C-01이 막힌 뒤 돌아올 때
 # 다른 통로(C-02 또는 C-03)로 우회하는지 본다(scripts/check_reroute.py).
 # 사용: scripts/demo_reroute.sh [--headless]
-#   끝난 뒤에도 시뮬레이션은 떠 있다. Ctrl-C로 종료한다.
+#   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 source "$(dirname "$0")/env.sh"
 cd "$TS_WS"; mkdir -p log
 ROBOT=robot_2
@@ -37,6 +37,6 @@ python3 scripts/check_dock.py $ROBOT -3.5 0 0 --init -3.5 0 0 --init-only && bas
   || { echo "[준비] 주행 준비 실패"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 1; }
 python3 scripts/check_reroute.py $ROBOT
 RESULT=$?
-echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션은 계속 떠 있다 — Ctrl-C로 종료."
-wait $SIM
+echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
+if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi
 exit $RESULT
