@@ -19,7 +19,7 @@
 #            끝: 운송 로봇의 실행 계층이 LOST로 판정해 스스로 구동을 잠그고, 작업 관리가 팀의 주행을 세운다.
 #            두 작업은 FAILED. 로봇은 그 자리에 선다(사람이 확인해야 한다).
 #
-#   관제 화면은 http://localhost:8765/ 로 본다. 끝난 뒤에도 시뮬레이션은 떠 있다. Ctrl-C로 종료한다.
+#   관제 화면은 http://localhost:8765/ 로 본다. 끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 ARGS=(); SCENARIO=
 for a in "$@"; do
   case "$a" in
@@ -56,6 +56,6 @@ fi
 python3 scripts/check_ops.py 2 --timeout 1500 "${EXPECT[@]}"
 RESULT=$?
 pkill -f inbound_feeder 2>/dev/null; pkill -f inject_fault 2>/dev/null
-echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션은 계속 떠 있다 — Ctrl-C로 종료."
-wait $SIM
+echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
+if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi
 exit $RESULT

@@ -48,6 +48,8 @@ done
 if [ $PS_OK != 1 ]; then
   echo "[준비] 시뮬레이션 시작 실패 — log/pick_sim.log 확인"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1
 fi
+# 메모리 감시: 남은 메모리가 한계 아래로 떨어지면 시뮬레이션을 끝낸다(WSL 전체가 멈추는 것을 막는다)
+bash scripts/mem_guard.sh &
 sleep 6
 echo "[준비] robot_1의 팔을 접는다"
 ros2 action send_goal /robot_1/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1

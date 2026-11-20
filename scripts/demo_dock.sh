@@ -7,7 +7,7 @@
 #   --unload   --deliver에 이어서, 조작 로봇이 적재함의 상자를 집어 선반 2단에 놓는다(scripts/check_unload.py).
 #   --no-edge  작업대를 보지 않고 위치 추정(AMCL)만으로 정차한다(비교용)
 #   --pick  정차한 뒤 이어서 카메라로 상자를 찾아 집고, 카메라로 적재함을 찾아 그 안에 놓는다(scripts/check_pick.py).
-#   끝난 뒤에도 시뮬레이션은 떠 있다. Ctrl-C로 종료한다.
+#   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 ARGS=(); PICK=0; COUNT=1; NO_EDGE=0; DELIVER=0; UNLOAD=0
 for a in "$@"; do
   case "$a" in
@@ -108,6 +108,6 @@ EOF
   fi
 fi
 pkill -f inbound_feeder 2>/dev/null
-echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션은 계속 떠 있다 — Ctrl-C로 종료."
-wait $SIM
+echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
+if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi
 exit $RESULT

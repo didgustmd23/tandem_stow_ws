@@ -3,7 +3,7 @@
 # 집어 선반 2단에 놓는다.
 # 사용: scripts/demo_unload.sh [--headless] [--tray-shift] [상자 수=2, 최대 3]
 #   --tray-shift  운송 로봇을 정차 자세에서 몇 cm·몇 도 어긋나게 세운다(적재함을 카메라로 찾는지 확인용)
-#   끝난 뒤에도 시뮬레이션은 떠 있다. Ctrl-C로 종료한다.
+#   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 #
 # 이 시연은 입고·운송을 건너뛴다: 두 로봇을 목적지 정차 자세에 직접 배치하고, 적재함의 자리에 상자를
 # 만들어 둔다. 입고부터 이어서 보려면 scripts/demo_dock.sh --pick N --deliver --unload 를 쓴다.
@@ -54,6 +54,6 @@ for n in $(seq 1 "$COUNT"); do
   python3 scripts/check_unload.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --shelf $((n - 1)) --verify
   [ $? = 0 ] || RESULT=1
 done
-echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션은 계속 떠 있다 — Ctrl-C로 종료."
-wait $SIM
+echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
+if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi
 exit $RESULT
