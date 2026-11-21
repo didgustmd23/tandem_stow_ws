@@ -42,10 +42,20 @@ for k in "${KILLS[@]}"; do
   echo "[$LABEL] 중계 종료: '$k' ($n개)"
 done
 [ ${#KILLS[@]} -gt 0 ] && sleep 10
+# 배속은 시뮬레이션 시각이 벽시계 대비 얼마나 나아갔는지로 잰다. 통계 토픽의 real_time_factor는 순간값이라
+# 0.03~1.4로 튀어 믿을 수 없다(같은 실행에서 0.08로 찍혔는데 실제 진행은 1.0이었다).
+simtime() { timeout 6 gz topic -e -n 1 -t /world/tandem_warehouse/stats 2>/dev/null | python3 -c "
+import re, sys
+m = re.search(r'sim_time\s*\{([^}]*)\}', sys.stdin.read())
+s = re.search(r'(?<!n)sec:\s*(\d+)', m.group(1)) if m else None
+n = re.search(r'nsec:\s*(\d+)', m.group(1)) if m else None
+print((int(s.group(1)) if s else 0) + (int(n.group(1)) if n else 0) / 1e9 if m else '')"; }
+s0=$(simtime); w0=$(date +%s.%N)
 first=$(rss); t0=$(date +%s); line="$first"
 for i in $(seq 2 "$SAMPLES"); do sleep 15; last=$(rss); line="$line $last"; done
 dt=$(( $(date +%s) - t0 ))
-rtf=$(timeout 5 gz topic -e -n 1 -t /world/tandem_warehouse/stats 2>/dev/null | awk '/real_time_factor/ {print $2}')
+s1=$(simtime); w1=$(date +%s.%N)
+rtf=$([ -n "$s0" ] && [ -n "$s1" ] && python3 -c "print(f'{($s1 - $s0) / ($w1 - $w0):.2f}')")
 avail=$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)
 echo "[$LABEL] gz sim 메모리(MB): $line → 분당 $(( (last - first) * 60 / dt )) MB 증가 (배속 ${rtf:-?}, 남은 메모리 ${avail} MB)"
 bash scripts/sim_stop.sh >/dev/null 2>&1

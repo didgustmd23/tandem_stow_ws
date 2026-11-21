@@ -38,9 +38,13 @@ class ControlMonitor(Node):
         self.robot_id = self.get_namespace().strip('/')
         self.model_path = self.declare_parameter('model', os.path.join(workspace, 'models', 'control_iforest_a200.pkl')).value
         self.csv_path = self.declare_parameter('csv', '').value           # 주면 구간마다 특징과 판정을 기록한다
-        # 경보 규칙: 최근 alarm_window개 판정 구간 가운데 alarm_count개 이상이 이상이면 경보(한두 번 튀는 것으로 울리지 않는다)
-        self.alarm_window = self.declare_parameter('alarm_window', 6).value
-        self.alarm_count = self.declare_parameter('alarm_count', 4).value
+        # 경보 규칙: 최근 alarm_window개 판정 구간 가운데 alarm_count개 이상이 이상이면 경보.
+        # 판정 구간은 3초 길이로 0.5초씩 옮겨 가므로 서로 겹친다: 몇 초 이어지는 정상 기동(큰 선회, 출발 직후) 하나가
+        # 구간 여러 개를 연달아 이상으로 만든다. 6개 중 4개, 8개 중 6개, 10개 중 7개 규칙은 모두 그런 기동 한 번에 울린 적이 있다.
+        # 12개 중 8개는 2026-11-20의 실행 아홉 벌(실행 하나를 빼고 학습해 그 실행으로 평가)에서 정상 주행 약 30분 동안
+        # 한 번도 울리지 않았고, 구동력 저하 경보는 4.5~6.5초에 났다. 대가로 경보가 규칙 6개 중 4개 때보다 2~3초 늦다.
+        self.alarm_window = self.declare_parameter('alarm_window', 12).value
+        self.alarm_count = self.declare_parameter('alarm_count', 8).value
         self.model, self.model_mtime = None, 0.0
         self.cmd, self.cmd_at = (0.0, 0.0), 0.0
         self.odom, self.wheel, self.accel = (0.0, 0.0), (0.0, 0.0), 0.0
@@ -97,7 +101,7 @@ class ControlMonitor(Node):
             msg.threshold = float(self.model.threshold)
             if evaluated:
                 msg.anomaly_score = float(self.model.score(x)[0])
-                msg.window_anomalous = msg.anomaly_score > msg.threshold
+                msg.window_anomalous = bool(self.model.anomalous(x)[0])   # 숲 점수가 기준값을 넘거나 특징 하나가 정상 범위 밖
                 msg.furthest_feature = self.model.furthest(x)
                 self.recent.append(msg.window_anomalous)
                 alarm = sum(self.recent) >= self.alarm_count

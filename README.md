@@ -15,7 +15,15 @@
 - Nav2, slam_toolbox, MoveIt 2
 - Python: `numpy`, `opencv`, `yaml`
 
-WSL2는 기본 렌더링이 CPU(llvmpipe)라 매우 느립니다. `scripts/env.sh`가 Mesa D3D12 드라이버로 NVIDIA GPU를 쓰도록 설정합니다.
+WSL2는 기본 렌더링이 CPU(llvmpipe)라 매우 느립니다. `scripts/env.sh`가 Mesa D3D12 드라이버로 GPU를 쓰도록 설정합니다.
+
+기본 어댑터는 AMD 내장 GPU입니다. NVIDIA로 그리면 Gazebo 서버의 메모리가 라이다를 그릴 때마다 새서 로봇 2대 기준 분당 약 170 MB씩 늘기 때문입니다(AMD는 25~40 MB). NVIDIA로 돌리려면 명령 앞에 환경 변수를 줍니다.
+
+```bash
+MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA scripts/demo_ops.sh --headless
+```
+
+조사 내용은 [docs/experiments.md](docs/experiments.md)에 있습니다.
 
 ## 빌드
 
@@ -35,8 +43,11 @@ colcon build
 scripts/demo_ops.sh [--headless] [상자 수=2]
 ```
 
-브라우저에서 http://localhost:8765/ 를 열면 관제 화면이 나옵니다. 작업 기록은 `log/ops_ledger.jsonl`에 쌓입니다.
-시연이 끝나도 시뮬레이션은 계속 떠 있으니 `Ctrl-C`로 끄고, 남은 프로세스는 `scripts/sim_stop.sh`로 정리합니다.
+브라우저에서 http://localhost:8765/ 를 열면 관제 화면이 나옵니다. 화면은 끌어서 이동하고, 오른쪽 버튼(또는 Shift)으로 끌어 회전하고, 휠로 확대합니다. R1/R2 단추는 그 로봇을 따라갑니다. 작업 기록은 `log/ops_ledger.jsonl`에 쌓입니다.
+
+시연은 판정이 끝나면 시뮬레이션을 스스로 종료합니다. 띄워 두려면 `TS_KEEP_SIM=1`을 줍니다. 남은 프로세스는 `scripts/sim_stop.sh`로 정리합니다.
+
+Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행은 `--headless`로 15분 안쪽을 권합니다. 시연을 띄우면 메모리 감시(`scripts/mem_guard.sh`)가 함께 돌아 남은 메모리를 `log/memory.log`에 적고, 1.5 GB 아래로 떨어지면 시뮬레이션을 끝냅니다.
 
 ### 시연 스크립트
 
@@ -49,8 +60,28 @@ scripts/demo_ops.sh [--headless] [상자 수=2]
 | `demo_reroute.sh` | 가운데 통로가 막혔을 때 다른 통로로 우회 |
 | `demo_recovery.sh <retry\|exhaust\|load-lost>` | 고장을 주입하고 복구 또는 실패 처리 확인 |
 | `demo_executor.sh` | 구동 게이트와 로컬 작업 실행기의 잠금·확인·중단 동작 9가지 확인 |
+| `demo_power.sh` | 운송 로봇을 저전력(25%)에서 시작해 충전 뒤 운송까지 확인 |
+| `demo_anomaly.sh` | 정상 주행으로 학습한 뒤 고장 세 가지를 주입해 제어 이상 탐지 평가 (약 16분) |
 
 대부분 `--headless` 옵션으로 Gazebo 창 없이 실행할 수 있습니다.
+
+`demo_anomaly.sh`는 NVIDIA를 지정해 돌립니다. AMD로 그리면 정상 주행 중에도 경보가 3분에 한 번꼴로 울립니다(이유는 [docs/experiments.md](docs/experiments.md) 3장).
+
+```bash
+MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA scripts/demo_anomaly.sh --headless
+```
+
+### 환경 변수
+
+| 변수 | 내용 | 기본 |
+|---|---|---|
+| `MESA_D3D12_DEFAULT_ADAPTER_NAME` | 렌더링 어댑터 (`AMD` 또는 `NVIDIA`) | `AMD` |
+| `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
+| `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |
+| `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |
+| `TS_MEM_MIN_MB` | 남은 메모리가 이 값 아래면 시뮬레이션을 끝낸다 | `1500` |
+| `TS_EXPECT` | `demo_ops.sh`가 `check_ops.py`에 넘길 추가 판정 조건 | 없음 |
+| `TS_ANOMALY_ARGS` | `demo_anomaly.sh`의 구간 길이 등 (예: `--normal 300`) | 없음 |
 
 ### 기본 도구
 
@@ -61,6 +92,11 @@ scripts/demo_ops.sh [--headless] [상자 수=2]
 | `nav.sh <robot_id>` | 위치 추정(지도 서버 + AMCL)과 Nav2 실행 |
 | `slam.sh`, `make_map.sh` | SLAM으로 지도를 새로 작성 |
 | `sim_stop.sh` | 이 프로젝트의 시뮬레이션 프로세스 전부 종료 |
+| `view_rviz.sh [robot_id]` | 로봇 한 대의 주행 화면을 RViz2로 연다 (창을 닫으면 시뮬레이션도 끝난다) |
+| `mem_guard.sh` | 남은 메모리를 기록하고 부족하면 시뮬레이션을 끝낸다 (시연이 함께 띄운다) |
+| `measure_gz_memory.sh` | 구성별로 Gazebo 서버의 메모리 증가율을 잰다 |
+| `set_rear_lidar.py on\|off\|status` | 후방 라이다를 켜고 끈다 |
+| `trace_gz_gdb.sh` | Gazebo 서버가 메모리를 늘리는 호출 경로를 GDB로 모은다 |
 | `check_*.py` | 각 기능의 점검 스크립트 (시연 스크립트가 호출) |
 
 ## 구조
@@ -73,12 +109,16 @@ src/
   ts_manipulation   (C) 조작 액션 서버: MoveIt으로 UR5e·집게 제어 (C++)
   ts_perception     깊이 영상에서 상자·적재함 위치 찾기, 집게 상태 감시 (Python)
   ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 관제 화면 중계 (Python)
+  ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
+  ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF
 config/             Nav2 설정 (nav2_a200.yaml)
 maps/               점유 지도 (pgm/yaml)
 worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성
 dashboard/          관제 화면 (index.html)
+models/             제어 이상 탐지 모델과 정상 주행 모음 (실행하면 만들어진다. 깃에 넣지 않는다)
 scripts/            실행·시연·점검 스크립트
+docs/               진행 현황과 실험 기록
 ```
 
 ### 제어 흐름
@@ -98,10 +138,17 @@ scripts/            실행·시연·점검 스크립트
 - 조작은 두 로봇이 모두 잠겨 있고 실제로 멈춘 것이 확인됐을 때만 실행되며, 실행 중에도 같은 조건을 계속 감시합니다.
 - 통로(`C-01`~`C-03`)에는 한 번에 한 대만 들어갈 수 있습니다. 통로에서 주행이 실패하면 그 통로를 `BLOCKED_UNKNOWN`으로 표시하고 다른 통로를 배정합니다.
 - 실패하면 원인별로 정해진 횟수 안에서 재관측, 재집기, 재정차 등을 시도합니다. 횟수를 다 쓰면 그 작업만 `FAILED`로 처리합니다.
+- 운송 로봇은 적재함의 자리마다 상자가 있는지 감시합니다. 운송 중에 상자가 사라지면 스스로 구동을 잠그고, 작업 관리가 팀을 멈춥니다.
+- 회차를 시작하기 전에 배터리가 30% 미만인 로봇이 있으면 대기 위치에서 90%까지 충전한 뒤 출발합니다.
+- 제어 이상 탐지는 진단만 합니다. 경보를 내지만 로봇을 세우거나 잠그지 않습니다.
 
 ## 알려진 한계
 
-- 보류된 입고 지점과 `BLOCKED_UNKNOWN` 통로는 자동으로 풀리지 않습니다(사람이 확인하고 해제하는 절차가 아직 없음).
+- Gazebo 서버의 메모리가 실행 내내 늡니다. WSL의 GPU 렌더링 경로에서 생기는 문제라 줄이기만 했고 없애지 못했습니다.
+- 제어 이상 탐지는 NVIDIA 어댑터에서만 평가 기준을 통과합니다. 바퀴 미끄러짐은 탐지가 느립니다(약 18초).
+- 보류된 입고 지점, `BLOCKED_UNKNOWN` 통로, 적재 이탈로 걸린 보호 잠금은 자동으로 풀리지 않습니다(사람이 확인하고 해제하는 절차가 아직 없음).
 - 작업 기록 파일은 쓰기만 하며, 재시작하면 이전 상태를 이어받지 않습니다.
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
 - 시뮬레이션 전용입니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
+
+구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에 정리했습니다.

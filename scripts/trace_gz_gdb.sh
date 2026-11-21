@@ -4,6 +4,8 @@
 #
 # 사용: scripts/trace_gz_gdb.sh <로봇 설정 폴더 이름> [모으는 시간(초)=40]
 # gz는 "#!/usr/bin/env ruby" 스크립트라 gdb --args gz ... 로는 서버를 잡지 못한다. ruby를 직접 띄운다.
+# ~/.cache/ts_debug 에 디버그 기호(.build-id/xx/....debug)를 두면 Mesa 드라이버 안의 함수 이름까지 나온다.
+# (우분투 디버그 패키지 mesa-libgallium-dbgsym 에서 꺼낸다. 없으면 드라이버 안은 ?? 로 나온다.)
 source "$(dirname "$0")/env.sh"
 cd "$TS_WS"
 ROBOT=${1:?로봇 설정 폴더 이름이 필요하다 (예: robot_2)}
@@ -18,6 +20,7 @@ set pagination off
 set confirm off
 set print thread-events off
 set debuginfod enabled off
+$([ -d "$HOME/.cache/ts_debug" ] && echo "set debug-file-directory /usr/lib/debug:$HOME/.cache/ts_debug")
 handle SIGINT stop nopass
 handle SIGSEGV stop print
 source $TS_WS/scripts/trace_gz_gdb.py

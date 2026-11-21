@@ -12,5 +12,7 @@ export GZ_PARTITION=${GZ_PARTITION:-tandem_stow}
 # Mesa의 D3D12 드라이버를 지정해 GPU로 렌더링한다. 어댑터 기본값이 AMD 내장 GPU인 이유는 scripts/env.sh 참고.
 export GALLIUM_DRIVER=${GALLIUM_DRIVER:-d3d12}
 export MESA_D3D12_DEFAULT_ADAPTER_NAME=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-AMD}
+# 가제보 서버 메모리 누수를 피하는 설정(이유는 scripts/env.sh)
+export MESA_EXTENSION_OVERRIDE="${MESA_EXTENSION_OVERRIDE--GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect}"
 exec ros2 launch clearpath_gz simulation.launch.py \
   setup_path:="$WS/robots/$ROBOT/" world:="$WORLD" headless:="$HEADLESS"

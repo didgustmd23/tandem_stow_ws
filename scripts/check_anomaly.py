@@ -10,7 +10,9 @@
   고장 구간 사이에는 settle(정상으로 돌려놓고 가라앉히는 구간)을 둔다.
 
 판정은 로봇에서 돌고 있는 탐지 노드(ts_control_ml/control_monitor)가 실시간으로 낸 값을 그대로 쓴다.
-사용: python3 scripts/check_anomaly.py [--robot robot_2] [--train 240] [--normal 100] [--fault 75]   (초, 벽시계)
+학습 구간의 자료는 정상 주행 모음(models/control_normal_a200.csv)에 쌓이고, 모델은 모음 전체로 학습한다
+(이유는 ts_control_ml/train.py). --fresh 를 주면 모음을 비우고 이번 실행의 학습 구간만으로 학습한다.
+사용: python3 scripts/check_anomaly.py [--robot robot_2] [--train 240] [--normal 100] [--fault 75] [--fresh]   (초, 벽시계)
 """
 import argparse
 import csv
@@ -45,12 +47,16 @@ parser.add_argument('--fault', type=float, default=75.0)
 parser.add_argument('--settle', type=float, default=25.0)
 parser.add_argument('--delay', type=float, default=0.4, help='주입할 응답 지연(초)')
 parser.add_argument('--gain', type=float, default=0.5, help='주입할 구동력 배율')
+parser.add_argument('--fresh', action='store_true', help='정상 주행 모음을 비우고 이번 실행의 학습 구간만으로 학습한다')
 args = parser.parse_args()
 
 layout = yaml.safe_load(open(os.path.join(WS, 'worlds', 'tandem_warehouse.layout.yaml')))
 corridor = layout['corridors'][args.corridor]
 CSV = os.path.join(WS, 'log', f'control_features_{args.robot}.csv')
 MODEL = os.path.join(WS, 'models', 'control_iforest_a200.pkl')
+POOL = os.path.join(WS, 'models', 'control_normal_a200.csv')
+if args.fresh and os.path.exists(POOL):
+    os.remove(POOL)
 GATE = f'/{args.robot}/drive_gate'
 
 rclpy.init()
@@ -103,12 +109,18 @@ def drive():
 
 
 def set_gate(name, value):
-    for _ in range(3):
-        out = subprocess.run(['ros2', 'param', 'set', GATE, name, str(value)], capture_output=True, text=True, timeout=40)
+    said = ''
+    for _ in range(4):
+        try:
+            out = subprocess.run(['ros2', 'param', 'set', GATE, name, str(value)], capture_output=True, text=True, timeout=40)
+        except subprocess.TimeoutExpired:      # 응답이 유실되면 끝없이 기다린다. 한 번 그래서 평가 전체가 중단된 적이 있다
+            said = '응답 없음(40초)'
+            continue
         if 'successful' in out.stdout:
             return True
+        said = f'{out.stdout.strip()} {out.stderr.strip()[:120]}'
         time.sleep(1.0)
-    print(f'[평가] 게이트 설정 실패: {name}={value} — {out.stdout.strip()} {out.stderr.strip()[:120]}', flush=True)
+    print(f'[평가] 게이트 설정 실패: {name}={value} — {said}', flush=True)
     return False
 
 
@@ -155,8 +167,8 @@ phase('warmup', 20.0)
 phase('train', args.train)
 t = phases[-1]
 out = subprocess.run([sys.executable, '-m', 'ts_control_ml.train', '--csv', CSV, '--out', MODEL,
-                      '--from', str(t['start']), '--until', str(t['end'])], capture_output=True, text=True)
-print('[평가] ' + (out.stdout.strip() or out.stderr.strip()[-300:]), flush=True)
+                      '--from', str(t['start']), '--until', str(t['end']), '--keep', POOL], capture_output=True, text=True)
+print('[평가] ' + (out.stdout.strip().replace('\n', '\n[평가] ') or out.stderr.strip()[-300:]), flush=True)
 if out.returncode != 0:
     running[0] = False
     sys.exit(1)
