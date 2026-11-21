@@ -38,11 +38,13 @@ MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA bash scripts/demo_anomaly.sh --headless
 
 ### 가제보 서버의 메모리 증가
 
-- 줄였지만 없애지 못했다. 로봇 2대 기준 분당 약 370 MB → 25~40 MB.
-- 원인은 WSL의 GPU 렌더링 경로(Mesa D3D12 + NVIDIA)이고, 공개된 해결책이 없다(gazebosim/gz-sim 이슈 2873).
-- 대응: 라이다 10 Hz, 기본 어댑터 AMD, 15분 안쪽 실행, 끝나면 종료, 메모리 감시.
+- 원인을 찾았다(2026-11-21): Mesa D3D12 드라이버가 간접 그리기를 할 때마다 명령 서명 객체를 새로 만들고 풀지 않는다.
+- 해결 설정도 확인했다: `MESA_EXTENSION_OVERRIDE="-GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect"`. NVIDIA로 로봇 2대를 띄운 상태에서 분당 약 170 MB → 0 MB, 배속과 라이다 값은 그대로.
+- 이 설정을 `scripts/env.sh`의 기본값에 넣었다. 기본 조합(AMD + 확장 숨김)에서도 분당 0 MB, 배속 약 1.0이다.
+- **검증이 덜 끝났다.** 이 설정으로 돌린 전체 운송 시나리오가 3회 중 1회만 통과했다. 실패 2회는 ROS 통신·기동 단계에서 났고, 그동안 같은 PC에서 다른 프로젝트의 시뮬레이션이 CPU를 크게 쓰고 있었다. 설정 탓인지 부하 탓인지 가리려면 PC가 한가할 때 다시 돌려야 한다.
+- 그 전에 넣은 완화책(라이다 10 Hz, 어댑터 AMD, 15분 안쪽 실행, 끝나면 종료, 메모리 감시)은 그대로 두었다.
 
-자세한 조사는 [experiments.md](experiments.md)의 1, 2장.
+자세한 조사는 [nvidia-investigation.md](nvidia-investigation.md)와 [experiments.md](experiments.md)의 1, 2장.
 
 ## 3. 아직 안 한 것
 
