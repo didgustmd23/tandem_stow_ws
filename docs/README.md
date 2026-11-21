@@ -4,6 +4,7 @@
 |---|---|
 | [progress.md](progress.md) | 진행 현황: 끝난 것, 한계가 있는 것, 아직 안 한 것, 다음에 할 것 |
 | [experiments.md](experiments.md) | 실험 기록: 가제보 메모리 누수 조사, 렌더링 어댑터 비교, 제어 이상 탐지기 조정 |
+| [nvidia-investigation.md](nvidia-investigation.md) | 라이다 메모리 누수에서 NVIDIA까지 좁혀 간 조사 과정과 결과 |
 
 설계 기준 문서는 이 저장소 밖에 있다(`~/ax_ws/docs/design/DETAILED_DESIGN.md`). 여기 문서는 그 설계를 어디까지 구현했고 무엇을 재 봤는지를 적는다.
 
