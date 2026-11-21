@@ -25,3 +25,5 @@ maps/*.data
 
 # Control anomaly model, retrained by scripts/demo_anomaly.sh on every run
 models/*.pkl
+# Accumulated normal-driving windows the model is trained on (grows with every demo_anomaly.sh run)
+models/control_normal_*.csv

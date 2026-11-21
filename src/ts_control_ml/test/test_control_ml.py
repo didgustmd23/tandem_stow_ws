@@ -85,3 +85,47 @@ def test_model_roundtrip_and_threshold(tmp_path):
     # 모델이 보지 않는 특징은 아무리 벗어나도 점수를 바꾸지 않는다
     ignored = np.zeros(len(FEATURES)); ignored[FEATURES.index('cmd_v_abs')] = 100.0
     assert loaded.score(ignored)[0] == loaded.score(np.zeros(len(FEATURES)))[0]
+
+
+def test_pool_accumulates_without_duplicates_and_keeps_recent(tmp_path):
+    """정상 주행 모음: 덧붙이면 늘고, 같은 구간을 다시 넣어도 늘지 않고, 한도를 넘으면 오래된 것부터 버린다."""
+    from ts_control_ml.features import FEATURES
+    from ts_control_ml.train import add_to_pool, read_windows
+    path = str(tmp_path / 'pool.csv')
+    rng = np.random.default_rng(0)
+    t1, x1 = np.arange(100, 150, 0.5), rng.normal(size=(100, len(FEATURES)))
+    t2, x2 = np.arange(200, 230, 0.5), rng.normal(size=(60, len(FEATURES)))
+    X, fresh = add_to_pool(path, t1, x1, keep_max=1000)
+    assert (len(X), fresh) == (100, 100)
+    X, fresh = add_to_pool(path, t1, x1, keep_max=1000)              # 같은 실행을 다시 넣는다
+    assert (len(X), fresh) == (100, 0)
+    X, fresh = add_to_pool(path, t2, x2, keep_max=1000)
+    assert (len(X), fresh) == (160, 60)
+    X, fresh = add_to_pool(path, t2, x2, keep_max=120)               # 한도: 최근 120개만
+    times, stored = read_windows([path])
+    assert len(stored) == 120 and times.min() == 120.0 and times.max() == 229.5
+    assert np.allclose(stored[-60:], x2, atol=1e-5)
+
+
+def test_single_feature_fault_is_flagged_by_the_range_check():
+    """특징 하나만 크게 벗어난 구간(구동력이 절반: v_gain 0.5)은 숲 점수가 기준에 못 미쳐도 정상 범위 검사로 잡힌다."""
+    rng = np.random.default_rng(1)
+    X = rng.normal(0.0, 0.01, size=(800, len(FEATURES)))
+    X[:, FEATURES.index('v_gain')] = rng.normal(1.0, 0.04, size=800)
+    model = ControlModel().fit(X, backend='numpy')
+    normal = X[:50]
+    fault = normal.copy()
+    fault[:, FEATURES.index('v_gain')] = 0.5
+    assert model.anomalous(normal).mean() < 0.2
+    assert model.outside(fault).all() and model.anomalous(fault).all()
+    assert model.furthest(fault[0]) == 'v_gain'
+
+
+def test_old_model_without_range_is_rejected(tmp_path):
+    rng = np.random.default_rng(2)
+    model = ControlModel().fit(rng.normal(size=(300, len(FEATURES))), backend='numpy')
+    model.low = None
+    path = str(tmp_path / 'old.pkl')
+    model.save(path)
+    with pytest.raises(ValueError):
+        ControlModel.load(path)
