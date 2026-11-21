@@ -103,12 +103,18 @@ def drive():
 
 
 def set_gate(name, value):
-    for _ in range(3):
-        out = subprocess.run(['ros2', 'param', 'set', GATE, name, str(value)], capture_output=True, text=True, timeout=40)
+    said = ''
+    for _ in range(4):
+        try:
+            out = subprocess.run(['ros2', 'param', 'set', GATE, name, str(value)], capture_output=True, text=True, timeout=40)
+        except subprocess.TimeoutExpired:      # 응답이 유실되면 끝없이 기다린다. 한 번 그래서 평가 전체가 중단된 적이 있다
+            said = '응답 없음(40초)'
+            continue
         if 'successful' in out.stdout:
             return True
+        said = f'{out.stdout.strip()} {out.stderr.strip()[:120]}'
         time.sleep(1.0)
-    print(f'[평가] 게이트 설정 실패: {name}={value} — {out.stdout.strip()} {out.stderr.strip()[:120]}', flush=True)
+    print(f'[평가] 게이트 설정 실패: {name}={value} — {said}', flush=True)
     return False
 
 
