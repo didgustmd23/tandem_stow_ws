@@ -27,10 +27,20 @@ targets() {
 # ROS 통신 계층(Fast DDS)이 /dev/shm에 남긴 공유 메모리 파일을 지운다.
 # 프로세스를 강제 종료하면 이 파일이 남고, 쌓이면(1,000개 넘게 쌓인 것을 관찰) 새로 뜨는 노드가
 # 응답하지 않거나 서비스 응답이 유실되는 일이 늘었다(AMCL이 뜨지 않음, 상태 전환 응답 유실).
-# 이 사용자의 다른 ROS 프로세스가 하나라도 살아 있으면 그쪽이 쓰는 중일 수 있으므로 건드리지 않는다.
+#
+# 주인 없는 것만 지운다. 살아 있는 프로세스가 쓰는 파일은 잠금 파일(_el, _sl)을 쥐고 있으므로 그것으로 가린다.
+# 전에는 "이 사용자의 다른 ROS 프로세스가 하나도 없을 때만 전부 지운다"였는데, 같은 PC에서 다른 프로젝트가
+# ROS를 쓰는 동안에는 한 번도 지워지지 않아 하루 만에 793개(980 MB, /dev/shm 은 RAM을 쓴다)가 쌓였다(2026-11-23).
+#   1) Fast DDS의 정리 도구: 잠금이 풀린 세그먼트와 포트를 지운다.
+#   2) 잠금 파일조차 없는 포트 파일: 위 도구는 잠금 파일을 기준으로 찾아서 이것은 못 지운다. 만들어진 지 2분이
+#      넘은 것만 지운다(다른 프로세스가 막 만들고 있는 파일을 건드리지 않도록).
 clean_shm() {
-  pgrep -u "$(id -u)" -f "/opt/ros/|gz sim" >/dev/null && return
-  rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps_* 2>/dev/null
+  [ -x /opt/ros/jazzy/bin/fastdds ] && /opt/ros/jazzy/bin/fastdds shm clean >/dev/null 2>&1
+  local f
+  for f in $(find /dev/shm -maxdepth 1 -user "$(id -u)" -regex '.*/fastrtps_port[0-9]+' -mmin +2 2>/dev/null); do
+    [ -e "${f}_el" ] || [ -e "${f}_sl" ] && continue
+    rm -f "$f" "/dev/shm/sem.${f##*/}_mutex" 2>/dev/null
+  done
 }
 
 pids=$(targets)
