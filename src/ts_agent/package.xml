@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>ts_agent</name>
+  <version>0.1.0</version>
+  <description>TandemStow LLM Agent(설계의 E 영역): 중앙 Agent가 상태를 읽고 전체 계획을 만들어 작업 관리에 낸다 (Python).</description>
+  <maintainer email="noreply@example.com">TandemStow</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
+  <exec_depend>ts_interfaces</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
