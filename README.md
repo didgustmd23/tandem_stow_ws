@@ -17,13 +17,13 @@
 
 WSL2는 기본 렌더링이 CPU(llvmpipe)라 매우 느립니다. `scripts/env.sh`가 Mesa D3D12 드라이버로 GPU를 쓰도록 설정합니다.
 
-기본 어댑터는 AMD 내장 GPU입니다. NVIDIA로 그리면 Gazebo 서버의 메모리가 라이다를 그릴 때마다 새서 로봇 2대 기준 분당 약 170 MB씩 늘기 때문입니다(AMD는 25~40 MB). NVIDIA로 돌리려면 명령 앞에 환경 변수를 줍니다.
+기본 어댑터는 NVIDIA입니다. AMD 내장 GPU로 돌리려면 명령 앞에 환경 변수를 줍니다.
 
 ```bash
-MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA scripts/demo_ops.sh --headless
+MESA_D3D12_DEFAULT_ADAPTER_NAME=AMD scripts/demo_ops.sh --headless
 ```
 
-조사 내용은 [docs/experiments.md](docs/experiments.md)에 있습니다.
+Gazebo 서버의 메모리가 라이다를 그릴 때마다 새는 문제가 있었습니다(로봇 2대 기준 NVIDIA 분당 약 170 MB, AMD 25~40 MB). 원인은 Mesa D3D12 드라이버의 버그이고, `scripts/env.sh`가 내보내는 `MESA_EXTENSION_OVERRIDE` 설정으로 두 어댑터 모두 0이 됩니다. 이 설정을 끄면 다시 샙니다. 조사 내용은 [docs/nvidia-investigation.md](docs/nvidia-investigation.md)에 있습니다.
 
 ## 빌드
 
@@ -65,17 +65,13 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 
 대부분 `--headless` 옵션으로 Gazebo 창 없이 실행할 수 있습니다.
 
-`demo_anomaly.sh`는 NVIDIA를 지정해 돌립니다. AMD로 그리면 정상 주행 중에도 경보가 3분에 한 번꼴로 울립니다(이유는 [docs/experiments.md](docs/experiments.md) 3장).
-
-```bash
-MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA scripts/demo_anomaly.sh --headless
-```
+`demo_anomaly.sh`는 기본 어댑터(NVIDIA)에서 평가 기준을 통과합니다. AMD로 그리면 정상 주행 중에도 경보가 3분에 한 번꼴로 울립니다(이유는 [docs/experiments.md](docs/experiments.md) 3장).
 
 ### 환경 변수
 
 | 변수 | 내용 | 기본 |
 |---|---|---|
-| `MESA_D3D12_DEFAULT_ADAPTER_NAME` | 렌더링 어댑터 (`AMD` 또는 `NVIDIA`) | `AMD` |
+| `MESA_D3D12_DEFAULT_ADAPTER_NAME` | 렌더링 어댑터 (`NVIDIA` 또는 `AMD`) | `NVIDIA` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
 | `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |
 | `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |

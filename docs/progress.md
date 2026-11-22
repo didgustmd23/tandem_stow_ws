@@ -28,10 +28,10 @@
 - NVIDIA 어댑터에서는 통과한다: 정상 주행 200초에 경보 없음, 고장 세 가지를 6~19초에 탐지.
 - AMD 어댑터에서는 정상 주행 중 경보가 약 3분에 한 번 울린다. 탐지기의 헛경보라기보다, AMD로 그릴 때 로봇의 회전이 몇 초 동안 명령의 55~63%만 나오는 구간이 실제로 생긴다. 왜 생기는지는 모른다.
 - 바퀴 미끄러짐은 탐지가 느리다(약 18초).
-- 그래서 이상 탐지 평가는 NVIDIA를 지정해 돌린다.
+- 기본 어댑터를 NVIDIA로 되돌렸으므로(2026-11-23) 이상 탐지 평가는 기본 설정 그대로 돌리면 된다.
 
 ```bash
-MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA bash scripts/demo_anomaly.sh --headless
+bash scripts/demo_anomaly.sh --headless
 ```
 
 자세한 조정 과정은 [experiments.md](experiments.md)의 3장.
@@ -42,7 +42,8 @@ MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA bash scripts/demo_anomaly.sh --headless
 - 해결 설정도 확인했다: `MESA_EXTENSION_OVERRIDE="-GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect"`. NVIDIA로 로봇 2대를 띄운 상태에서 분당 약 170 MB → 0 MB, 배속과 라이다 값은 그대로.
 - 이 설정을 `scripts/env.sh`의 기본값에 넣었다. 기본 조합(AMD + 확장 숨김)에서도 분당 0 MB, 배속 약 1.0이다.
 - 한가한 PC에서 다시 검증했다(2026-11-22, 켬·끔 번갈아 4회). 누수는 켜면 분당 0 MB, 끄면 29~30 MB로 예외 없이 갈렸다. 시나리오는 켠 것 1승 1패, 끈 것 1승 1패였고 실패 2회는 같은 증상이었다. 즉 시나리오 실패는 이 설정 때문이 아니다(4장의 "robot_1이 출발하지 못한다").
-- 그 전에 넣은 완화책(라이다 10 Hz, 어댑터 AMD, 15분 안쪽 실행, 끝나면 종료, 메모리 감시)은 그대로 두었다.
+- 기본 어댑터를 AMD에서 NVIDIA로 되돌렸다(2026-11-23). AMD로 바꿨던 이유가 이 누수였고, 우회 설정으로 두 어댑터 모두 0이 됐기 때문이다. 우회 설정을 끄면 NVIDIA에서는 다시 분당 약 170 MB씩 샌다. 되돌린 뒤의 기본 조합(NVIDIA + 확장 숨김)으로 전체 시나리오를 다시 돌리지는 않았다(11-21에 2회: 1회 통과, 1회 출발 실패).
+- 그 전에 넣은 나머지 완화책(라이다 10 Hz, 15분 안쪽 실행, 끝나면 종료, 메모리 감시)은 그대로 두었다.
 
 자세한 조사는 [nvidia-investigation.md](nvidia-investigation.md)와 [experiments.md](experiments.md)의 1, 2장.
 
