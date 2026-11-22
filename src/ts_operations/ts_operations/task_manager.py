@@ -3,7 +3,9 @@
 하는 일
   1. 입고 사건(/inbound/receipts)을 받아 그룹 작업을 등록한다. 같은 사건은 한 번만 등록한다.
   2. 규칙으로 목적지 자리를 정해 예약하고 팀(조작 로봇 + 운송 로봇)을 배정한다.
-     규칙: 팀에 등록된 선반을 순서대로, 선반 안에서는 자리 번호 순서대로 채운다(LLM 계획은 아직 없다).
+     규칙: 팀에 등록된 선반을 순서대로, 선반 안에서는 자리 번호 순서대로 채운다.
+     agent_mode가 ADVISORY면 중앙 Agent의 계획을 받아 검증·기록하지만(agent_desk.py), 실제 작업과 목적지는
+     여전히 이 규칙이 정한다.
   3. 한 번 왕복(회차)의 단계를 순서대로 지시한다:
        입고 도크 정차 → 상자를 적재함에 싣기(적재함이 차거나 더 올 상자가 없을 때까지)
        → 도크 이탈 → 통로 통과 → 목적지 정차 → 선반에 내려놓기 → 이탈 → 통로 통과 → 복귀
@@ -52,6 +54,7 @@ import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -63,6 +66,7 @@ from std_msgs.msg import Bool
 
 from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, ManipulateObject
 from ts_interfaces.msg import CorridorState, CorridorStateList, GroupTask, GroupTaskList, LoadState, ReceiptEvent
+from ts_operations.agent_desk import AgentDesk
 from ts_operations.site import SHELF_APPROACH, Site
 
 LATCHED = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -90,6 +94,11 @@ class TaskManager(Node):
         self.tray_capacity = self.declare_parameter('tray_capacity', 3).value
         # 적재함에 하나 이상 실은 뒤 다음 상자를 기다리는 시간(벽시계 초). 지나면 실은 것만 가지고 출발한다
         self.load_wait = self.declare_parameter('load_wait', 15.0).value
+        # Agent 운영 모드(설계 5.1절): OFF(기본, Agent 창구 없음) 또는 ADVISORY(계획을 받아 검증·기록만 한다).
+        # 시작할 때 정하고 운영 중에는 올리지 않는다
+        # 명령줄의 agent_mode:=OFF 는 YAML이 거짓(false)으로 읽는다. 형을 고정하면 노드가 뜨지 못하므로 받아서 OFF로 본다
+        value = self.declare_parameter('agent_mode', 'OFF', ParameterDescriptor(dynamic_typing=True)).value
+        agent_mode = 'OFF' if value is False else str(value).upper()
         self.site = Site(layout)
         self.lock = threading.RLock()
         self.group = ReentrantCallbackGroup()
@@ -110,6 +119,8 @@ class TaskManager(Node):
         self.partner = {}                             # 로봇 -> 같은 팀의 상대 로봇
         self.halted = {}                              # 로봇 -> 세운 사유. 들어 있는 동안 그 로봇에 주행을 시키지 않는다
         self.in_handover, self.load_unknown_since, self.transfer_count = {}, {}, 0
+        self.stopped = {}                             # 팀 -> 멈춘 사유. 들어 있으면 그 팀은 더 움직이지 않는다
+        self.agent = None
         # 전원: 로봇 -> 잔량(%), 저전력 여부, 충전 액션. 배터리 노드(ts_power)가 떠 있지 않으면 값이 없고, 그러면 전원을 따지지 않는다
         self.battery, self.battery_low, self.charger = {}, {}, {}
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -133,6 +144,10 @@ class TaskManager(Node):
             self.partner[team['manipulator']], self.partner[team['transport']] = team['transport'], team['manipulator']
             self.create_subscription(LoadState, f'/{team["transport"]}/load_state',
                                      lambda m, tid=team_id: self.on_load(tid, m), 10, callback_group=self.group)
+        if agent_mode not in ('OFF', 'ADVISORY', 'ASSISTED'):
+            self.get_logger().error(f'모르는 agent_mode {agent_mode!r}: OFF로 뜬다')
+        elif agent_mode != 'OFF':
+            self.agent = AgentDesk(self, agent_mode)
         self.create_timer(1.0, self.publish, callback_group=self.group)
         for team_id in self.team_ids:
             threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
@@ -159,6 +174,8 @@ class TaskManager(Node):
                     corridor_revision=c['revision']))
         self.task_pub.publish(tasks)
         self.corridor_pub.publish(corridors)
+        if self.agent:
+            self.agent.publish()
 
     def set_task(self, task, state=None, step=None, message=None):
         with self.lock:
@@ -170,6 +187,8 @@ class TaskManager(Node):
                 task['message'] = message
             self.record('task', task_id=task['id'], object=task['object'], state=STATE_NAMES[task['state']], step=task['step'],
                         team=task['team'], destination=task['destination'], message=task['message'])
+            if self.agent and state == GroupTask.STATE_ASSIGNED:
+                self.agent.on_assigned(task)
         self.get_logger().info(f'[작업 {task["id"]} / {task["object"]}] {STATE_NAMES[task["state"]]} {task["step"]}'
                                + (f' — {task["message"]}' if task['message'] else ''))
         self.publish()
@@ -750,6 +769,7 @@ class TaskManager(Node):
                     task = self.tasks[task_id]
                     if task['state'] == GroupTask.STATE_QUEUED and task['source'] == station:
                         self.set_task(task, message='입고 지점 보류 중')
+                self.stopped[team_id] = hold
                 self.record('station_hold', team=team_id, station=station, reason=hold)
                 self.get_logger().error(f'[{team_id}] {hold}. 로봇은 대기 위치로 돌아왔다. 사람이 확인해야 한다')
                 return
@@ -759,6 +779,7 @@ class TaskManager(Node):
         message = self.halted.get(self.site.team(team_id)['transport'], message)     # 적재 이상으로 세운 것이면 그 사유
         for task in tasks:
             self.set_task(task, state=GroupTask.STATE_FAILED, message=message)
+        self.stopped[team_id] = message
         self.record('team_stopped', team=team_id, reason=message)
         self.get_logger().error(f'[{team_id}] 팀을 멈춘다. 복구 절차가 아직 없어 사람이 확인해야 한다')
 
