@@ -7,6 +7,7 @@
 #   진행 상황(작업·통로 상태)은 이 창에도 한 줄씩 나온다. 기록은 log/ops_ledger.jsonl, 관리 노드 로그는 log/task_manager.log.
 #   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 #   환경 변수 TS_BATTERY_robot_1 / TS_BATTERY_robot_2 로 시작 잔량(%)을 준다(기본 100). 30 미만이면 싣기 전에 충전부터 한다.
+#   환경 변수 TS_AGENT_MODE=ADVISORY 로 중앙 Agent를 함께 띄운다(기본 OFF). scripts/demo_agent.sh --sim 이 이것을 쓴다.
 #   환경 변수 TS_EXPECT 에 판정 조건을 더 줄 수 있다(예: TS_EXPECT="--expect-event charge").
 ARGS=(); COUNT=2
 for a in "$@"; do
@@ -23,7 +24,14 @@ for d in box_detector tray_detector; do
     -p use_sim_time:=true > log/$d.log 2>&1 &
 done
 : > log/ops_ledger.jsonl
-ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true > log/task_manager.log 2>&1 &
+# TS_AGENT_MODE=ADVISORY 를 주면 중앙 Agent(모의 LLM)가 계획을 내고 작업 관리가 검증·기록한다. 실제 운송은 그대로 규칙이 정한다
+AGENT_MODE=${TS_AGENT_MODE:-OFF}
+ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" > log/task_manager.log 2>&1 &
+if [ "$AGENT_MODE" != OFF ]; then
+  ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
+    -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
+  echo "[시연] 중앙 Agent를 띄웠다 (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
+fi
 # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
 ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 echo "[시연] 작업 관리를 띄웠다. 입고 상자 $COUNT개를 기다린다"
