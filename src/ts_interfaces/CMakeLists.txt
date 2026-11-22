@@ -20,6 +20,16 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/GroupTaskList.msg"
   "msg/CorridorState.msg"
   "msg/CorridorStateList.msg"
+  "msg/PlanCondition.msg"
+  "msg/PlanStep.msg"
+  "msg/AgentPlan.msg"
+  "msg/AgentDecision.msg"
+  "msg/AgentReasoningState.msg"
+  "msg/AgentReceiveState.msg"
+  "msg/RobotSummary.msg"
+  "msg/SlotState.msg"
+  "msg/TeamSummary.msg"
+  "msg/FleetSnapshot.msg"
   DEPENDENCIES builtin_interfaces geometry_msgs
 )
 

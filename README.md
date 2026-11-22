@@ -62,6 +62,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `demo_executor.sh` | 구동 게이트와 로컬 작업 실행기의 잠금·확인·중단 동작 9가지 확인 |
 | `demo_power.sh` | 운송 로봇을 저전력(25%)에서 시작해 충전 뒤 운송까지 확인 |
 | `demo_anomaly.sh` | 정상 주행으로 학습한 뒤 고장 세 가지를 주입해 제어 이상 탐지 평가 (약 16분) |
+| `demo_agent.sh` | 중앙 Agent의 계획 제출·검증·기록·거절·격리 확인. 시뮬레이션 없이 약 3분, `--sim`이면 전체 운송을 ADVISORY로 |
 
 대부분 `--headless` 옵션으로 Gazebo 창 없이 실행할 수 있습니다.
 
@@ -77,6 +78,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |
 | `TS_MEM_MIN_MB` | 남은 메모리가 이 값 아래면 시뮬레이션을 끝낸다 | `1500` |
 | `TS_EXPECT` | `demo_ops.sh`가 `check_ops.py`에 넘길 추가 판정 조건 | 없음 |
+| `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent를 함께 띄운다. 계획은 기록만 하고 실행은 규칙대로 | `OFF` |
+| `TS_AGENT_POLICY` | 모의 LLM의 정책 (`rule` 또는 `last_rack`) | `rule` |
 | `TS_ANOMALY_ARGS` | `demo_anomaly.sh`의 구간 길이 등 (예: `--normal 300`) | 없음 |
 
 ### 기본 도구
@@ -107,6 +110,7 @@ src/
   ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 관제 화면 중계 (Python)
   ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
   ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
+  ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출 (Python, 추론은 모의 LLM)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF
 config/             Nav2 설정 (nav2_a200.yaml)
 maps/               점유 지도 (pgm/yaml)
