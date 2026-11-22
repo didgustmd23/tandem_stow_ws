@@ -238,9 +238,22 @@ GDB 없이 다시 잰 결과(NVIDIA, 라이다 10 Hz):
 | 로봇 2대 전체(카메라·라이다) | 기본 | 약 170 MB | 1.0 |
 | | 확장만 숨김 | **0 MB** | 0.99 |
 
-- 확장을 숨기는 것만으로 충분하다. OpenGL 버전을 낮추는 것(`MESA_GL_VERSION_OVERRIDE=3.3`)은 효과가 없다.
+- 확장을 숨기는 것만으로 충분하다. OpenGL 버전 숫자만 낮추는 것(`MESA_GL_VERSION_OVERRIDE=3.3`)은 효과가 없다.
 - 라이다 값은 설정 전후가 완전히 같았다(360개 모두 유효, 같은 거리).
 - 배속은 떨어지지 않았다. 간접 그리기를 안 쓰면 그리기 호출 수는 늘지만(30초에 18,880 → 85,291회) 이 장면에서는 부담이 되지 않았다.
+
+**부작용: OpenGL 버전이 4.6에서 3.3으로 내려간다** (2026-11-22 `glxinfo`로 확인)
+
+| | 우회 없음 | 우회 있음 |
+|---|---|---|
+| OpenGL (Core Profile) | 4.6 | 3.3 |
+| GLSL | 4.60 | 3.30 |
+
+- 이유: Mesa는 버전을 "그 버전의 필수 기능이 모두 있는가"로 계산한다. `GL_ARB_draw_indirect`는 4.0의 필수 기능이라, 숨기면 4.0 이상을 내세울 수 없다. 따라서 위 표의 "확장만 숨김"도 실제로는 3.3으로 돈 것이다. `MESA_GL_VERSION_OVERRIDE=3.3`만 준 경우와 다른 점은 확장이 실제로 사라지느냐다(버전 숫자만 낮추면 확장은 남아 ogre2가 간접 그리기를 계속 쓴다).
+- 가제보(ogre2)의 최소 요구 버전이 3.3이라 기동한다. ogre2 로그(`~/.gz/rendering/ogre2.log`)에 `GL_VERSION = 3.3 (Core Profile)`로 찍힌다.
+- 4.x의 다른 기능은 확장으로 남는다. `glxinfo`의 확장 목록에서 사라진 것은 32개인데, 데스크톱 GL 쪽은 간접 그리기 3개(`GL_ARB_draw_indirect`, `GL_ARB_multi_draw_indirect`, `GL_AMD_multi_draw_indirect`)뿐이고 나머지 29개는 GLES용(`GL_EXT_*`, `GL_OES_*`)이다. ogre2 로그에서 컴퓨트 셰이더와 테셀레이션은 여전히 지원(yes)으로 나온다.
+- 확인한 것: 라이다 값 동일, 배속 약 1.0, 누수 0. 확인하지 않은 것: 가제보 GUI와 카메라 영상을 전후로 눈으로 비교하는 것, 그리고 `env.sh`를 읽은 셸에서 띄운 다른 프로그램(RViz2 등, 같이 3.3이 된다)의 동작.
+- 확인 명령: `MESA_EXTENSION_OVERRIDE="-GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect" glxinfo | grep "OpenGL core profile"`
 
 **전체 운송 시나리오 검증**(NVIDIA, 확장 숨김, 상자 2개, 화면 없음):
 

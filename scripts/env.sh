@@ -16,6 +16,8 @@ export MESA_D3D12_DEFAULT_ADAPTER_NAME=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-AMD}
 # Mesa D3D12 드라이버(25.2.8)는 간접 그리기를 할 때마다 "명령 서명" 객체를 캐시에서 찾지 못하고 새로 만들며 풀지 않는다
 # (30초에 조회 9,893회·생성 9,895회). 확장을 숨기면 ogre2 엔진이 간접 그리기를 쓰지 않아 그 경로를 타지 않는다:
 # NVIDIA로 로봇 2대를 띄운 상태에서 분당 약 170 MB → 0 MB, 배속과 라이다 값은 그대로였다.
+# 부작용: OpenGL 버전이 4.6 → 3.3 으로 내려간다(4.0의 필수 기능을 숨기기 때문). 가제보의 최소 요구가 3.3 이라 동작하며,
+# 이 셸에서 띄우는 다른 프로그램(RViz2 등)도 3.3 으로 뜬다.
 # 끄려면 실행 전에 MESA_EXTENSION_OVERRIDE= (빈 값)을 준다. Mesa가 이 버그를 고친 버전으로 올라가면 지워도 된다.
 export MESA_EXTENSION_OVERRIDE="${MESA_EXTENSION_OVERRIDE--GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect}"
 export TS_WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
