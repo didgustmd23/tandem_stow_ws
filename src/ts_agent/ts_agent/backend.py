@@ -161,14 +161,16 @@ class OllamaBackend(Backend):
     num_ctx    문맥 길이(토큰). 지시문 + 상태 + 답이 들어가야 한다
     keep_alive 요청이 없어도 모델을 올려 두는 시간
     max_tokens 답의 길이 상한(토큰). 같은 말을 되풀이하며 끝나지 않는 답을 끊는다
+    schema     structured=schema일 때 답을 묶는 JSON 스키마. 비우면 중앙 Agent의 계획 스키마(로봇별 Agent는 proposal_schema)
     """
 
     def __init__(self, url='', model='qwen3.5:9b', structured='schema', think=False, num_ctx=8192,
-                 temperature=0.0, keep_alive='30m', request_timeout=120.0, max_tokens=3000):
+                 temperature=0.0, keep_alive='30m', request_timeout=120.0, max_tokens=3000, schema=None):
         self.url = (url or os.environ.get('TS_OLLAMA_URL') or 'http://localhost:11434').rstrip('/')
         self.model, self.structured, self.think = model, structured, bool(think)
         self.num_ctx, self.temperature, self.keep_alive = int(num_ctx), float(temperature), keep_alive
         self.request_timeout, self.max_tokens = float(request_timeout), int(max_tokens)
+        self.schema = schema if schema is not None else plan_schema()      # 답을 묶는 JSON 스키마(기본: 중앙 Agent의 계획)
         self.model_id = f'ollama:{model}'
         self.last = {}                                # 마지막 답의 계측값(토큰 수, 시간)
 
@@ -177,7 +179,7 @@ class OllamaBackend(Backend):
                     messages=[dict(role='system', content=system), dict(role='user', content=user)],
                     options=dict(temperature=self.temperature, num_ctx=self.num_ctx, num_predict=self.max_tokens))
         if self.structured == 'schema':
-            body['format'] = plan_schema()
+            body['format'] = self.schema
         elif self.structured == 'json':
             body['format'] = 'json'
         return body
