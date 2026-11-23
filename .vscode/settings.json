@@ -15,5 +15,20 @@
         "/opt/ros/jazzy/opt/gz_msgs_vendor/lib/python",
         "/opt/ros/jazzy/opt/gz_math_vendor/lib/python",
         "/opt/ros/jazzy/lib/python3.12/site-packages"
-    ]
+    ],
+    "python.analysis.exclude": [
+        "**/node_modules",
+        "**/__pycache__",
+        "**/.*",
+        "build",
+        "install",
+        "log",
+        "models"
+    ],
+    "files.watcherExclude": {
+        "**/build/**": true,
+        "**/install/**": true,
+        "**/log/**": true,
+        "**/.venv/**": true
+    }
 }
