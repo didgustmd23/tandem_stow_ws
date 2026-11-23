@@ -30,3 +30,8 @@ models/control_normal_*.csv
 
 # 프로젝트 전용 가상환경(xgboost 등). scripts/setup_venv.sh 로 다시 만든다
 .venv/
+.venv-train/
+# YOLO 학습 영상, 학습 기록, 내보낸 모델. scripts/demo_yolo_dataset.sh 와 scripts/train_yolo.sh 로 다시 만든다
+datasets/
+runs/
+models/*.onnx
