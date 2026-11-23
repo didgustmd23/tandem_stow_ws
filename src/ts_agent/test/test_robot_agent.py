@@ -209,3 +209,25 @@ def test_spoofed_fields_never_reach_the_proposal():
     p = submitted('robot_1', snap, fault='spoof')
     assert (p['sender_agent_id'], p['target_robot_id'], p['proposal_id'], p['snapshot_id']) == ('agent_robot_1', 'robot_1', 'prop-1', 8)
     assert validator.validate_proposal(p, snap, MANIP) == (True, 'OK', '')
+
+
+def test_transporter_ignores_load_state_during_handover():
+    snap = snapshot(loads=(3, 2))
+    assert key('robot_2', snap) is not None
+    snap['teams'][0]['handover_locked'] = True
+    assert robot_view(snap, 'robot_2')['handover_locked'] is True
+    assert key('robot_2', snap) is None
+    assert parse_proposal(*answer('robot_2', snap))[0]['action'] == 'NO_ACTION'
+    snap['robots'][1]['battery_low'] = True                       # 저전력은 인계 중에도 낸다
+    assert parse_proposal(*answer('robot_2', snap))[0]['reason_code'] == 'BATTERY_LOW'
+
+
+def test_same_opinion_is_recognised_across_scenes():
+    """장면이 바뀌어도 작업·종류·사유·후보가 같으면 같은 의견이다(다시 보내지 않는다)."""
+    first, _ = parse_proposal(*answer('robot_1', snapshot()))
+    moved = snapshot()
+    moved['candidate_sets'][0].update(candidate_set_id='cs-robot_1-5', scene_revision=5)
+    second, _ = parse_proposal(*answer('robot_1', moved))
+    assert agent.same_opinion_key(first) == agent.same_opinion_key(second)
+    other, _ = parse_proposal(*answer('robot_1', snapshot(probabilities=(0.9, 0.4))))
+    assert agent.same_opinion_key(other) != agent.same_opinion_key(first)

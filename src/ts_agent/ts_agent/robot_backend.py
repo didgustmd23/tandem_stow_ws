@@ -49,7 +49,7 @@ class MockRobotBackend(Backend):
         if self.role == 'TRANSPORTER':
             if not tasks:
                 return nothing
-            if any(l['state'] in ('UNKNOWN', 'LOST') for l in view.get('loads', [])):
+            if not view.get('handover_locked') and any(l['state'] in ('UNKNOWN', 'LOST') for l in view.get('loads', [])):
                 return dict(action='REQUEST_HOLD', task_id=tasks[0], reason_code='LOAD_UNCONFIRMED', candidate_id='',
                             explanation='적재함의 자리 상태가 확인되지 않았다')
             if view['robot']['battery_low']:

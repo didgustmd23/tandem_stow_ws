@@ -325,17 +325,24 @@ def _():
                 f'확률 {last.get("probabilities")}, 같은 상황에 되풀이하지 않음(제안 {len(r["proposals"])}건)')
 
 
-@case('robot_scene', '장면이 바뀌면(새 후보 묶음) 조작 로봇 Agent가 다시 의견을 낸다')
+@case('robot_scene', '장면이 바뀌어 의견이 달라지면 다시 내고, 장면만 바뀌고 의견이 같으면 다시 내지 않는다')
 def _():
-    first = []                                    # 후보 묶음을 처음 낸 시각: 그 뒤 7초가 지나면 다른 장면으로 바꾼다
+    first = []                                    # 후보 묶음을 처음 낸 시각
 
     def feed(probe):
+        # 처음 6초는 장면 1(고정 후보가 낫다), 다음 6초는 장면 2(같은 확률: 의견이 같다), 그 뒤는 장면 3(돌린 후보가 낫다)
         first.append(time.time()) if not first else None
-        probe.candidates((0.9, 0.4), revision=1 if time.time() - first[0] < 7.0 else 2)
-    r = run_case('robot_scene', boxes=1, wait=16.0, robots=[('robot_1', 'MANIPULATOR', dict(backend='mock'))], feed=feed)
-    sets = [p.get('candidate_set_id') for p in r['proposals']]
-    ok = sets == ['cs-robot_1-1', 'cs-robot_1-2'] and all(p['candidate_id'] == 'fixed' and p['same_as_default'] for p in r['proposals'])
-    return ok, f'제안이 근거로 든 후보 묶음 {sets}'
+        age = time.time() - first[0]
+        if age < 6.0:
+            probe.candidates((0.9, 0.4), revision=1)
+        elif age < 12.0:
+            probe.candidates((0.9, 0.4), revision=2)
+        else:
+            probe.candidates((0.4, 0.9), revision=3)
+    r = run_case('robot_scene', boxes=1, wait=20.0, robots=[('robot_1', 'MANIPULATOR', dict(backend='mock'))], feed=feed)
+    got = [(p.get('candidate_set_id'), p.get('candidate_id')) for p in r['proposals']]
+    ok = got == [('cs-robot_1-1', 'fixed'), ('cs-robot_1-3', 'aligned')]
+    return ok, f'제안(근거 묶음, 고른 후보) {got} — 장면 2에서는 의견이 같아 내지 않았다'
 
 
 @case('robot_grasp_hold', '모든 후보의 성공 확률이 낮으면 조작 로봇 Agent가 보류를 요청하고, 접수 번호가 붙어 기록된다')

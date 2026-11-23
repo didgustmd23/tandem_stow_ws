@@ -7,7 +7,8 @@
 #   진행 상황(작업·통로 상태)은 이 창에도 한 줄씩 나온다. 기록은 log/ops_ledger.jsonl, 관리 노드 로그는 log/task_manager.log.
 #   끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 #   환경 변수 TS_BATTERY_robot_1 / TS_BATTERY_robot_2 로 시작 잔량(%)을 준다(기본 100). 30 미만이면 싣기 전에 충전부터 한다.
-#   환경 변수 TS_AGENT_MODE=ADVISORY 로 중앙 Agent를 함께 띄운다(기본 OFF). scripts/demo_agent.sh --sim 이 이것을 쓴다.
+#   환경 변수 TS_AGENT_MODE=ADVISORY 로 중앙 Agent와 로봇별 Agent를 함께 띄운다(기본 OFF). scripts/demo_agent.sh --sim 이 이것을 쓴다.
+#   로봇별 Agent를 빼려면 TS_ROBOT_AGENTS=0. 어느 Agent의 계획·제안도 실행에 쓰이지 않는다(기록만).
 #   환경 변수 TS_EXPECT 에 판정 조건을 더 줄 수 있다(예: TS_EXPECT="--expect-event charge").
 ARGS=(); COUNT=2
 for a in "$@"; do
@@ -34,6 +35,19 @@ if [ "$AGENT_MODE" != OFF ]; then
   ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
     -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
   echo "[시연] 중앙 Agent를 띄웠다 (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
+  if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
+    # 집기 후보 게시(조작 쪽): 상자 인식 결과로 후보 묶음을 낸다. 성공 확률 모델이 있으면 후보마다 확률이 붙는다
+    GRASP=()
+    [ -f "$TS_WS/models/grasp_a200.pkl" ] && GRASP=(-p "model:=$TS_WS/models/grasp_a200.pkl")
+    ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true "${GRASP[@]}" \
+      > log/grasp_candidates.log 2>&1 &
+    # 로봇별 Agent: 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에 따른 보류 요청을 낸다
+    ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock \
+      > log/robot_agent_robot_1.log 2>&1 &
+    ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock \
+      > log/robot_agent_robot_2.log 2>&1 &
+    echo "[시연] 로봇별 Agent(robot_1 조작, robot_2 운송)와 집기 후보 게시를 띄웠다 (성공 확률 모델 $([ ${#GRASP[@]} -gt 0 ] && echo 있음 || echo 없음))"
+  fi
 fi
 # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
 ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &

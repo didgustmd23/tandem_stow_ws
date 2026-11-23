@@ -9,13 +9,32 @@ aligned의 성공 확률은 가정이다. 모델은 고정 방향으로 집은 �
 "돌아가 있지 않은 같은 상자를 고정 방향으로 집는 것"과 같다고 보고, 각도를 0으로, 집게 축 방향의 크기를 상자의
 변 길이로 바꾼 특징을 모델에 넣는다. 실제로 그렇게 집어서 확인한 적이 없다.
 
-장면 revision: 인식된 상자의 자리나 모양이 눈에 띄게 달라지면 1 는다. 후보 선호 제안은 근거로 든 revision이
+안정 구간: 인식 결과가 STABLE_S 동안 흔들리지 않았을 때만 후보 묶음을 낸다. 팔이 움직이는 동안에는 카메라가 보는
+각도와 거리가 바뀌어 인식된 자리·크기가 프레임마다 달라진다. 운송 시나리오에 붙여 돌렸을 때 그런 결과로 장면
+revision이 0.25초마다 올라(한 번의 실행에 571번) 조작 로봇 Agent가 1분에 15건을 제안했고, 접수 빈도 제한에 걸려
+격리됐다. 성공 확률 모델도 팔이 관찰 자세에 멈춰 있을 때의 인식 결과로 학습한 것이다.
+
+관찰 거리: 카메라에서 받침면까지의 거리(인식 결과의 plane)가 관찰 자세의 것(OBSERVE_PLANE_M 안팎)일 때만 후보를 낸다.
+팔을 접고 서 있을 때도 카메라는 작업대를 내려다보는데(받침면까지 0.82 m), 그때의 인식 결과는 멈춰 있어서 안정 구간을
+통과한다. 그러나 성공 확률 모델은 관찰 자세에서 본 결과로만 학습했다. 운송 시나리오에서 그런 시야의 결과로 "집기 어려움"
+보류와 "fixed 선호"가 번갈아 나갔다.
+
+장면 revision: 안정된 인식 결과의 자리나 모양이 눈에 띄게 달라지면 1 는다. 후보 선호 제안은 근거로 든 revision이
 지금 것과 같을 때만 받아들여진다(상자가 바뀐 뒤에 도착한 의견을 걸러 낸다).
 """
 from ts_grasp_ml.features import FEATURES, grasp_features
 
 ALIGN_MIN_DEG = 5.0          # 이보다 덜 돌아간 상자에는 aligned 후보를 내지 않는다
 MOVE_M, SHAPE_M, TURN_DEG = 0.010, 0.006, 4.0     # 이만큼 달라지면 다른 장면으로 본다
+STABLE_S = 1.0               # 인식 결과가 이 시간 동안 위 범위 안에서 머물러야 후보를 낸다
+# 관찰 자세에서 카메라와 받침면의 거리(m)와 허용 폭. 조작 서버의 observe_height(0.50)에서 본 값이 0.50 안팎이다
+OBSERVE_PLANE_M, OBSERVE_PLANE_TOLERANCE_M = 0.50, 0.06
+
+
+def at_observation_pose(info, plane=OBSERVE_PLANE_M, tolerance=OBSERVE_PLANE_TOLERANCE_M):
+    """이 인식 결과가 관찰 자세에서 본 것인가(받침면까지의 거리로 판단). plane 값이 없으면 아니다."""
+    value = info.get('plane')
+    return isinstance(value, float) and abs(value - plane) <= tolerance
 # 인식이 이만큼 끊겼다가 다시 오면 다른 장면으로 본다. 2초로 두었을 때는 같은 상자인데 인식 결과가 2.7초 늦게 온 것만으로
 # 장면 revision이 올라 같은 상자에 제안이 두 번 나갔다(부하가 있을 때의 지연). 지연과 구분되도록 넉넉히 잡는다
 GONE_S = 5.0
@@ -54,6 +73,8 @@ class SceneTracker:
 
     def __init__(self):
         self.revision, self.reference, self.seen = 0, None, None
+        self.recent = []                      # 최근 STABLE_S 동안의 (시각, 인식 결과의 요약)
+        self.stable = False                   # 가장 최근 인식 결과가 안정 구간 안에 있는가
 
     @staticmethod
     def signature(info):
@@ -61,16 +82,26 @@ class SceneTracker:
         short, long = info['rect']
         return cx, cy, info['height'], short, long, info['angle']
 
+    @staticmethod
+    def differs(a, b):
+        return (abs(a[0] - b[0]) > MOVE_M or abs(a[1] - b[1]) > MOVE_M
+                or any(abs(a[i] - b[i]) > SHAPE_M for i in (2, 3, 4)) or abs(a[5] - b[5]) > TURN_DEG)
+
     def update(self, info, now):
-        """새 인식 결과를 넣고 지금의 장면 revision을 돌려준다. 모양 정보가 없으면 None."""
+        """새 인식 결과를 넣고 지금의 장면 revision을 돌려준다. 모양 정보가 없거나 인식 결과가 아직 흔들리고 있으면 None."""
         try:
             new = self.signature(info)
         except (KeyError, TypeError, ValueError):
             return None
+        # 안정 구간: 흔들린 뒤로는 기록을 새로 쌓는다. 쌓인 기록이 STABLE_S를 덮어야 안정으로 본다
+        if self.recent and (now - self.recent[-1][0] > STABLE_S or self.differs(new, self.recent[0][1])):
+            self.recent = []
+        self.recent.append((now, new))
+        self.stable = now - self.recent[0][0] >= STABLE_S
+        if not self.stable:
+            return None
         old = self.reference
-        changed = (old is None or self.seen is None or now - self.seen > GONE_S
-                   or abs(new[0] - old[0]) > MOVE_M or abs(new[1] - old[1]) > MOVE_M
-                   or any(abs(new[i] - old[i]) > SHAPE_M for i in (2, 3, 4)) or abs(new[5] - old[5]) > TURN_DEG)
+        changed = old is None or self.seen is None or now - self.seen > GONE_S or self.differs(new, old)
         if changed:
             self.revision += 1
             self.reference = new

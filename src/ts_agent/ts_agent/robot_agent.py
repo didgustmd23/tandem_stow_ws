@@ -14,7 +14,8 @@
 
 이 노드가 하지 않는 것
   - 로봇에 직접 명령하지 않는다. 다른 로봇 Agent나 중앙 Agent와 직접 주고받지 않는다(설계: 로봇 간 직접 실행 협상 금지).
-  - 같은 상황에 제안을 되풀이해 내지 않는다.
+  - 같은 상황에 제안을 되풀이해 내지 않는다. 상황이 달라져도 의견이 직전과 같으면(같은 작업, 같은 종류, 같은 후보·사유)
+    다시 보내지 않는다. 시뮬레이션에 붙였을 때 장면이 바뀔 때마다 같은 의견이 나가 접수 빈도 제한에 걸렸다.
   - ADVISORY에서는 어떤 제안도 실행에 쓰이지 않는다. 작업 관리가 기록만 한다.
 
 매개변수
@@ -57,10 +58,16 @@ def proposal_key(view, snapshot):
     if view['robot']['role'] == 'MANIPULATOR':
         held = next((s for s in snapshot.get('candidate_sets', []) if s.get('valid')), None)
         return ('candidates', held['candidate_set_id'], held['scene_revision']) if held and view['candidates'] else None
-    unconfirmed = tuple(l['slot'] for l in view.get('loads', []) if l['state'] in ('UNKNOWN', 'LOST'))
+    unconfirmed = () if view.get('handover_locked') else tuple(
+        l['slot'] for l in view.get('loads', []) if l['state'] in ('UNKNOWN', 'LOST'))
     if not view['robot']['battery_low'] and not unconfirmed:
         return None
     return ('transport', view['robot']['battery_low'], unconfirmed, tasks)
+
+
+def same_opinion_key(parsed):
+    """의견이 같은지 견줄 때 쓰는 값: (작업, 제안 종류, 사유, 후보). 설명과 근거가 된 장면은 넣지 않는다."""
+    return parsed['task_id'], parsed['action'], parsed['reason_code'], parsed['candidate_id']
 
 
 def build_proposal(parsed, snapshot, robot_id, sender):
@@ -107,6 +114,7 @@ class RobotAgent(Node):
         self.generation, self.receive_state = 0, AgentReceiveState.UNKNOWN
         self.state, self.latency, self.sent, self.discarded, self.last_error = AgentReasoningState.IDLE, 0.0, 0, 0, ''
         self.busy, self.key, self.retries, self.feedback, self.pending, self.count = False, None, 0, '', set(), 0
+        self.last_opinion = None                      # 마지막으로 보낸 의견 (작업, 종류, 사유, 후보)
         self.proposal_pub = self.create_publisher(AgentProposal, f'/fleet/agent/{self.agent_id}/proposal', EVENT)
         self.state_pub = self.create_publisher(AgentReasoningState, f'/fleet/agent/{self.agent_id}/reasoning_state', STATE)
         self.create_subscription(FleetSnapshot, f'/{self.robot_id}/agent/snapshot', self.on_snapshot, STATE)
@@ -166,6 +174,7 @@ class RobotAgent(Node):
             return
         self.retries += 1
         self.feedback = f'{msg.reason_code} {msg.detail}'.strip()
+        self.last_opinion = None                      # 거절된 의견은 "보낸 의견"으로 치지 않는다
         with self.lock:
             self.key = None                           # 같은 상황이라도 사유를 붙여 다시 묻는다
 
@@ -203,6 +212,11 @@ class RobotAgent(Node):
                 # 무조치 의견은 보내지 않는다(작업 관리의 접수 빈도만 쓴다). 추론 상태로만 남긴다
                 self.get_logger().info(f'LLM: 낼 의견이 없다({parsed["reason_code"]})')
                 return self.set_state(AgentReasoningState.IDLE)
+            opinion = same_opinion_key(parsed)
+            if opinion == self.last_opinion and not self.feedback:
+                self.get_logger().info(f'직전과 같은 의견이라 보내지 않는다: {parsed["action"]} {opinion[2:]}')
+                return self.set_state(AgentReasoningState.IDLE)
+            self.last_opinion = opinion
             self.count += 1
             proposal = build_proposal(parsed, snapshot, self.robot_id, dict(
                 sender_agent_id=self.agent_id, agent_session_id=self.session, agent_receive_generation=self.generation,
