@@ -3,13 +3,16 @@
 중앙 Agent는 Backend 하나만 안다. 어떤 모델을 쓰는지는 여기서 갈아 끼운다(설계 5.4절: 모델·프롬프트·도구 스키마를
 교체 가능하게 둔다). 새 백엔드는 Backend를 상속해 complete()를 채우고 BACKENDS에 이름을 올리면 된다.
 
-지금 있는 것은 모의 LLM(mock) 하나다. 실제 모델은 아직 정하지 않았다(외부 API와 로컬 추론 서버 중 미정).
+지금 있는 것은 모의 LLM(mock)과 Ollama의 로컬 LLM(ollama)이다. 둘 다 상태를 PC 밖으로 보내지 않는다.
 외부 API를 붙일 때는 무엇을 밖으로 보내는지(상태의 어느 필드)부터 정해야 한다.
 """
 import json
+import os
 import time
+import urllib.error
+import urllib.request
 
-from ts_agent.plan_format import FAIL_TERMINATE
+from ts_agent.plan_format import FAIL_TERMINATE, OPERATIONS, ROLES
 from ts_agent.prompts import read_request
 
 QUEUED, FREE = 1, 1
@@ -123,7 +126,92 @@ class MockBackend(Backend):
                     explanation=f'대기 작업 {len(tasks)}개를 {rack}에 넣는다(정책 {self.policy})')
 
 
-BACKENDS = {'mock': MockBackend}
+def plan_schema():
+    """답의 JSON 스키마. Ollama가 이 틀 안에서만 글을 내게 한다(형식 오류를 줄인다).
+    계획과 no_action 두 형태를 한 객체로 받는다. 무엇이 빠졌는지는 plan_format.parse_plan이 다시 본다."""
+    text = {'type': 'string'}
+    step = {'type': 'object',
+            'properties': {'step_key': text, 'operation': {'type': 'string', 'enum': list(OPERATIONS)},
+                           'robot_role': {'type': 'string', 'enum': list(ROLES)}, 'robot_id': text, 'task_id': text,
+                           'object_id': text, 'location_id': text, 'depends_on': {'type': 'array', 'items': text},
+                           'on_failure': text, 'terminal': {'type': 'boolean'}},
+            # 모두 필수로 둔다(해당 없는 것은 빈 글). 선택으로 두면 모델이 task_id 같은 필드를 통째로 빼먹는다
+            'required': ['step_key', 'operation', 'robot_role', 'robot_id', 'task_id', 'object_id', 'location_id',
+                         'depends_on', 'on_failure', 'terminal']}
+    # 필드의 순서가 답을 쓰는 순서다. no_action을 맨 앞에 두면 모델이 상태를 따져 보기도 전에 "할 일 없음"부터
+    # 적고 만다(qwen3.5:9b에서 실제로 그랬다). 그래서 고른 작업과 단계를 먼저 쓰게 하고 no_action은 끝에 둔다.
+    return {'type': 'object',
+            'properties': {'team_id': text, 'task_ids': {'type': 'array', 'items': text},
+                           'steps': {'type': 'array', 'items': step}, 'explanation': text,
+                           'no_action': {'type': 'boolean'}},
+            'required': ['team_id', 'task_ids', 'steps', 'explanation', 'no_action']}
+
+
+class OllamaBackend(Backend):
+    """Ollama의 로컬 LLM. 지시문과 요청을 /api/chat에 보내고 답의 글을 돌려준다.
+
+    밖으로 나가는 것은 없다. 요청은 url의 Ollama 서버(같은 PC)로만 간다.
+    서버가 없거나 답이 늦으면 예외가 나고, 중앙 Agent가 그 답을 버린다(FALLBACK). 운영은 규칙대로 계속된다.
+
+    url        서버 주소. 비우면 환경 변수 TS_OLLAMA_URL, 그것도 없으면 http://localhost:11434
+               (WSL에서 Windows의 Ollama를 부를 때는 Windows 쪽 주소를 준다. docs/agent.md 참고)
+    model      모델 이름(기본 qwen3.5:9b)
+    structured schema: 답을 JSON 스키마로 묶는다 / json: JSON이기만 하면 된다 / none: 묶지 않는다
+    think      생각 과정을 내는 모델에서 그것을 켤지. 끄면 빠르다(기본 끔)
+    num_ctx    문맥 길이(토큰). 지시문 + 상태 + 답이 들어가야 한다
+    keep_alive 요청이 없어도 모델을 올려 두는 시간
+    max_tokens 답의 길이 상한(토큰). 같은 말을 되풀이하며 끝나지 않는 답을 끊는다
+    """
+
+    def __init__(self, url='', model='qwen3.5:9b', structured='schema', think=False, num_ctx=8192,
+                 temperature=0.0, keep_alive='30m', request_timeout=120.0, max_tokens=3000):
+        self.url = (url or os.environ.get('TS_OLLAMA_URL') or 'http://localhost:11434').rstrip('/')
+        self.model, self.structured, self.think = model, structured, bool(think)
+        self.num_ctx, self.temperature, self.keep_alive = int(num_ctx), float(temperature), keep_alive
+        self.request_timeout, self.max_tokens = float(request_timeout), int(max_tokens)
+        self.model_id = f'ollama:{model}'
+        self.last = {}                                # 마지막 답의 계측값(토큰 수, 시간)
+
+    def payload(self, system, user):
+        body = dict(model=self.model, stream=False, think=self.think, keep_alive=self.keep_alive,
+                    messages=[dict(role='system', content=system), dict(role='user', content=user)],
+                    options=dict(temperature=self.temperature, num_ctx=self.num_ctx, num_predict=self.max_tokens))
+        if self.structured == 'schema':
+            body['format'] = plan_schema()
+        elif self.structured == 'json':
+            body['format'] = 'json'
+        return body
+
+    def post(self, path, body):
+        request = urllib.request.Request(self.url + path, data=json.dumps(body).encode(),
+                                         headers={'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=self.request_timeout) as response:
+            return json.loads(response.read().decode())
+
+    def complete(self, system, user):
+        try:
+            reply = self.post('/api/chat', self.payload(system, user))
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f'OLLAMA_HTTP_{e.code}:{e.read().decode(errors="replace")[:200]}')
+        except (urllib.error.URLError, OSError) as e:
+            raise RuntimeError(f'OLLAMA_UNREACHABLE:{self.url}:{getattr(e, "reason", e)}')
+        self.last = read_stats(reply)
+        text = (reply.get('message') or {}).get('content', '')
+        if not text:
+            raise RuntimeError(f'OLLAMA_EMPTY:{reply.get("done_reason", "")}')
+        return text
+
+
+def read_stats(reply):
+    """Ollama 답에 든 계측값을 초·토큰 단위로. 시간은 나노초로 온다."""
+    out = dict(prompt_tokens=reply.get('prompt_eval_count', 0), output_tokens=reply.get('eval_count', 0),
+               done_reason=reply.get('done_reason', ''))
+    for name in ('total_duration', 'load_duration', 'prompt_eval_duration', 'eval_duration'):
+        out[name.replace('_duration', '_s')] = reply.get(name, 0) / 1e9
+    return out
+
+
+BACKENDS = {'mock': MockBackend, 'ollama': OllamaBackend}
 
 
 def make_backend(name, **options):

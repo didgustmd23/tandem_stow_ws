@@ -46,6 +46,16 @@ def test_system_prompt_states_the_limits():
         assert word in SYSTEM
 
 
+def test_example_in_the_prompt_is_a_well_formed_plan_with_foreign_ids():
+    """지시문의 예시는 형식 검사를 통과해야 하고, 실제 상태의 ID를 쓰지 않아야 한다(베끼면 검증에서 걸린다)."""
+    from ts_agent.prompts import EXAMPLE
+    plan, dropped = parse_plan(EXAMPLE)
+    assert EXAMPLE in SYSTEM and dropped == []
+    assert [s['terminal'] for s in plan['steps']].count(True) == 1 and plan['steps'][-1]['terminal']
+    for real in ('team_1', 'robot_1"', 'IB-01', 'rack_A-0'):
+        assert real not in EXAMPLE
+
+
 # ── 출력 형식 ───────────────────────────────────────────────────────────
 def test_extract_json_handles_fences_and_surrounding_text():
     assert extract_json('```json\n{"a": 1}\n```') == {'a': 1}
