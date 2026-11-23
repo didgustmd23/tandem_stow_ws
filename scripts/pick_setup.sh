@@ -7,12 +7,13 @@
 #             robot_1은 팔을 편 채 생성되므로 작업대에서 떨어진 곳에 만든 뒤, 팔을 접고 정차 위치로 순간 이동시킨다.
 #   --tray-shift  (기본 배치에서만) 운송 로봇을 정차 자세에서 몇 cm·몇 도 어긋나게 세운다.
 #   --dest    (기본 배치에서만) 입고 도크 대신 목적지 선반 앞 정차 자세에 배치하고, 상자 유입 장치를 띄우지 않는다.
+#   --no-feed 상자 유입 장치를 띄우지 않는다(상자는 부르는 쪽이 직접 만든다: scripts/collect_grasps.py).
 #   --drive   두 로봇을 대기 위치(home)에 두고, 로봇마다 위치 추정 + Nav2 + 정밀 정차 액션 서버를 띄운다.
 #             도크까지 가는 것은 부르는 쪽이 한다(scripts/check_dock.py).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$TS_WS"; mkdir -p log
-PS_MODE=(); PS_COUNT=1; PS_DRIVE=0; PS_TRAY_SHIFT=0; PS_DEST=0
-for a in "$@"; do case "$a" in --headless) PS_MODE=(--headless) ;; --drive) PS_DRIVE=1 ;; --tray-shift) PS_TRAY_SHIFT=1 ;; --dest) PS_DEST=1 ;; *) PS_COUNT=$a ;; esac; done
+PS_MODE=(); PS_COUNT=1; PS_DRIVE=0; PS_TRAY_SHIFT=0; PS_DEST=0; PS_FEED=1
+for a in "$@"; do case "$a" in --headless) PS_MODE=(--headless) ;; --drive) PS_DRIVE=1 ;; --tray-shift) PS_TRAY_SHIFT=1 ;; --dest) PS_DEST=1 ;; --no-feed) PS_FEED=0 ;; *) PS_COUNT=$a ;; esac; done
 
 if [ $PS_DRIVE = 1 ]; then
   unset TS_POSE_robot_1 TS_POSE_robot_2          # 배치 파일의 home 위치에 생성
@@ -114,8 +115,8 @@ ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/ro
   inject_grasp_failures:="${TS_INJECT_GRASP_FAILURES:-0}" verify_holding:="${TS_VERIFY_HOLDING:-true}" > log/manipulation_robot_1.log 2>&1 &
 # 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.
 ros2 run ts_perception hand_monitor --ros-args -r __ns:=/robot_1 -p use_sim_time:=true > log/hand_monitor.log 2>&1 &
-# 상자 유입 장치(목적지 배치에서는 띄우지 않는다)
-[ $PS_DEST = 1 ] || python3 scripts/inbound_feeder.py --only team_1 --max "$PS_COUNT" --speed 1.0 --interval 3 > log/feeder_test.log 2>&1 &
+# 상자 유입 장치(목적지 배치와 --no-feed 에서는 띄우지 않는다)
+[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || python3 scripts/inbound_feeder.py --only team_1 --max "$PS_COUNT" --speed 1.0 --interval 3 > log/feeder_test.log 2>&1 &
 sleep 15
 # n번째 상자가 작업대에 도착할 때까지 기다리는 함수
 wait_box() { for i in $(seq 1 60); do grep -q "$1 → IB-01 작업대 도착" log/feeder_test.log && { sleep 2; return 0; }; sleep 2; done; return 1; }
