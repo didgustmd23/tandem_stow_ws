@@ -1,9 +1,10 @@
 """집기 후보 묶음: 인식한 상자 하나를 집는 방법들과 그 성공 확률(설계 7.13절의 "후보 공개"). ROS에 기대지 않는다.
 
 후보는 둘이다.
-  fixed    조작 서버가 지금 쓰는 방식 그대로: 집게를 고정된 방향으로 내린다. 실행할 수 있는 유일한 후보다.
-  aligned  집게를 상자의 변에 맞춰 돌려서 내린다. 조작 서버는 아직 이렇게 집지 못한다(실행 불가, 의견으로만 쓰인다).
+  fixed    집게를 고정된 방향으로 내린다. 조작 서버의 기본 방식이다(의견이 없으면 이것으로 집는다).
+  aligned  집게를 상자의 변에 맞춰 돌려서 내린다. 조작 서버는 Goal에 이 후보의 선호가 실려 왔을 때만 이렇게 집는다.
            상자가 집게 방향에서 5도 넘게 돌아가 있을 때만 낸다(그보다 작으면 fixed와 같은 집기다).
+           인식 결과에 상자의 방향(yaw)이 없으면(옛 인식 노드) 실행할 수 없는 후보로 낸다.
 
 aligned의 성공 확률은 가정이다. 모델은 고정 방향으로 집은 기록으로만 학습했다. "집게를 상자에 맞춰 돌린 집기"는
 "돌아가 있지 않은 같은 상자를 고정 방향으로 집는 것"과 같다고 보고, 각도를 0으로, 집게 축 방향의 크기를 상자의
@@ -49,7 +50,10 @@ def candidate_rows(info, expected_xy, approach_height=0.0):
     values = dict(zip(FEATURES, row))
     if values['angle'] > ALIGN_MIN_DEG:
         turned = dict(values, angle=0.0, size_u=values['rect_long'], size_v=values['rect_short'])
-        out.append(('aligned', values['angle'], False, 0.5, [turned[name] for name in FEATURES]))
+        # 돌릴 각: 인식 노드가 낸 상자의 방향(차체 기준, -45~45도). 없으면 크기만 알고 어느 쪽으로 돌릴지는 모른다
+        yaw = info.get('yaw')
+        known = isinstance(yaw, float)
+        out.append(('aligned', yaw if known else values['angle'], known, 0.5, [turned[name] for name in FEATURES]))
     return out
 
 

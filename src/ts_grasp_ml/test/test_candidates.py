@@ -23,8 +23,11 @@ def test_rotated_box_gets_an_aligned_candidate():
     assert fixed['angle'] == 22.0 and aligned['angle'] == 0.0
     assert (aligned['size_u'], aligned['size_v']) == (0.114, 0.110)        # 집게 축 방향의 크기가 상자의 변 길이가 된다
     assert aligned['reach'] == fixed['reach'] and aligned['height'] == fixed['height']
-    assert rows[0][2] is True and rows[1][2] is False                      # aligned는 아직 실행할 수 없다
+    assert rows[0][2] is True and rows[1][2] is False                      # 방향(yaw)이 없는 인식 결과: 돌릴 쪽을 모른다
     assert rows[1][1] == 22.0
+    turned = candidate_rows(parse_info('center=(0.861,-0.012,0.371) height=0.110 size=(0.150,0.146) plane=0.498 '
+                                       'rect=(0.110,0.114) angle=22.0 fill=0.97 yaw=-22.0'), (0.85, 0.0))
+    assert turned[1][:3] == ('aligned', -22.0, True)                       # 방향을 알면 실행할 수 있고, 돌릴 각은 그 방향이다
 
 
 def test_straight_box_has_only_the_fixed_candidate():
