@@ -60,6 +60,34 @@ def mask_shape(mask):
     return float(short + 1.0), float(long + 1.0), float(angle), float(min(fill, 1.0))
 
 
+def fold_quarter(angle):
+    """각도를 90도 주기로 접어 (-45도, 45도] 안의 값으로(rad). 네모난 물체는 90도 돌려도 같은 모양이다."""
+    a = math.fmod(angle, math.pi / 2)
+    if a > math.pi / 4:
+        a -= math.pi / 2
+    elif a <= -math.pi / 4:
+        a += math.pi / 2
+    return a
+
+
+def mask_edge_angle(mask):
+    """덩어리를 감싸는 가장 작은 기울어진 사각형의 변이 영상의 가로축에서 돌아간 각(rad, 영상 좌표: u 오른쪽, v 아래).
+    cv2가 없거나 화소가 너무 적으면 None."""
+    rows, cols = np.nonzero(mask)
+    if cv2 is None or len(rows) < 5:
+        return None
+    return math.radians(cv2.minAreaRect(np.column_stack([cols, rows]).astype(np.float32))[2])
+
+
+def edge_yaw_in_base(image_angle, rot):
+    """영상에서 잰 변의 방향을 기준 좌표계(차체)의 수평 방향으로 옮긴다: z축 둘레의 각(rad), (-45도, 45도]로 접은 값.
+    rot는 카메라 링크 → 기준 좌표계의 회전 행렬. 카메라가 아래를 보고 있을 때만 뜻이 있다."""
+    du, dv = math.cos(image_angle), math.sin(image_angle)       # 영상(광학 좌표의 x 오른쪽, y 아래)에서의 방향
+    link = np.array([0.0, -du, -dv])                            # 링크 좌표: x 앞, y 왼쪽, z 위
+    base = rot @ link
+    return fold_quarter(math.atan2(base[1], base[0]))
+
+
 class BoxDetector(Node):
     def __init__(self):
         super().__init__('box_detector')
@@ -150,12 +178,16 @@ class BoxDetector(Node):
         out.header.stamp = msg.header.stamp
         out.header.frame_id = self.base_frame
         out.pose.position.x, out.pose.position.y, out.pose.position.z = (float(c) for c in center)
-        out.pose.orientation.w = 1.0
+        # 상자의 방향: 윗면 사각형의 변이 차체의 앞 방향에서 돌아간 각(-45~45도). 조작 서버가 집게를 상자에 맞춰 돌릴 때 쓴다
+        edge = mask_edge_angle(mask)
+        yaw = edge_yaw_in_base(edge, rot) if edge is not None else 0.0
+        out.pose.orientation.z, out.pose.orientation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
         self.pub.publish(out)
         self.pub_info.publish(String(data=f'center=({center[0]:.3f},{center[1]:.3f},{center[2]:.3f}) '
                                           f'height={height:.3f} size=({size_u:.3f},{size_v:.3f}) '
                                           f'plane={plane:.3f} pixels={int(mask.sum())} tilt={tilt:.1f}'
-                                          + self.shape_text(mask, fx, top)))
+                                          + self.shape_text(mask, fx, top)
+                                          + (f' yaw={math.degrees(yaw):.1f}' if edge is not None else '')))
         self.last_reason = ''
 
 

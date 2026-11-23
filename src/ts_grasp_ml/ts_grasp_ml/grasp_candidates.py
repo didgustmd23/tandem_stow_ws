@@ -4,7 +4,7 @@
 출력: perception/grasp_candidates (ts_interfaces/CandidateSet)
 
 작업 관리가 이 묶음을 그 로봇의 Agent용 snapshot에 넣고, 조작 로봇 Agent가 그 안의 후보 ID로 선호 의견을 낸다.
-조작 서버는 이 묶음도, 선호 의견도 읽지 않는다. 지금은 fixed 후보(고정 방향)만 실행할 수 있다(candidates.py).
+조작 서버는 이 묶음을 읽지 않는다. Goal에 실려 온 후보 ID(fixed | aligned)만 받아, 자기 인식 결과로 다시 확인하고 집는다.
 
 매개변수
   model         성공 확률 모델 파일. 없으면 확률을 -1로 낸다(규칙 점수로만 순위가 정해진다)
@@ -13,6 +13,7 @@
   frame_id      후보 자세의 기준 프레임(기본: <로봇>/base_link)
   observe_plane, observe_plane_tolerance  관찰 자세에서 카메라와 받침면의 거리(m)와 허용 폭. 이 거리에서 본 결과에만 후보를 낸다
 """
+import math
 import time
 
 import rclpy
@@ -75,8 +76,9 @@ class GraspCandidates(Node):
                                success_probability=c['success_probability'], executable=c['executable'])
             g.tool_target.header.stamp, g.tool_target.header.frame_id = out.stamp, self.frame
             g.tool_target.pose.position.x, g.tool_target.pose.position.y, g.tool_target.pose.position.z = cx, cy, cz
-            # 방향은 채우지 않는다: 인식 결과의 각도는 0~45도의 크기뿐이라 어느 쪽으로 돌릴지 알 수 없다
-            g.tool_target.pose.orientation.w = 1.0
+            # 방향: 집게를 기본 방향에서 돌리는 각(차체의 z축 둘레). 실행할 수 없는 후보(방향을 모름)는 돌리지 않은 것으로 둔다
+            turn = math.radians(c['grasp_yaw_deg']) if c['executable'] else 0.0
+            g.tool_target.pose.orientation.z, g.tool_target.pose.orientation.w = math.sin(turn / 2.0), math.cos(turn / 2.0)
             out.candidates.append(g)
         self.pub.publish(out)
         self.last_sent, self.valid = now, True

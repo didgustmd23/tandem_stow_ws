@@ -1,5 +1,5 @@
 # 물체 하나를 집거나 놓는다. 서버: 조작 로봇의 조작 노드(ts_manipulation), 로봇 namespace 아래 manipulate_object.
-# 설계 7.5절 ManipulateObject의 현재 구현 범위다. 배정·예산·lease·후보 선호도 필드는 해당 계층을 만들 때 추가한다.
+# 설계 7.5절 ManipulateObject의 현재 구현 범위다. 배정·예산·lease 필드는 해당 계층을 만들 때 추가한다.
 # enum의 0은 "값이 채워지지 않음"으로 남겨 두고 쓰지 않는다.
 
 uint8 OPERATION_PICK = 1     # 집기: 끝나면 물체를 든 채 집은 곳 위에 멈춘다
@@ -24,6 +24,12 @@ geometry_msgs/PoseStamped container_pose
 # 물체 위에서 접근을 시작하는 높이(m). 0이면 서버 기본값. 위 공간이 낮거나 팔이 멀리 뻗어야 하는 곳
 # (선반 등)에서 기본값으로는 닿지 않을 때 줄여서 준다.
 float32 approach_height_m
+# 집기 후보 선호(설계 7.13절). PICK + 인식(용기 없이 물체를 직접 찾을 때)에서만 본다. 의견일 뿐이다:
+#   서버가 인식 결과로 다시 확인하고 최종 선택한다. 쓸 수 없는 의견(모르는 후보, 방향을 알 수 없음, 닿지 않음)은
+#   버리고 기본 후보(fixed)로 집는다. 실제로 쓴 후보는 결과의 grasp_candidate에 적는다.
+bool has_candidate_preference
+string preferred_candidate_id    # fixed: 집게를 고정된 방향으로 / aligned: 집게를 상자의 변에 맞춰 돌려서
+string candidate_set_id          # 의견의 근거가 된 후보 묶음(기록용)
 ---
 uint8 STATUS_SUCCEEDED = 1
 uint8 STATUS_FAILED = 2      # 단계 하나가 실패해 그 자리에서 멈췄다
@@ -51,6 +57,8 @@ uint32 attempt_count             # 물리 시도 수(현재는 Goal당 1회, 재
 geometry_msgs/PoseStamped object_pose   # 실제로 집거나 놓은 물체 중심(PICK + 인식이면 인식된 위치)
 geometry_msgs/PoseStamped container_pose   # PLACE + 인식일 때 카메라로 잰 용기 자세. 그 밖에는 비어 있다(frame_id 빈 문자열)
 string failed_phase              # 실패했을 때 멈춘 단계(아래 phase와 같은 이름). 성공이면 빈 문자열
+string grasp_candidate           # PICK + 인식에서 실제로 쓴 집기 후보(fixed | aligned). 그 밖에는 빈 문자열
+float32 grasp_yaw_rad            # 집게를 기본 방향에서 돌린 각(rad). fixed면 0
 ---
 string phase                     # OBSERVE, DETECT, OPEN, CARRY, APPROACH, DESCEND, GRASP, LIFT, VERIFY, RELEASE, RETREAT, RETRACT, STOW
 float32 progress_ratio                 # 0~1, 끝난 단계 수 / 전체 단계 수

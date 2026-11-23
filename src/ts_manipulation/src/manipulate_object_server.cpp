@@ -86,6 +86,8 @@ public:
     gripper_holding_margin_ = param<double>("gripper_holding_margin", 0.004);
     inject_grasp_failures_ = param<int>("inject_grasp_failures", 0);   // 시험용: 처음 N번의 집기를 헛집기로 만든다
     velocity_scale_ = param<double>("velocity_scale", 0.3);
+    // 집기 후보 aligned: 상자가 집게 방향에서 이보다 덜 돌아가 있으면 고정 방향(fixed)과 같은 집기로 본다
+    align_min_yaw_ = param<double>("align_min_yaw_deg", 5.0) * M_PI / 180.0;
 
     detection_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
       "perception/box_pose", 10, [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg) {
@@ -262,8 +264,12 @@ private:
     const double approach = goal->approach_height_m > 0.0f ? goal->approach_height_m : approach_height_;
     // 용기(적재함)를 카메라로 보고 그 안의 자리를 정하는 경우
     const bool via_container = goal->use_perception && !goal->container_pose.header.frame_id.empty();
-    const auto above = [&] {return toolDown(object[0], object[1], object[2] + approach);};
-    const auto at = [&] {return toolDown(object[0], object[1], object[2]);};
+    // 집게를 내리는 방향(차체 기준)과 그렇게 정한 집기 후보. PICK + 인식에서 DETECT 단계가 정한다(그 밖에는 고정 방향).
+    double tool_yaw = grasp_yaw_;
+    double box_yaw = 0.0;
+    std::string candidate;
+    const auto above = [&] {return toolDown(object[0], object[1], object[2] + approach, tool_yaw);};
+    const auto at = [&] {return toolDown(object[0], object[1], object[2], tool_yaw);};
     const uint16_t motion = ManipulateObject::Result::ERROR_MOTION;
     const uint16_t gripper = ManipulateObject::Result::ERROR_GRIPPER;
 
@@ -299,11 +305,30 @@ private:
         // 관측 자세: 예상 지점 바로 위에서 공구가 아래를 향한다(tool0 높이 = 지점 높이 + observe_height).
         steps.push_back({"OBSERVE", "관측 자세로 이동", motion,
             [&] {return moveTo(toolDownAt(t.x, t.y, t.z + observe_height_));}});
+        // 인식 결과(위치와 방향)를 받고, 그것으로 집기 후보를 확정한다(설계 7.13절: 의견은 C가 재검증하고 최종 선택한다)
         steps.push_back({"DETECT", "상자 인식 결과 대기", ManipulateObject::Result::ERROR_NO_DETECTION,
-            [&] {return waitForDetection(object);}});
+            [&] {
+              if (!waitForDetection(object, box_yaw)) {
+                return false;
+              }
+              candidate = selectCandidate(*goal, box_yaw, tool_yaw);
+              return true;
+            }});
       }
       steps.push_back({"OPEN", "집게 열기", gripper, [&] {return release();}});
-      steps.push_back({"APPROACH", "집을 곳 위로 이동", motion, [&] {return moveTo(above());}});
+      steps.push_back({"APPROACH", "집을 곳 위로 이동", motion, [&] {
+            if (moveTo(above())) {
+              return true;
+            }
+            if (candidate != "aligned") {
+              return false;
+            }
+            // 돌린 방향으로는 닿지 않는다: 의견을 버리고 기본 후보로 다시 간다
+            RCLCPP_WARN(log_, "집기 후보 aligned로는 접근 자세에 닿지 못했다. 기본 후보(fixed)로 집는다");
+            tool_yaw = grasp_yaw_;
+            candidate = "fixed";
+            return moveTo(above());
+          }});
       steps.push_back({"DESCEND", "직선 하강", motion, [&] {return moveStraight(at());}});
       steps.push_back({"GRASP", "집게 닫기", gripper, [&] {return grasp();}});
       steps.push_back({"LIFT", "직선 상승", motion, [&] {return moveStraight(above());}});
@@ -387,6 +412,8 @@ private:
     result->object_pose.pose.position.y = object[1];
     result->object_pose.pose.position.z = object[2];
     result->object_pose.pose.orientation.w = 1.0;
+    result->grasp_candidate = candidate;
+    result->grasp_yaw_rad = static_cast<float>(tool_yaw - grasp_yaw_);
     if (measured_container) {
       result->container_pose = *measured_container;
     }
@@ -508,6 +535,38 @@ private:
     return toolDownAt(x, y, z + tcp_offset_);
   }
 
+  geometry_msgs::msg::Pose toolDown(double x, double y, double z, double yaw) const
+  {
+    return toolDownAt(x, y, z + tcp_offset_, yaw);
+  }
+
+  // 집기 후보를 확정한다(설계 7.13절의 "후보 확정"). 돌려주는 값은 쓰기로 한 후보의 ID이고, tool_yaw에 집게를 내릴 방향을 적는다.
+  // Goal의 선호는 의견일 뿐이다. 지금의 인식 결과로 다시 확인해서, 쓸 수 없으면 기본 후보(fixed)로 집는다.
+  //   fixed    집게를 고정된 방향(grasp_yaw)으로 내린다. 의견이 없을 때의 기본이다.
+  //   aligned  집게를 상자의 변에 맞춰 돌려서 내린다(grasp_yaw + 인식된 상자의 방향).
+  std::string selectCandidate(const ManipulateObject::Goal & goal, double box_yaw, double & tool_yaw) const
+  {
+    tool_yaw = grasp_yaw_;
+    if (!goal.has_candidate_preference || goal.preferred_candidate_id == "fixed") {
+      return "fixed";
+    }
+    if (goal.preferred_candidate_id != "aligned") {
+      RCLCPP_WARN(log_, "모르는 집기 후보 '%s': 기본 후보(fixed)로 집는다", goal.preferred_candidate_id.c_str());
+      return "fixed";
+    }
+    if (!std::isfinite(box_yaw) || std::abs(box_yaw) > M_PI / 4.0 + 0.02) {
+      RCLCPP_WARN(log_, "인식된 상자의 방향을 쓸 수 없다(%.2f rad): 기본 후보(fixed)로 집는다", box_yaw);
+      return "fixed";
+    }
+    if (std::abs(box_yaw) < align_min_yaw_) {
+      RCLCPP_INFO(log_, "상자가 %.1f도밖에 돌아가 있지 않다: 고정 방향과 같은 집기다(fixed)", box_yaw * 180.0 / M_PI);
+      return "fixed";
+    }
+    tool_yaw = grasp_yaw_ + box_yaw;
+    RCLCPP_INFO(log_, "집기 후보 aligned: 집게를 %.1f도 돌려서 내린다", box_yaw * 180.0 / M_PI);
+    return "aligned";
+  }
+
   // 놓을 물체 중심에 대한 운반 자세: 팔 받침에서 본 방향은 같고, 거리는 carry_radius, 높이는 접근 높이보다
   // carry_lift만큼 위. 물체가 carry_radius + 0.05 m보다 가깝거나 팔 상태를 알 수 없으면 비어 있다.
   std::optional<geometry_msgs::msg::Pose> carryPose(const std::vector<double> & object, double approach)
@@ -530,7 +589,8 @@ private:
 
   // 관측 자세에 도착한 뒤에 새로 들어온 인식 결과를 기다려 물체 위치로 쓴다.
   // 팔이 움직이는 동안의 결과는 카메라 자세가 달라 쓸 수 없으므로, 도착 후 잠깐 안착시킨 다음의 것만 받는다.
-  bool waitForDetection(std::vector<double> & object)
+  // 인식된 상자의 중심을 object에, 방향(차체 기준 z축 둘레, -45~45도)을 box_yaw에 적는다.
+  bool waitForDetection(std::vector<double> & object, double & box_yaw)
   {
     rclcpp::sleep_for(std::chrono::milliseconds(1500));
     const auto arrived = std::chrono::steady_clock::now();
@@ -546,7 +606,9 @@ private:
           }
           const auto & p = detection_->pose.position;
           object = {p.x, p.y, p.z};
-          RCLCPP_INFO(log_, "인식된 상자 중심 (%.3f, %.3f, %.3f)", p.x, p.y, p.z);
+          const auto & q = detection_->pose.orientation;
+          box_yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+          RCLCPP_INFO(log_, "인식된 상자 중심 (%.3f, %.3f, %.3f), 방향 %.1f도", p.x, p.y, p.z, box_yaw * 180.0 / M_PI);
           return true;
         }
       }
@@ -828,7 +890,7 @@ private:
   std::thread worker_;
   std::string group_, ee_link_, base_frame_, stow_state_, gripper_action_;
   double observe_height_{0.55}, detection_timeout_{15.0};
-  double grasp_yaw_{M_PI}, tcp_offset_{0.2}, approach_height_{0.12};
+  double grasp_yaw_{M_PI}, tcp_offset_{0.2}, approach_height_{0.12}, align_min_yaw_{0.087};
   double carry_radius_{0.45}, carry_lift_{0.15}, carry_max_tool_z_{0.99};
   std::optional<Eigen::Vector3d> arm_base_;
   std::string gripper_group_, gripper_joint_;
