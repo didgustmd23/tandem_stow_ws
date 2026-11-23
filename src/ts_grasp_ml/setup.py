@@ -17,5 +17,6 @@ setup(
     description='TandemStow 집기 성공 확률 추정(XGBoost): 인식된 상자를 집었을 때의 성공 확률. 참고값 (Python).',
     license='Apache-2.0',
     tests_require=['pytest'],
-    entry_points={'console_scripts': ['train = ts_grasp_ml.train:main', 'grasp_estimator = ts_grasp_ml.grasp_estimator:main']},
+    entry_points={'console_scripts': ['train = ts_grasp_ml.train:main', 'grasp_estimator = ts_grasp_ml.grasp_estimator:main',
+                                      'grasp_candidates = ts_grasp_ml.grasp_candidates:main']},
 )

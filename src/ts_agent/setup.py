@@ -17,5 +17,6 @@ setup(
     description='LLM Agent: 중앙 Agent가 FleetSnapshot을 읽고 전체 계획을 만들어 작업 관리에 제출한다.',
     license='Apache-2.0',
     tests_require=['pytest'],
-    entry_points={'console_scripts': ['central_agent = ts_agent.central_agent:main']},
+    entry_points={'console_scripts': ['central_agent = ts_agent.central_agent:main',
+                                      'robot_agent = ts_agent.robot_agent:main']},
 )

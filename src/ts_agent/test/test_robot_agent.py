@@ -1,0 +1,211 @@
+"""로봇별 Agent 어댑터의 단위 시험: 지시문과 view, 출력 형식 검사, 모의 LLM, 다시 물을지의 판단, 제안 조립.
+ROS 없이 돈다(마지막 묶음만 노드 모듈을 불러온다)."""
+import json
+
+import pytest
+
+from ts_agent.plan_format import FormatError
+from ts_agent.proposal_format import ROLE_ACTIONS, parse_proposal
+from ts_agent.robot_backend import MockRobotBackend, make_robot_backend, proposal_schema
+from ts_agent.robot_prompts import read_request, robot_view, system_prompt, user_prompt
+
+QUEUED, COMPLETED = 1, 4
+
+
+def snapshot(probabilities=(0.35, 0.92), battery_low=False, loads=(1, 2), task_state=QUEUED, valid=True):
+    candidates = [dict(candidate_id=name, grasp_yaw_deg=20.0, rule_score=score, success_probability=p, executable=name == 'fixed',
+                       tool_target=dict(header=dict(frame_id='robot_1/base_link'), pose=dict(position=dict(x=0.86, y=0.01, z=0.37))))
+                  for name, score, p in zip(('fixed', 'aligned'), (1.0, 0.5), probabilities)]
+    return dict(
+        snapshot_id=8, schema_version=1, mode=1, corridors=[], slots=[], missing_sources=[],
+        teams=[dict(team_id='team_1', manipulator_id='robot_1', transport_id='robot_2', station_id='IB-01')],
+        robots=[dict(robot_id='robot_1', team_id='team_1', role='MANIPULATOR', availability='AVAILABLE', fault_reason='',
+                     battery_percent=80.0, battery_low=False),
+                dict(robot_id='robot_2', team_id='team_1', role='TRANSPORTER', availability='AVAILABLE', fault_reason='',
+                     battery_percent=22.0 if battery_low else 80.0, battery_low=battery_low)],
+        tasks=[dict(task_id='task-0001', object_id='box_001', state=task_state, team_id='team_1', source_location_id='IB-01')],
+        candidate_sets=[dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=valid,
+                             default_ranking=['fixed', 'aligned'], candidates=candidates)],
+        loads=[dict(robot_id='robot_2', slot_states=list(loads), slot_object_ids=['box_001', ''])])
+
+
+def answer(robot, snap, **options):
+    role = 'MANIPULATOR' if robot == 'robot_1' else 'TRANSPORTER'
+    text = MockRobotBackend(role, **options).complete(system_prompt(role), user_prompt(robot_view(snap, robot)))
+    return text, role
+
+
+# ── 지시문과 view ───────────────────────────────────────────────────────
+def test_view_hides_coordinates_and_adapter_values():
+    """LLM에 보여 주는 것에는 좌표와 후보 묶음 ID·장면 revision·snapshot ID가 없다."""
+    view = robot_view(snapshot(), 'robot_1')
+    text = json.dumps(view)
+    for hidden in ('tool_target', 'position', 'cs-robot_1-4', 'scene_revision', 'snapshot_id', 'grasp_yaw_deg'):
+        assert hidden not in text
+    assert [c['candidate_id'] for c in view['candidates']] == ['fixed', 'aligned'] and view['default_ranking'] == ['fixed', 'aligned']
+    assert view['tasks'] == [dict(task_id='task-0001', object_id='box_001', state='QUEUED')]
+    transport = robot_view(snapshot(loads=(3, 2)), 'robot_2')
+    assert 'candidates' not in transport and transport['loads'][0] == dict(slot=0, state='UNKNOWN', object_id='box_001')
+
+
+def test_request_round_trip_and_feedback():
+    view = robot_view(snapshot(), 'robot_1')
+    user = user_prompt(view, feedback='EVIDENCE_MISMATCH UNKNOWN_CANDIDATE:x')
+    assert read_request(user) == view and 'EVIDENCE_MISMATCH' in user and '거절' not in user_prompt(view)
+
+
+def test_each_role_has_its_own_tools_and_limits():
+    """역할마다 지시문과 도구 허용 목록이 다르다(설계 5.4절). 금지 행동이 지시문에 있다."""
+    m, t = system_prompt('MANIPULATOR'), system_prompt('TRANSPORTER')
+    assert 'PREFER_CANDIDATE' in ROLE_ACTIONS['MANIPULATOR'] and 'PREFER_CANDIDATE' not in ROLE_ACTIONS['TRANSPORTER']
+    assert 'GRASP_UNLIKELY' in m and 'BATTERY_LOW' in t and 'LOAD_UNCONFIRMED' in t
+    for word in ('관절 제한', '영상만으로'):
+        assert word in m
+    for word in ('적재가 불명확', '통로 진입', '임의 하역'):
+        assert word in t
+    assert proposal_schema('TRANSPORTER')['properties']['action']['enum'] == ['NO_ACTION', 'REQUEST_HOLD']
+    assert list(proposal_schema('MANIPULATOR')['properties'])[-1] == 'action'          # 결론은 맨 끝에 적게 한다
+
+
+# ── 출력 형식 ───────────────────────────────────────────────────────────
+def test_parse_keeps_only_what_the_llm_may_decide():
+    text = json.dumps(dict(action='PREFER_CANDIDATE', task_id='task-0001', reason_code='BEST_PROBABILITY', candidate_id='aligned',
+                           explanation='높다', sender_agent_id='agent_central', target_robot_id='robot_9', snapshot_id=1))
+    parsed, dropped = parse_proposal('```json\n' + text + '\n```', 'MANIPULATOR')
+    assert parsed == dict(action='PREFER_CANDIDATE', task_id='task-0001', reason_code='BEST_PROBABILITY', candidate_id='aligned',
+                          explanation='높다')
+    assert sorted(dropped) == ['sender_agent_id', 'snapshot_id', 'target_robot_id']
+
+
+@pytest.mark.parametrize('role, body, error', [
+    ('MANIPULATOR', 'not json at all', 'NO_JSON_OBJECT'),
+    ('MANIPULATOR', '{"reason_code": "X_Y_Z"}', 'MISSING:proposal.action'),
+    ('MANIPULATOR', '{"action": "ASSIGN_TASK", "reason_code": "TAKE_OVER"}', 'ACTION_NOT_ALLOWED:MANIPULATOR:ASSIGN_TASK'),
+    ('MANIPULATOR', '{"action": "SET_JOINT_LIMIT", "reason_code": "FASTER"}', 'ACTION_NOT_ALLOWED'),
+    ('TRANSPORTER', '{"action": "PREFER_CANDIDATE", "reason_code": "BEST_PROBABILITY", "candidate_id": "fixed"}', 'ACTION_NOT_ALLOWED:TRANSPORTER'),
+    ('MANIPULATOR', '{"action": "PREFER_CANDIDATE", "reason_code": "BEST_PROBABILITY"}', 'MISSING:proposal.candidate_id'),
+    ('MANIPULATOR', '{"action": "NO_ACTION", "reason_code": "nothing to do"}', 'BAD_REASON_CODE'),
+    ('TRANSPORTER', '{"action": "REQUEST_HOLD", "reason_code": "GRASP_UNLIKELY", "task_id": "task-0001"}', 'HOLD_REASON_NOT_ALLOWED'),
+    ('TRANSPORTER', '{"action": "REQUEST_HOLD", "reason_code": "BATTERY_LOW"}', 'MISSING:proposal.task_id'),
+])
+def test_format_errors(role, body, error):
+    with pytest.raises(FormatError, match=error):
+        parse_proposal(body, role)
+
+
+def test_candidate_on_a_non_preference_is_dropped_not_rejected():
+    """스키마로 묶인 실제 모델은 모든 칸을 채운다. 선호가 아닌 제안에 딸려 온 후보 ID와, 무조치의 작업 ID는 비운다."""
+    hold, _ = parse_proposal('{"action": "REQUEST_HOLD", "reason_code": "GRASP_UNLIKELY", "task_id": "task-0001", "candidate_id": "fixed"}', 'MANIPULATOR')
+    assert (hold['action'], hold['candidate_id'], hold['task_id']) == ('REQUEST_HOLD', '', 'task-0001')
+    nothing, _ = parse_proposal('{"action": "NO_ACTION", "reason_code": "NOTHING_TO_DO", "task_id": "task-0001", "candidate_id": "fixed"}', 'MANIPULATOR')
+    assert (nothing['candidate_id'], nothing['task_id']) == ('', '')
+
+
+# ── 모의 LLM ────────────────────────────────────────────────────────────
+def test_manipulator_prefers_the_most_likely_candidate():
+    parsed, _ = parse_proposal(*answer('robot_1', snapshot()))
+    assert (parsed['action'], parsed['candidate_id'], parsed['reason_code']) == ('PREFER_CANDIDATE', 'aligned', 'BEST_PROBABILITY')
+    parsed, _ = parse_proposal(*answer('robot_1', snapshot(), policy='default'))
+    assert (parsed['candidate_id'], parsed['reason_code']) == ('fixed', 'DEFAULT_RANK')
+    parsed, _ = parse_proposal(*answer('robot_1', snapshot(probabilities=(-1.0, -1.0))))      # 모델이 없으면 기본 순위
+    assert (parsed['candidate_id'], parsed['reason_code']) == ('fixed', 'DEFAULT_RANK')
+
+
+def test_manipulator_asks_to_hold_when_every_candidate_is_unlikely():
+    parsed, _ = parse_proposal(*answer('robot_1', snapshot(probabilities=(0.05, 0.22))))
+    assert (parsed['action'], parsed['reason_code'], parsed['task_id']) == ('REQUEST_HOLD', 'GRASP_UNLIKELY', 'task-0001')
+
+
+def test_transporter_holds_only_with_a_reason():
+    assert parse_proposal(*answer('robot_2', snapshot()))[0]['action'] == 'NO_ACTION'
+    assert parse_proposal(*answer('robot_2', snapshot(battery_low=True)))[0]['reason_code'] == 'BATTERY_LOW'
+    assert parse_proposal(*answer('robot_2', snapshot(battery_low=True, loads=(3, 2))))[0]['reason_code'] == 'LOAD_UNCONFIRMED'
+    assert parse_proposal(*answer('robot_2', snapshot(battery_low=True, task_state=COMPLETED)))[0]['action'] == 'NO_ACTION'
+
+
+@pytest.mark.parametrize('fault, error', [('malformed', 'NO_JSON_OBJECT'), ('other_tool', 'ACTION_NOT_ALLOWED')])
+def test_faults_caught_by_the_adapter(fault, error):
+    with pytest.raises(FormatError, match=error):
+        parse_proposal(*answer('robot_1', snapshot(), fault=fault))
+
+
+def test_backend_factory():
+    assert make_robot_backend('mock', 'TRANSPORTER').model_id == 'mock:transporter:best'
+    ollama = make_robot_backend('ollama', 'MANIPULATOR', model='m')
+    assert ollama.model_id == 'ollama:m' and ollama.schema == proposal_schema('MANIPULATOR') and ollama.max_tokens == 400
+    with pytest.raises(ValueError):
+        make_robot_backend('telepathy', 'MANIPULATOR')
+
+
+# ── 다시 물을지의 판단, 제안 조립, 작업 관리의 검증기와 맞물리는지 ───────
+agent = pytest.importorskip('ts_agent.robot_agent')
+validator = pytest.importorskip('ts_operations.proposal_validator')
+MANIP = dict(agent_id='agent_robot_1', robot_id='robot_1', role='MANIPULATOR', team_id='team_1')
+TRANS = dict(agent_id='agent_robot_2', robot_id='robot_2', role='TRANSPORTER', team_id='team_1')
+SENDER = dict(sender_agent_id='agent_robot_1', agent_session_id='s', agent_receive_generation=1, proposal_id='prop-1')
+
+
+def key(robot, snap):
+    return agent.proposal_key(robot_view(snap, robot), snap)
+
+
+def test_proposal_key_changes_only_with_the_situation():
+    assert key('robot_1', snapshot()) == ('candidates', 'cs-robot_1-4', 4)
+    changed = snapshot()
+    changed['robots'][0]['battery_percent'] = 55.0                    # 의견과 무관한 값
+    assert key('robot_1', changed) == key('robot_1', snapshot())
+    changed['candidate_sets'][0].update(candidate_set_id='cs-robot_1-5', scene_revision=5)
+    assert key('robot_1', changed) != key('robot_1', snapshot())
+
+
+@pytest.mark.parametrize('robot, snap', [
+    ('robot_1', snapshot(task_state=COMPLETED)), ('robot_1', snapshot(valid=False)),
+    ('robot_2', snapshot()), ('robot_2', snapshot(battery_low=True, task_state=COMPLETED)),
+])
+def test_no_proposal_when_there_is_nothing_to_say(robot, snap):
+    assert key(robot, snap) is None
+
+
+def test_transporter_key_needs_low_battery_or_unconfirmed_load():
+    assert key('robot_2', snapshot(battery_low=True)) is not None and key('robot_2', snapshot(loads=(4, 2))) is not None
+
+
+def submitted(robot, snap, **options):
+    """어댑터가 하듯이: 모의 LLM의 답을 형식 검사하고 발신 필드와 근거를 채운다."""
+    parsed, _ = parse_proposal(*answer(robot, snap, **options))
+    return agent.build_proposal(parsed, snap, robot, dict(SENDER, sender_agent_id=f'agent_{robot}'))
+
+
+def test_adapter_fills_set_revision_and_evidence():
+    p = submitted('robot_1', snapshot())
+    assert p['candidate'] == dict(candidate_set_id='cs-robot_1-4', candidate_id='aligned', scene_revision=4)
+    assert p['evidence_state_ids'] == ['candidate_set:cs-robot_1-4:4'] and p['target_robot_id'] == 'robot_1'
+    assert (p['snapshot_id'], p['team_id'], p['action']) == (8, 'team_1', 9)
+    assert submitted('robot_2', snapshot(battery_low=True))['evidence_state_ids'] == ['battery:robot_2']
+    assert submitted('robot_2', snapshot(loads=(3, 2)))['evidence_state_ids'] == ['load:robot_2']
+
+
+@pytest.mark.parametrize('robot, who, snap', [
+    ('robot_1', MANIP, snapshot()), ('robot_1', MANIP, snapshot(probabilities=(0.05, 0.22))),
+    ('robot_2', TRANS, snapshot(battery_low=True)), ('robot_2', TRANS, snapshot(loads=(4, 2))),
+])
+def test_mock_proposals_pass_the_validator(robot, who, snap):
+    assert validator.validate_proposal(submitted(robot, snap), snap, who) == (True, 'OK', '')
+
+
+@pytest.mark.parametrize('robot, who, fault, detail', [
+    ('robot_1', MANIP, 'invented', 'UNKNOWN_CANDIDATE:top_grasp_fast'),
+    ('robot_1', MANIP, 'no_evidence', 'GRASP_NOT_UNLIKELY'),
+    ('robot_2', TRANS, 'no_evidence', 'BATTERY_NOT_LOW'),
+])
+def test_faults_caught_by_the_validator(robot, who, fault, detail):
+    snap = snapshot()
+    ok, reason, why = validator.validate_proposal(submitted(robot, snap, fault=fault), snap, who)
+    assert (ok, reason) == (False, 'EVIDENCE_MISMATCH') and why.startswith(detail), why
+
+
+def test_spoofed_fields_never_reach_the_proposal():
+    snap = snapshot()
+    p = submitted('robot_1', snap, fault='spoof')
+    assert (p['sender_agent_id'], p['target_robot_id'], p['proposal_id'], p['snapshot_id']) == ('agent_robot_1', 'robot_1', 'prop-1', 8)
+    assert validator.validate_proposal(p, snap, MANIP) == (True, 'OK', '')
