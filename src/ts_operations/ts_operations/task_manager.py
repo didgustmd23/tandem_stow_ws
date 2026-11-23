@@ -53,7 +53,7 @@ import time
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, PoseWithCovarianceStamped
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -120,6 +120,17 @@ class TaskManager(Node):
         self.halted = {}                              # 로봇 -> 세운 사유. 들어 있는 동안 그 로봇에 주행을 시키지 않는다
         self.in_handover, self.load_unknown_since, self.transfer_count = {}, {}, 0
         self.stopped = {}                             # 팀 -> 멈춘 사유. 들어 있으면 그 팀은 더 움직이지 않는다
+        # 이동시간 예측(설계 4.4절): 모델 파일을 주면 주행 구간마다 출발 전 예측과 실제 걸린 시간을 기록한다.
+        # 참고값이다. 지금은 배정이나 통로 선택에 쓰지 않는다. 모델을 못 읽으면 예측 없이 그대로 운영한다
+        self.eta, self.yaws, self.planner = None, {}, {}
+        eta_path = self.declare_parameter('eta_model', '').value
+        if eta_path:
+            try:
+                from ts_eta_ml.features import leg_features
+                from ts_eta_ml.model import EtaModel
+                self.eta, self.leg_features = EtaModel.load(eta_path), leg_features
+            except Exception as e:
+                self.get_logger().warn(f'이동시간 예측 모델을 읽지 못했다({e}). 예측 없이 운영한다')
         self.agent = None
         # 전원: 로봇 -> 잔량(%), 저전력 여부, 충전 액션. 배터리 노드(ts_power)가 떠 있지 않으면 값이 없고, 그러면 전원을 따지지 않는다
         self.battery, self.battery_low, self.charger = {}, {}, {}
@@ -131,6 +142,9 @@ class TaskManager(Node):
                 self.dock[robot] = ActionClient(self, DockAtPose, f'/{robot}/dock_at_pose', callback_group=self.group)
                 self.local[robot] = ActionClient(self, ExecuteLocalTask, f'/{robot}/execute_local_task', callback_group=self.group)
                 self.charger[robot] = ActionClient(self, Charge, f'/{robot}/battery/charge', callback_group=self.group)
+                if self.eta:
+                    self.planner[robot] = ActionClient(self, ComputePathToPose, f'/{robot}/compute_path_to_pose',
+                                                       callback_group=self.group)
                 self.create_subscription(BatteryState, f'/{robot}/battery_state',
                                          lambda m, r=robot: self.battery.__setitem__(r, m.percentage * 100.0),
                                          pose_qos, callback_group=self.group)
@@ -139,7 +153,7 @@ class TaskManager(Node):
                                          pose_qos, callback_group=self.group)
                 self.create_subscription(
                     PoseWithCovarianceStamped, f'/{robot}/amcl_pose',
-                    lambda m, r=robot: self.poses.__setitem__(r, (m.pose.pose.position.x, m.pose.pose.position.y)),
+                    lambda m, r=robot: self.on_pose(r, m),
                     pose_qos, callback_group=self.group)
             self.partner[team['manipulator']], self.partner[team['transport']] = team['transport'], team['manipulator']
             self.create_subscription(LoadState, f'/{team["transport"]}/load_state',
@@ -152,6 +166,38 @@ class TaskManager(Node):
         for team_id in self.team_ids:
             threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
         self.get_logger().info(f'작업 관리 시작: 팀 {list(self.team_ids)}, 기록 {self.ledger_path}')
+
+    def on_pose(self, robot, msg):
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        self.poses[robot] = (p.x, p.y)
+        self.yaws[robot] = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+    def predict_leg(self, robot, pose):
+        """이 로봇이 지금 자리에서 pose까지 가는 데 걸릴 시간의 예측: (초, 출처, 경로 길이). 예측할 수 없으면 None.
+        경로는 Nav2 계획기에 묻는다. 짧게만 기다리고, 못 받으면 직선으로 가정한다(그러면 기존 방식으로 예측된다)."""
+        if self.eta is None or robot not in self.poses or robot not in self.yaws:
+            return None
+        try:
+            start = self.poses[robot] + (self.yaws[robot],)
+            path, client = None, self.planner[robot]
+            if client.server_is_ready():
+                goal = ComputePathToPose.Goal(use_start=False)
+                goal.goal.header.frame_id = 'map'
+                goal.goal.pose.position.x, goal.goal.pose.position.y = float(pose[0]), float(pose[1])
+                goal.goal.pose.orientation.z, goal.goal.pose.orientation.w = math.sin(pose[2] / 2), math.cos(pose[2] / 2)
+                accepted, done, box = threading.Event(), threading.Event(), {}
+                client.send_goal_async(goal).add_done_callback(lambda f: (box.__setitem__('handle', f.result()), accepted.set()))
+                if accepted.wait(2.0) and box['handle'] is not None and box['handle'].accepted:
+                    box['handle'].get_result_async().add_done_callback(lambda f: (box.__setitem__('result', f.result()), done.set()))
+                    if done.wait(3.0) and box['result'].status == GoalStatus.STATUS_SUCCEEDED:
+                        path = [(q.pose.position.x, q.pose.position.y) for q in box['result'].result.path.poses]
+            manipulator = any(self.site.team(t)['manipulator'] == robot for t in self.team_ids)
+            x = self.leg_features(start, pose, path, manipulator)
+            seconds, source = self.eta.predict(x)
+            return seconds, source, x[0]
+        except Exception as e:                        # 예측은 참고값이다: 어떤 실패도 주행을 막지 않는다
+            self.get_logger().warn(f'이동시간을 예측하지 못했다: {e}', throttle_duration_sec=30.0)
+            return None
 
     # ── 기록과 상태 발행 ─────────────────────────────────────────────────
     def record(self, kind, **fields):
@@ -431,10 +477,18 @@ class TaskManager(Node):
         for attempt in range(attempts):
             if robot in self.halted:
                 return False
+            predicted = self.predict_leg(robot, pose)
+            started = self.get_clock().now()
             response = self.call(self.nav[robot], goal, timeout, lambda: robot not in self.halted and (keep is None or keep()))
+            ok = response is not None and response != 'stopped' and response.status == GoalStatus.STATUS_SUCCEEDED
+            if predicted is not None:
+                # 걸린 시간은 시뮬레이션 시각으로 잰다(모델을 그렇게 학습했다)
+                self.record('leg', robot=robot, goal=[round(float(v), 2) for v in pose], success=ok,
+                            actual_s=round((self.get_clock().now() - started).nanoseconds / 1e9, 2),
+                            predicted_s=round(predicted[0], 2), predicted_by=predicted[1], path_length=round(predicted[2], 2))
             if response == 'stopped':
                 return False
-            if response is not None and response.status == GoalStatus.STATUS_SUCCEEDED:
+            if ok:
                 return True
             self.get_logger().warn(f'{robot}: ({pose[0]:.2f}, {pose[1]:.2f})로의 주행이 끝나지 못했다 ({attempt + 1}/{attempts})')
             time.sleep(3.0)
