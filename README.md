@@ -66,7 +66,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `demo_localization.sh` | 위치 추정을 일부러 틀리게 해서 위치 이상 탐지의 오탐·탐지 여부·지연을 평가 (약 9분) |
 | `demo_grasp_collect.sh [분]` | 집기 성공 확률의 학습 자료 수집: 작업대에 상자를 조건을 바꿔 가며 놓고 집게 한다 (250회에 약 2시간) |
 | `demo_yolo_dataset.sh` | YOLO 학습 영상 만들기: 촬영용 카메라를 옮겨 가며 찍고 정답은 가제보의 실제 값으로 매긴다 (2,000장에 약 55분) |
-| `demo_agent.sh` | 중앙 Agent의 계획 제출·검증·기록·거절·격리 확인. 시뮬레이션 없이 약 3분, `--sim`이면 전체 운송을 ADVISORY로 |
+| `demo_agent.sh` | 중앙 Agent의 계획과 로봇별 Agent의 제안: 제출·검증·기록·거절·격리 확인(21가지). 시뮬레이션 없이 약 7분, `--sim`이면 전체 운송을 ADVISORY로(중앙 Agent만) |
 
 대부분 `--headless` 옵션으로 Gazebo 창 없이 실행할 수 있습니다.
 
@@ -108,6 +108,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `train_yolo.sh` | YOLO11n 학습과 ONNX 내보내기 (시뮬레이션 불필요) |
 | `eval_yolo.py` | 내보낸 ONNX를 로봇이 쓰는 경로(onnxruntime)로 평가: 정밀도·재현율·mAP·처리 시간 |
 | `eval_agent_llm.py` | 중앙 Agent의 추론 모델 측정: 같은 상황 24개를 주고 검증 통과율과 응답 시간을 잰다 (시뮬레이션 불필요) |
+| `eval_robot_agent_llm.py` | 로봇별 Agent의 추론 모델 측정: 상황 18개(조작 10, 운송 8) |
 
 ## 구조
 
@@ -123,8 +124,8 @@ src/
   ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
   ts_eta_ml         이동시간 예측: 주행 구간의 예상 소요 시간, 참고값 (Python, 선형식 + XGBoost)
   ts_localization_ml  위치 이상 탐지: 위치 추정이 믿을 만한지 진단 (Python, Isolation Forest)
-  ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값 (Python, XGBoost)
-  ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
+  ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값. 집기 후보 묶음 게시 (Python, XGBoost)
+  ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출. 로봇별 Agent: 자기 로봇의 집기 후보 선호·보류 요청을 제안 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF
 config/             Nav2 설정 (nav2_a200.yaml)
 maps/               점유 지도 (pgm/yaml)
