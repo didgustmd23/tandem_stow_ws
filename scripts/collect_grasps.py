@@ -45,7 +45,9 @@ OBSERVE = (0.85, 0.0, 0.368)         # 서버에 보내는 예상 지점(차체 
 GOAL_TIMEOUT = 150.0
 TRUTH = ['true_size', 'true_yaw_deg', 'true_dx', 'true_dy', 'true_mass']
 OUTCOME = ['status', 'error_code', 'failed_phase', 'tool_holding', 'lifted', 'lift_m', 'duration_s',
-           'estimate', 'estimate_source']
+           'estimate', 'estimate_source',
+           # 집기 후보: 같은 조건의 묶음 번호, 요청한 후보, 서버가 실제로 쓴 후보, 집게를 돌린 각, 인식된 상자의 방향
+           'pair', 'candidate_requested', 'candidate_used', 'grasp_yaw_deg', 'detected_yaw_deg']
 COLUMNS = ['n', 'wall', 'box', 'has_features'] + FEATURES + ['success'] + TRUTH + OUTCOME
 
 
@@ -108,9 +110,12 @@ class Collector:
                 return True
         return False
 
-    def send(self, operation, approach=0.0, box=''):
-        """Goal 하나를 보내고 끝날 때까지 기다린다. (결과 또는 None, 걸린 벽시계 초)."""
+    def send(self, operation, approach=0.0, box='', candidate=''):
+        """Goal 하나를 보내고 끝날 때까지 기다린다. (결과 또는 None, 걸린 벽시계 초).
+        candidate를 주면 그 집기 후보(fixed | aligned)를 선호한다고 Goal에 싣는다. 쓸지는 서버가 정한다."""
         goal = ManipulateObject.Goal()
+        if candidate:
+            goal.has_candidate_preference, goal.preferred_candidate_id = True, candidate
         goal.task_id, goal.object_id, goal.operation = f'collect_{box}', box, operation
         goal.use_perception = operation == ManipulateObject.Goal.OPERATION_PICK
         goal.target_pose.header.frame_id = 'base_link'
@@ -142,15 +147,22 @@ class Collector:
         result = result if done.result().status == GoalStatus.STATUS_SUCCEEDED or result.status else None
         return result, time.time() - started
 
-    def attempt(self, n):
-        rng = self.rng
-        size = rng.uniform(0.085, 0.125)
-        yaw = math.radians(rng.uniform(-6.0, 6.0) if rng.random() < 0.33 else rng.uniform(0.0, 90.0))
+    def condition(self):
+        """상자 하나의 조건을 무작위로 정한다: (크기, 회전, 자리 dx·dy, 접근 높이)."""
+        rng, a = self.rng, self.args
+        size = rng.uniform(a.min_size, a.max_size)
+        if a.min_yaw is None:
+            yaw = math.radians(rng.uniform(-6.0, 6.0) if rng.random() < 0.33 else rng.uniform(0.0, 90.0))
+        else:
+            yaw = math.radians(rng.uniform(a.min_yaw, a.max_yaw))
         dx, dy = rng.uniform(-0.07, 0.02), rng.uniform(-0.08, 0.08)       # 월드 x가 작을수록 로봇에서 멀다
-        approach = rng.choice([0.0, 0.0, 0.10, 0.15])
+        return size, yaw, dx, dy, rng.choice([0.0, 0.0, 0.10, 0.15])
+
+    def attempt(self, n, condition, candidate='', pair=''):
+        size, yaw, dx, dy, approach = condition
         mass = 0.3 * (size / 0.10) ** 3
         box = f'grasp_{n:04d}'
-        row = dict(n=n, wall=f'{time.time():.0f}', box=box, has_features=0, success=0,
+        row = dict(n=n, wall=f'{time.time():.0f}', box=box, has_features=0, success=0, pair=pair, candidate_requested=candidate,
                    true_size=f'{size:.4f}', true_yaw_deg=f'{math.degrees(yaw):.1f}', true_dx=f'{dx:.3f}',
                    true_dy=f'{dy:.3f}', true_mass=f'{mass:.3f}')
         if not self.spawn(box, size, mass, PICK_WORLD[0] + dx, PICK_WORLD[1] + dy, yaw):
@@ -158,7 +170,7 @@ class Collector:
             return None
         time.sleep(1.5)
         before = gz_pose(box)
-        result, duration = self.send(ManipulateObject.Goal.OPERATION_PICK, approach, box)
+        result, duration = self.send(ManipulateObject.Goal.OPERATION_PICK, approach, box, candidate)
         time.sleep(2.0)                  # 들고 멈춘 뒤에도 물고 있는지 본다(바로 미끄러져 떨어지는 경우를 가른다)
         after = gz_pose(box)
         lift = (after[2] - before[2]) if before and after else float('nan')
@@ -167,18 +179,24 @@ class Collector:
         row['lift_m'], row['lifted'] = f'{lift:.3f}', int(lifted)
         if result is not None:
             row.update(status=result.status, error_code=result.error_code, failed_phase=result.failed_phase,
-                       tool_holding=result.tool_holding)
+                       tool_holding=result.tool_holding, candidate_used=result.grasp_candidate,
+                       grasp_yaw_deg=f'{math.degrees(result.grasp_yaw_rad):.1f}')
             row['success'] = int(result.status == ManipulateObject.Result.STATUS_SUCCEEDED and lifted)
         if self.frozen:
             info, estimate = self.frozen
-            features = grasp_features(parse_info(info), OBSERVE[:2], approach)
+            parsed = parse_info(info)
+            if 'yaw' in parsed:
+                row['detected_yaw_deg'] = f'{parsed["yaw"]:.1f}'
+            features = grasp_features(parsed, OBSERVE[:2], approach)
             if features:
                 row['has_features'] = 1
                 row.update({k: f'{v:.4f}' for k, v in zip(FEATURES, features)})
             if estimate is not None and estimate.evaluated:
                 row['estimate'], row['estimate_source'] = f'{estimate.probability:.3f}', estimate.source
         print(f'[{n}] 크기 {size * 100:.1f} cm, {math.degrees(yaw):.0f}도, 위치 ({dx * 100:+.0f}, {dy * 100:+.0f}) cm, '
-              f'접근 {approach or 0.12:.2f} → {"성공" if row["success"] else "실패"}'
+              f'접근 {approach or 0.12:.2f}'
+              + (f', 후보 {candidate}→{row.get("candidate_used", "?")}({row.get("grasp_yaw_deg", "?")}도)' if candidate else '')
+              + f' → {"성공" if row["success"] else "실패"}'
               f'{" (" + row.get("failed_phase", "") + ")" if row.get("failed_phase") else ""}, 들림 {lift * 100:.0f} cm, '
               f'{duration:.0f}초' + (f', 추정 {row["estimate"]}' if row.get('estimate') else '')
               + ('' if row['has_features'] else ', 인식 결과 없음'), flush=True)
@@ -204,15 +222,21 @@ class Collector:
             writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction='ignore')
             if new_file:
                 writer.writeheader()
+            pair = 0
             while time.time() < deadline and (args.count <= 0 or done < args.count):
-                row = self.attempt(start_n + done + 1)
-                if row is None:
-                    time.sleep(2.0)
-                    continue
-                writer.writerow(row)
-                f.flush()
-                done += 1
-                ok += row['success']
+                condition = self.condition()
+                pair += 1
+                # both: 같은 조건의 상자를 두 후보로 한 번씩 집는다(순서는 무작위). 조건의 차이 없이 후보만 견주려는 것이다
+                order = [args.candidate] if args.candidate != 'both' else self.rng.sample(['fixed', 'aligned'], 2)
+                for candidate in order:
+                    row = self.attempt(start_n + done + 1, condition, candidate, pair if args.candidate == 'both' else '')
+                    if row is None:
+                        time.sleep(2.0)
+                        continue
+                    writer.writerow(row)
+                    f.flush()
+                    done += 1
+                    ok += row['success']
         print(f'집기 {done}건 (성공 {ok}, 실패 {done - ok}) → {args.out}')
         return 0
 
@@ -224,6 +248,12 @@ def main():
     ap.add_argument('--out', default='log/grasps.csv')
     ap.add_argument('--append', action='store_true')
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--candidate', default='', choices=['', 'fixed', 'aligned', 'both'],
+                    help='집기 후보 선호를 Goal에 싣는다. both면 같은 조건의 상자를 두 후보로 한 번씩 집는다. 비우면 싣지 않는다(서버 기본)')
+    ap.add_argument('--min-size', type=float, default=0.085, help='상자 한 변의 최솟값(m)')
+    ap.add_argument('--max-size', type=float, default=0.125)
+    ap.add_argument('--min-yaw', type=float, default=None, help='상자 회전의 범위(도). 주지 않으면 기본 분포(0도 근처 33%, 나머지 0~90도)')
+    ap.add_argument('--max-yaw', type=float, default=90.0)
     collector = Collector(ap.parse_args())
     try:
         return collector.run()
