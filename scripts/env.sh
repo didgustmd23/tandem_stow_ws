@@ -25,3 +25,8 @@ export MESA_EXTENSION_OVERRIDE="${MESA_EXTENSION_OVERRIDE--GL_ARB_multi_draw_ind
 export TS_WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # 이 작업공간에서 빌드한 패키지(colcon build)를 불러온다
 [ -f "$TS_WS/install/setup.bash" ] && source "$TS_WS/install/setup.bash"
+# 프로젝트 전용 가상환경(scripts/setup_venv.sh)에 넣은 파이썬 패키지(xgboost 등)를 노드가 찾게 한다.
+# 시스템 파이썬에는 설치하지 않는다. 가상환경이 없으면 그 패키지를 쓰는 기능은 기존 방식으로 돌아간다.
+for TS_SITE in "$TS_WS"/.venv/lib/python3*/site-packages; do
+  [ -d "$TS_SITE" ] && export PYTHONPATH="$TS_SITE${PYTHONPATH:+:$PYTHONPATH}"
+done

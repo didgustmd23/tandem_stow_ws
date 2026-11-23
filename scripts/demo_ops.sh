@@ -26,7 +26,10 @@ done
 : > log/ops_ledger.jsonl
 # TS_AGENT_MODE=ADVISORY 를 주면 중앙 Agent(모의 LLM)가 계획을 내고 작업 관리가 검증·기록한다. 실제 운송은 그대로 규칙이 정한다
 AGENT_MODE=${TS_AGENT_MODE:-OFF}
-ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" > log/task_manager.log 2>&1 &
+# 학습된 이동시간 예측 모델이 있으면 주행 구간마다 예측과 실제 시간을 기록한다(참고값, 운영에는 쓰지 않는다). 끄려면 TS_ETA=0
+ETA=()
+[ "${TS_ETA:-1}" != 0 ] && [ -f "$TS_WS/models/eta_a200.pkl" ] && ETA=(-p "eta_model:=$TS_WS/models/eta_a200.pkl")
+ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" > log/task_manager.log 2>&1 &
 if [ "$AGENT_MODE" != OFF ]; then
   ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
     -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &

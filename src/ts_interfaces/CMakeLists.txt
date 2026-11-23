@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ActuationState.msg"
   "msg/LoadState.msg"
   "msg/ControlAnomaly.msg"
+  "msg/LocalizationAnomaly.msg"
   "msg/ReceiptEvent.msg"
   "msg/GroupTask.msg"
   "msg/GroupTaskList.msg"

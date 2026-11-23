@@ -333,7 +333,7 @@ Mesa 25.2.8의 소스를 받아 그 한 줄만 고치고 사용자 폴더에 빌
 
 **프로젝트의 기본 실행은 고친 Mesa를 쓰지 않는다.** 기본은 13절의 우회 설정이다. 고친 Mesa를 기본으로 쓰려면 가제보를 EGL로 그리게 바꾸거나 GLX 쪽까지 빌드해야 하고, 우분투가 Mesa를 올릴 때마다 다시 맞춰야 한다. 우회 설정으로 누수가 0이고 속도 저하도 보이지 않았으므로 그럴 필요는 크지 않다.
 
-남은 길은 상위(Mesa)에 알리는 것이다. 원인 줄, 고친 뒤의 측정, 우회 설정이 모두 있다. 반영되면 우분투 갱신으로 들어오고, 그때 우회 설정을 지울 수 있다.
+이 절을 쓸 때는 상위(Mesa)에 알리는 것이 남은 길이라고 보았다. 뒤에 조회해 보니 이미 보고되고 고쳐져 있었다("Mesa 쪽의 보고와 수정"). 고치는 절차와 적용하는 절차는 맨 끝의 "소스 수정 방법과 적용 방법"에 따로 모았다.
 
 ## 찾는 방법
 
@@ -457,7 +457,6 @@ MESA_EXTENSION_OVERRIDE="-GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect"   sc
 - 명령 서명 하나가 NVIDIA와 AMD 드라이버에서 각각 얼마를 차지하는지.
 - 카메라는 같은 엔진을 쓰는데 왜 새지 않는지.
 - 전체 시나리오에서 robot_1이 출발하지 못하는 실패의 원인. 확장 숨김 설정이나 다른 프로젝트의 부하 때문이 아니라는 것까지만 확인했다(14절의 재검증).
-- 이 버그가 고쳐진 Mesa 버전이 있는지(25.2.8의 원본 소스에는 그대로 있다).
 - NVIDIA 드라이버나 WSL을 다른 버전으로 바꿨을 때의 변화(바꿔 보지 않았다).
 - 리눅스에서 직접 돌렸을 때 누수가 없는지(시험하지 않았다).
 
@@ -480,4 +479,133 @@ MESA_EXTENSION_OVERRIDE="-GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect"   sc
 - 기본 어댑터를 NVIDIA로 되돌렸다(2026-11-23). 누수가 없어져 AMD를 쓸 이유가 없어졌고, 제어 이상 탐지는 NVIDIA에서만 평가 기준을 통과한다. 14절의 "기본 어댑터는 AMD 그대로다"는 그 시점의 기록이다.
 - 넣은 뒤에는 라이다 주기 제한(10 Hz)도 다시 볼 수 있다. 메모리 때문에 낮춘 것이기 때문이다.
 - 측정 결과를 gz-sim 이슈 2873에 올린다. 원인(Mesa의 명령 서명 캐시)과 우회 설정은 그 이슈에 없는 정보다.
-- Mesa에 알린다(gitlab.freedesktop.org/mesa/mesa). 원인 줄과 고친 뒤의 측정이 있다. 반영된 버전으로 올라가면 우회 설정이 필요 없다.
+- Mesa에 알릴 필요는 없다. 이미 보고되고 고쳐졌다(아래 "Mesa 쪽의 보고와 수정").
+- 우분투 24.04의 Mesa가 고친 버전으로 올라오면 우회 설정을 지운다. 지울 때는 `scripts/measure_gz_memory.sh`로 누수가 없는지 다시 잰다.
+
+## Mesa 쪽의 보고와 수정
+
+2026-11-23에 Mesa 공개 저장소(gitlab.freedesktop.org/mesa/mesa)를 조회해 확인했다. 우리가 찾은 버그는 이미 보고돼 있었고, 우리가 찾기 2주 전에 본류에서 고쳐졌다.
+
+| 항목 | 내용 |
+|---|---|
+| 이슈 | 16690번 "Windows ARM memory-leak" (2026-10-25 등록, 2026-11-07 닫힘) |
+| 수정 | 병합 요청 46033번 "d3d12: Fix hash lookup for command signatures", 커밋 `3a2cd129` (Jesse Natalie, 2026-11-07 병합) |
+| 수정 내용 | `_mesa_hash_table_search(ctx->cmd_signature_cache, &key)` → `(..., key)`. 우리가 `scripts/build_patched_mesa.sh`에서 고친 것과 같은 한 줄이다 |
+| 들어간 릴리스 | 26.2.7 (2026-11-11), 26.3.1 (2026-11-18) |
+| 들어가지 않은 릴리스 | 25.2.8, 25.3.0, 26.0.0, 26.1.0, 26.2.0~26.2.6, 26.3.0 (소스의 68행에 `&key`가 그대로 있다) |
+
+- 그 이슈는 가제보가 아니라 Windows ARM64에서 도는 게임에서 나왔다. 정지한 화면에서 메모리가 분당 약 200 MiB씩 늘었다고 한다. 같은 버그를 서로 다른 경로로 찾은 것이다.
+- 이슈의 원인 분석은 우리 것과 같다: 조회가 늘 실패하고, 같은 키를 다시 넣을 때 앞의 항목이 풀리지 않은 채 덮인다.
+- 버그가 들어온 것은 2022-01-14의 커밋 `c9dc4fa7` "d3d12: Add a command signature cache for indirect draws"다. 그 뒤 약 4년 10개월 동안 있었다.
+- 가제보 쪽 이슈(gz-sim 2873)와 이 Mesa 이슈를 잇는 기록은 찾지 못했다. 검색으로 찾은 범위에서는, 가제보의 라이다 누수가 이 Mesa 버그 때문이라고 밝힌 공개 글이 없다.
+
+**우분투 24.04에는 아직 수정이 없다.** 설치된 것은 `25.2.8-0ubuntu0.24.04.4`이고, 받을 수 있는 최신은 `25.2.8-0ubuntu0.24.04.5`다. 그 변경 기록에는 AMD 하드웨어 지원 추가와 빌드 수정만 있고 이 수정은 없다. 25.2 계열은 Mesa 본류에서 더 릴리스가 나오지 않으므로, 우분투가 따로 가져오거나 Mesa 버전을 올리기 전에는 들어오지 않는다. 그때까지 `scripts/env.sh`의 우회 설정이 필요하다.
+
+조회한 것은 Mesa 저장소의 소스(릴리스 태그별 68행), 그 파일의 커밋 이력, 병합 요청과 이슈의 본문, 우분투 패키지의 변경 기록이다.
+
+## 소스 수정 방법과 적용 방법
+
+누수의 원인인 포인터 오류를 소스에서 고치는 방법과, 고친 것을 실제로 쓰는 방법을 한곳에 모은다. 경위와 측정은 12절과 15절에 있다.
+
+### 무엇을 고치는가
+
+| 항목 | 내용 |
+|---|---|
+| 파일 | Mesa의 `src/gallium/drivers/d3d12/d3d12_cmd_signature.cpp` |
+| 함수 | `d3d12_get_cmd_signature` |
+| 위치 | 68행 (25.2.8 기준) |
+| 고칠 것 | 조회 함수에 넘기는 인자 `&key` → `key` |
+
+```diff
+ ID3D12CommandSignature *
+ d3d12_get_cmd_signature(struct d3d12_context *ctx,
+                             const struct d3d12_cmd_signature_key *key)
+ {
+-   struct hash_entry *entry = _mesa_hash_table_search(ctx->cmd_signature_cache, &key);
++   struct hash_entry *entry = _mesa_hash_table_search(ctx->cmd_signature_cache, key);
+    if (!entry) {
+```
+
+**왜 이것이 오류인가.** `key`는 이미 키 구조체를 가리키는 포인터다. `&key`는 그 포인터 변수가 놓인 스택 주소다. 해시 표의 해시 함수와 비교 함수는 넘겨받은 주소에서 키 구조체 크기만큼 읽는다. 그래서 `&key`를 넘기면 키 내용이 아니라 스택의 다른 바이트를 읽는다. 저장할 때는 구조체 주소(`&data->key`)를 올바르게 넘기므로, 조회와 저장이 서로 다른 것을 키로 쓴다. 조회는 늘 실패하고, 그릴 때마다 명령 서명을 새로 만들며, 앞의 것은 해제되지 않는다.
+
+두 인자 모두 포인터 형이라 컴파일러가 오류를 내지 않는다(조회 함수의 키 인자가 `const void *`다). 그래서 약 4년 10개월 동안 남아 있었다.
+
+고칠 곳은 이 한 줄뿐이다. 저장하는 쪽(`_mesa_hash_table_insert(..., &data->key, data)`)과 해시·비교 함수는 그대로 둔다. Mesa 본류의 수정(커밋 `3a2cd129`)도 같은 한 줄이다.
+
+### 고쳐서 빌드한다
+
+`scripts/build_patched_mesa.sh`가 아래를 한 번에 한다. sudo를 쓰지 않고 시스템의 Mesa는 건드리지 않는다.
+
+```bash
+scripts/build_patched_mesa.sh
+```
+
+| 단계 | 하는 일 |
+|---|---|
+| 1. 빌드 도구 | 파이썬 가상환경에 meson, ninja, mako를 넣는다. bison, flex, m4, DirectX 헤더는 우분투 패키지 파일을 받아 풀어서 쓴다(설치하지 않는다) |
+| 2. 소스 | archive.mesa3d.org에서 `mesa-25.2.8.tar.xz`를 받아 풀고, 위의 한 줄을 `sed`로 바꾼다. 원본은 `.orig`로 남기고 차이를 출력한다. 바뀐 줄을 찾지 못하면 멈춘다 |
+| 3. 구성 | D3D12 드라이버와 softpipe만, EGL과 GBM만 켠다(GLX, Vulkan, LLVM, 영상 코덱은 끈다) |
+| 4. 빌드 | `ninja`로 빌드하고 사용자 폴더에 설치한다 |
+| 5. 결과 | 이 Mesa의 `libEGL_mesa.so.0`을 가리키는 EGL 공급자 목록 파일을 만든다 |
+
+- 처음 빌드에 2~3분 걸린다. 내려받는 곳은 PyPI, 우분투 저장소, archive.mesa3d.org다.
+- 결과는 `~/.cache/ts_mesa/install`에 있다. 기록은 `~/.cache/ts_mesa/build.log`다. 끝나면 `~/.cache/ts_mesa/done`이, 실패하면 `failed`가 생긴다.
+- softpipe를 함께 빌드하는 이유: 없으면 EGL이 장치를 찾지 못한다(`No EGL devices found`).
+- 다른 Mesa 버전에 적용하려면 스크립트의 `mesa-25.2.8`을 바꾼다. 시스템의 Mesa와 같은 버전으로 맞추는 것이 안전하다. 26.2.7 이상은 이미 고쳐져 있어 `sed`가 바꿀 줄을 찾지 못하고 멈춘다.
+
+### 고친 Mesa를 쓴다
+
+빌드한 것은 EGL 경로만 있다. 그래서 두 가지를 함께 해야 한다: 환경 변수로 이 Mesa를 가리키고, 가제보 서버를 EGL로 그리게 한다.
+
+```bash
+M=~/.cache/ts_mesa/install/lib/x86_64-linux-gnu
+export LD_LIBRARY_PATH=$M${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export GBM_BACKENDS_PATH=$M/gbm
+export __EGL_VENDOR_LIBRARY_FILENAMES=~/.cache/ts_mesa/install/egl_vendor/50_mesa.json
+export MESA_EXTENSION_OVERRIDE=          # 우회 설정을 끈다(간접 그리기를 다시 켠다)
+gz sim <월드>.sdf -r -s --headless-rendering
+```
+
+| 설정 | 뜻 |
+|---|---|
+| `LD_LIBRARY_PATH` | 고친 `libgallium-25.2.8.so`와 `libgbm.so.1`을 시스템 것보다 먼저 찾게 한다 |
+| `GBM_BACKENDS_PATH` | GBM이 고친 Mesa의 백엔드를 쓰게 한다 |
+| `__EGL_VENDOR_LIBRARY_FILENAMES` | EGL이 고친 `libEGL_mesa.so.0`을 쓰게 한다 |
+| `MESA_EXTENSION_OVERRIDE=` | `scripts/env.sh`가 넣는 우회 설정을 비운다. 비우지 않으면 버그 경로를 타지 않아 고친 효과를 볼 수 없다 |
+| `--headless-rendering` | 가제보 서버가 X 화면(GLX) 대신 EGL로 그린다. 이것이 없으면 시스템 Mesa가 쓰인다 |
+
+`scripts/env.sh`를 먼저 읽어 들인 뒤에 위 설정을 한다(어댑터 선택 등은 그대로 필요하다). 이 설정은 그 셸에만 적용된다.
+
+### 적용됐는지 확인한다
+
+```bash
+MESA_EXTENSION_OVERRIDE= TS_GZ_ARGS=--headless-rendering scripts/count_gz_calls.sh <로봇> 30
+```
+
+| 볼 것 | 고친 Mesa가 쓰였을 때 | 시스템 Mesa가 쓰였을 때 |
+|---|---|---|
+| 명령 서명 생성 `create_cmd_signature` | 0회 | 조회 횟수와 거의 같다(30초에 약 1만 회) |
+| 서버 메모리 | 늘지 않는다 | 늘어난다 |
+
+어느 Mesa가 올라왔는지는 프로세스의 라이브러리 목록으로도 볼 수 있다. `ts_mesa` 경로만 나와야 한다. 시스템 경로(`/usr/lib/x86_64-linux-gnu/libgallium-*.so`)가 함께 나오면 GLX 쪽으로 그리고 있는 것이다.
+
+```bash
+grep libgallium /proc/$(pgrep -f "gz sim" | head -1)/maps | awk '{print $6}' | sort -u
+```
+
+### 되돌린다
+
+위 환경 변수를 넣은 셸을 닫으면 된다. 시스템에는 바뀐 것이 없다. 빌드한 것까지 지우려면 `~/.cache/ts_mesa`를 지운다.
+
+### 한계와 선택
+
+- **프로젝트의 실행 스크립트는 고친 Mesa를 쓰지 않는다.** `scripts/sim_fleet.sh` 등은 GLX로 그리고, 기본 대응은 `scripts/env.sh`의 우회 설정이다. 시나리오 전체를 고친 Mesa로 돌리려면 실행 스크립트에 위 환경 변수와 `--headless-rendering`을 넣어야 한다. 그렇게 돌려 보지는 않았다.
+- 고친 Mesa로 확인한 것은 라이다만 단 로봇 하나의 약 30초 측정이다(15절). 전체 시나리오, 긴 시간, 라이다 값의 일치는 확인하지 않았다.
+- GLX 쪽까지 빌드하면 `--headless-rendering` 없이도 쓸 수 있을 것이다. 해 보지 않았다(구성의 `-Dglx=disabled`, `-Dplatforms=`를 바꾸고 X11 개발 헤더가 더 필요하다).
+- 우분투가 Mesa 패키지를 올리면 시스템 Mesa와 버전이 어긋난다. 그때는 같은 버전으로 다시 빌드한다.
+
+| 방법 | 누수 | 부담 | 상태 |
+|---|---|---|---|
+| 우회 설정 (`MESA_EXTENSION_OVERRIDE`로 간접 그리기 확장 숨김) | 0 | OpenGL이 3.3으로 내려간다. 그 밖에 없다 | 기본값. 시나리오로 여러 번 확인했다 |
+| 고친 Mesa를 사용자 폴더에 빌드 (이 절) | 0 | EGL로 그려야 한다. 실행 스크립트를 바꿔야 한다 | 원인 확정에 썼다. 시나리오로는 확인하지 않았다 |
+| 시스템 Mesa를 26.2.7 이상으로 올림 | 0일 것(확인하지 않았다) | 우분투 24.04 기본 저장소에 없다. 외부 저장소가 필요하고 시스템 전체에 영향을 준다 | 하지 않았다 |

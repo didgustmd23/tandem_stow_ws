@@ -27,3 +27,6 @@ maps/*.data
 models/*.pkl
 # Accumulated normal-driving windows the model is trained on (grows with every demo_anomaly.sh run)
 models/control_normal_*.csv
+
+# 프로젝트 전용 가상환경(xgboost 등). scripts/setup_venv.sh 로 다시 만든다
+.venv/
