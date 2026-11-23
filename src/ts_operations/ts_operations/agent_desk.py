@@ -5,6 +5,8 @@
      snapshot_id를 올린다.
   2. 중앙 Agent의 전체 계획(/fleet/agent/agent_central/plan)을 받아 검증하고 결정을 낸다(/fleet/agent/decision).
        발신자·수신 세대·빈도 확인 → plan_validator.validate() → 결정
+     로봇별 Agent(agent_<robot_id>)에게는 그 로봇 범위의 snapshot(<robot_id>/agent/snapshot)을 내고, 제안
+     (/fleet/agent/agent_<robot_id>/proposal)을 받아 검증한다: proposal_validator.validate_proposal() → 보류 접수 예산 → 결정
   3. 발신자 위반을 Agent별로 세고, 기준을 넘으면 그 Agent를 격리한다(/fleet/agent/receive_state).
   4. 받은 계획, 결정, 규칙 계획과의 차이, 실제 배정과의 차이를 기록 파일에 남긴다.
 
@@ -16,9 +18,11 @@
 지금의 한계(설계와 다른 점)
   - 발신자 확인은 "그 Agent의 토픽으로 왔고 메시지의 sender_agent_id가 같다"까지다. 실제 인증이 아니다(SROS2 없음).
   - 격리된 Agent를 되돌리는 절차(RECOVERY_SHADOW)가 없다. 작업 관리를 다시 띄워야 ACTIVE로 돌아온다.
-  - 로봇별 Agent의 제안(AgentProposal)과 보류 접수 예산은 아직 없다.
-  - snapshot에는 지금 구현된 영역만 있다(안전·구동·위치 건전성·조작 후보는 없다).
+  - 로봇별 Agent의 제안은 기록만 한다: 후보 선호를 조작 쪽에 전달하지 않고, 접수한 보류 요청도 단계를 막지 않는다.
+    받는 제안 종류는 NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD뿐이다(배정·재시도·재개 검토·등록 지점 이동은 없다).
+  - snapshot에는 지금 구현된 영역만 있다(안전·구동·위치 건전성은 없다. 조작 후보와 적재 판정은 로봇별 snapshot에만 있다).
 """
+import copy
 import hashlib
 import json
 import time
@@ -27,11 +31,14 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
 
-from ts_interfaces.msg import AgentDecision, AgentPlan, AgentReceiveState, FleetSnapshot, GroupTask, SlotState
+from ts_interfaces.msg import (AgentDecision, AgentPlan, AgentProposal, AgentReceiveState, CandidateSet, FleetSnapshot,
+                               GroupTask, LoadState, SlotState)
 from ts_operations.plan_validator import SCHEMA_VERSION, destinations_of, rule_plan, validate
+from ts_operations.proposal_validator import ACTIONS, HoldBudget, validate_proposal
 
 MODES = {'OFF': FleetSnapshot.MODE_OFF, 'ADVISORY': FleetSnapshot.MODE_ADVISORY, 'ASSISTED': FleetSnapshot.MODE_ASSISTED}
-AGENTS = ('agent_central',)                    # 계획을 낼 수 있게 등록된 Agent
+CENTRAL = 'agent_central'                      # 전체 계획을 낼 수 있는 Agent. 로봇별 Agent는 팀 구성에서 등록한다(agent_<robot_id>)
+CANDIDATE_MAX_AGE = 3.0                        # 이보다 오래된 후보 묶음은 로봇별 snapshot에 넣지 않는다(초, 계약의 STATE 유효 시간)
 # 발신자 위반으로 세는 사유(설계 5.2절: 권한·근거·대상 위반과 빈도 초과). 형식 오류·낡은 snapshot은 품질 문제라 세지 않는다
 VIOLATIONS = {'AUTH_FAILED', 'TARGET_OUT_OF_SCOPE', 'PERMISSION_DENIED', 'EVIDENCE_MISMATCH', 'RATE_LIMITED'}
 QUARANTINE_AFTER = 3                           # 한 수신 세대에서 위반이 이만큼 쌓이면 격리한다(개발 초깃값)
@@ -50,20 +57,73 @@ class AgentDesk:
             mode = 'ADVISORY'
         self.mode = mode
         self.snapshot_id, self.digest, self.snapshot = 0, None, None
+        # 로봇별 Agent: 팀 구성에서 등록한다. 자기 로봇만 대상으로 제안할 수 있다
+        self.robot_agents = {}                    # Agent ID -> dict(agent_id, robot_id, role, team_id)
+        for team_id in node.team_ids:
+            team = node.site.team(team_id)
+            for robot, role in ((team['manipulator'], 'MANIPULATOR'), (team['transport'], 'TRANSPORTER')):
+                self.robot_agents[f'agent_{robot}'] = dict(agent_id=f'agent_{robot}', robot_id=robot, role=role, team_id=team_id)
+        agents = [CENTRAL] + sorted(self.robot_agents)
         self.receivers = {a: dict(state=AgentReceiveState.ACTIVE, generation=1, violations=0, reason='', session='',
-                                  arrivals=[]) for a in AGENTS}
+                                  arrivals=[]) for a in agents}
         self.advice = {}                          # 작업 ID -> (계획 ID, 계획이 고른 목적지): 기록된 가장 최근 계획 기준
+        self.candidates, self.loads = {}, {}      # 로봇 -> 가장 최근의 후보 묶음(사전, 받은 시각) / 적재 판정(사전)
+        self.holds = HoldBudget()                 # 보류 접수 예산(설계 5.3절): 작업마다 받는 보류 요청의 상한
         self.snapshot_pub = node.create_publisher(FleetSnapshot, '/fleet/agent/snapshot', STATE)
         self.decision_pub = node.create_publisher(AgentDecision, '/fleet/agent/decision', EVENT)
         self.receive_pub = node.create_publisher(AgentReceiveState, '/fleet/agent/receive_state',
                                                  QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                                                             durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        for agent in AGENTS:
-            node.create_subscription(AgentPlan, f'/fleet/agent/{agent}/plan', lambda m, a=agent: self.on_plan(a, m),
-                                     EVENT, callback_group=node.group)
+        node.create_subscription(AgentPlan, f'/fleet/agent/{CENTRAL}/plan', lambda m: self.on_plan(CENTRAL, m),
+                                 EVENT, callback_group=node.group)
+        self.robot_pubs = {}
+        for agent_id, a in self.robot_agents.items():
+            robot = a['robot_id']
+            # 그 로봇 범위만 담은 snapshot(계약의 /ax/robot_<n>/agent/snapshot)
+            self.robot_pubs[robot] = node.create_publisher(FleetSnapshot, f'/{robot}/agent/snapshot', STATE)
+            node.create_subscription(AgentProposal, f'/fleet/agent/{agent_id}/proposal',
+                                     lambda m, i=agent_id: self.on_proposal(i, m), EVENT, callback_group=node.group)
+            if a['role'] == 'MANIPULATOR':
+                node.create_subscription(CandidateSet, f'/{robot}/perception/grasp_candidates',
+                                         lambda m, r=robot: self.on_candidates(r, m), 10, callback_group=node.group)
+            else:
+                node.create_subscription(LoadState, f'/{robot}/load_state', lambda m, r=robot: self.on_load(r, m), 10,
+                                         callback_group=node.group)
+        for agent in agents:
             self.publish_receiver(agent)
-        node.record('agent_mode', mode=mode, agents=list(AGENTS))
-        node.get_logger().info(f'Agent 창구 시작: 모드 {mode}, 등록된 Agent {list(AGENTS)}')
+        node.record('agent_mode', mode=mode, agents=agents)
+        node.get_logger().info(f'Agent 창구 시작: 모드 {mode}, 등록된 Agent {agents}')
+
+    # ── 로봇별 관측 ─────────────────────────────────────────────────────
+    def on_candidates(self, robot, msg):
+        self.candidates[robot] = (json.loads(json.dumps(message_to_ordereddict(msg))), time.monotonic())
+
+    def on_load(self, robot, msg):
+        load = json.loads(json.dumps(message_to_ordereddict(msg)))
+        load['slot_range_m'] = [-1.0 if r != r else r for r in load['slot_range_m']]      # NaN은 JSON에 넣을 수 없다
+        self.loads[robot] = load
+
+    def robot_snapshot(self, snapshot, agent):
+        """전체 snapshot에서 한 로봇의 범위만 남기고, 그 로봇의 후보 묶음과 적재 판정을 더한다."""
+        robot, team_id = agent['robot_id'], agent['team_id']
+        team = next(t for t in snapshot['teams'] if t['team_id'] == team_id)
+        scoped = dict(snapshot_id=snapshot['snapshot_id'], schema_version=snapshot['schema_version'], mode=snapshot['mode'],
+                      teams=[team], robots=[r for r in snapshot['robots'] if r['team_id'] == team_id],
+                      tasks=[t for t in snapshot['tasks'] if t['team_id'] == team_id
+                             or (not t['team_id'] and t['source_location_id'] == team['station_id'])],
+                      corridors=[], slots=[], candidate_sets=[], loads=[],
+                      missing_sources=[m for m in snapshot['missing_sources'] if m.startswith(f'{robot}/')])
+        held = self.candidates.get(robot)
+        if agent['role'] == 'MANIPULATOR':
+            if held and held[0]['valid'] and time.monotonic() - held[1] <= CANDIDATE_MAX_AGE:
+                scoped['candidate_sets'] = [held[0]]
+            else:
+                scoped['missing_sources'].append(f'{robot}/grasp_candidates')
+        elif robot in self.loads:
+            scoped['loads'] = [self.loads[robot]]
+        else:
+            scoped['missing_sources'].append(f'{robot}/load_state')
+        return scoped
 
     # ── snapshot ────────────────────────────────────────────────────────
     def build(self):
@@ -134,8 +194,15 @@ class AgentDesk:
         """작업 관리가 상태를 낼 때마다(1 Hz와 상태가 바뀔 때) 부른다."""
         snapshot = self.refresh()
         msg = FleetSnapshot(stamp=self.node.get_clock().now().to_msg())
-        set_message_fields(msg, {k: v for k, v in snapshot.items()})
+        # set_message_fields는 넘겨받은 사전 안의 목록을 메시지 객체로 바꿔 놓는다. 그래서 로봇별 snapshot을 먼저 만들고,
+        # 메시지로 바꿀 때는 복사본을 넘긴다(보관 중인 snapshot과 후보 묶음이 망가지지 않게)
+        scoped = {a['robot_id']: self.robot_snapshot(snapshot, a) for a in self.robot_agents.values()}
+        set_message_fields(msg, copy.deepcopy(snapshot))
         self.snapshot_pub.publish(msg)
+        for robot, content in scoped.items():
+            out = FleetSnapshot(stamp=msg.stamp)
+            set_message_fields(out, copy.deepcopy(content))
+            self.robot_pubs[robot].publish(out)
 
     # ── 수신 상태 ───────────────────────────────────────────────────────
     def publish_receiver(self, agent):
@@ -154,29 +221,87 @@ class AgentDesk:
                                          '이 Agent의 계획은 더 받지 않는다')
         self.publish_receiver(agent)
 
-    # ── 계획 접수 ───────────────────────────────────────────────────────
-    def on_plan(self, agent, msg):
-        plan = json.loads(json.dumps(message_to_ordereddict(msg)))
+    # ── 접수 공통: 발신자·수신 세대·빈도 ────────────────────────────────
+    def gate(self, agent, msg):
+        """계획·제안이 내용 검증으로 넘어가도 되는가. 되면 ('', ''), 아니면 (사유 코드, 구체 사유)."""
         r = self.receivers[agent]
         now = time.monotonic()
-        snapshot = self.refresh()
-        ok, reason, detail = False, '', ''
         if r['state'] != AgentReceiveState.ACTIVE:
-            reason = 'RECEIVER_NOT_ACTIVE'
-        elif msg.sender_agent_id != agent or not msg.agent_session_id:
-            reason, detail = 'AUTH_FAILED', f'SENDER:{msg.sender_agent_id}'
-        elif msg.agent_receive_generation != r['generation']:
-            reason, detail = 'STALE_GENERATION', f'{msg.agent_receive_generation}!={r["generation"]}'
-        else:
-            r['arrivals'] = [t for t in r['arrivals'] if now - t < RATE_WINDOW] + [now]
-            if len(r['arrivals']) > RATE_LIMIT:
-                reason, detail = 'RATE_LIMITED', f'{len(r["arrivals"])}/{RATE_WINDOW:.0f}s'
-            else:
-                ok, reason, detail = validate(plan, snapshot)
-        if ok and msg.agent_session_id != r['session']:
+            return 'RECEIVER_NOT_ACTIVE', ''
+        if msg.sender_agent_id != agent or not msg.agent_session_id:
+            return 'AUTH_FAILED', f'SENDER:{msg.sender_agent_id}'
+        if msg.agent_receive_generation != r['generation']:
+            return 'STALE_GENERATION', f'{msg.agent_receive_generation}!={r["generation"]}'
+        r['arrivals'] = [t for t in r['arrivals'] if now - t < RATE_WINDOW] + [now]
+        if len(r['arrivals']) > RATE_LIMIT:
+            return 'RATE_LIMITED', f'{len(r["arrivals"])}/{RATE_WINDOW:.0f}s'
+        return '', ''
+
+    def note_session(self, agent, msg):
+        r = self.receivers[agent]
+        if msg.agent_session_id != r['session']:
             # 세션이 바뀌었다(Agent가 다시 떴다). 실제 인증이 없어 기록만 한다
             self.node.record('agent_session', agent=agent, session=msg.agent_session_id, previous=r['session'])
             r['session'] = msg.agent_session_id
+
+    # ── 제안 접수(로봇별 Agent) ─────────────────────────────────────────
+    def on_proposal(self, agent_id, msg):
+        agent = self.robot_agents[agent_id]
+        proposal = json.loads(json.dumps(message_to_ordereddict(msg)))
+        snapshot = self.robot_snapshot(self.refresh(), agent)
+        action = ACTIONS.get(msg.action, f'UNKNOWN({msg.action})')
+        reason, detail = self.gate(agent_id, msg)
+        ok = not reason
+        if ok:
+            ok, reason, detail = validate_proposal(proposal, snapshot, agent)
+        hold_id, merged = '', False
+        if ok and action == 'REQUEST_HOLD':
+            ok, hold_id, merged = self.holds.take(agent_id, msg.task_id, msg.reason_code)
+            if not ok:                                 # 예산 소진은 위반이 아니다(설계 5.3절): 거절만 하고 격리로 세지 않는다
+                reason, detail, hold_id = 'BUDGET_EXHAUSTED', hold_id, ''
+        if ok:
+            self.note_session(agent_id, msg)
+        decision = AgentDecision.REJECTED
+        if ok:
+            # ADVISORY: 기록만 한다. 보류 요청도 실제로 단계를 막지 않고, 후보 선호도 조작 쪽에 전달하지 않는다
+            decision, reason = AgentDecision.RECORDED_ONLY, 'MODE_RECORD_ONLY'
+            detail = f'SAME_AS:{hold_id}' if merged else hold_id
+        self.decision_pub.publish(AgentDecision(
+            sender_agent_id=agent_id, proposal_id=msg.proposal_id, snapshot_id=msg.snapshot_id, decision=decision,
+            reason_code=reason, detail=detail))
+        fields = dict(agent=agent_id, robot=agent['robot_id'], role=agent['role'], proposal_id=msg.proposal_id,
+                      action=action, task_id=msg.task_id, proposal_reason=msg.reason_code, snapshot_id=msg.snapshot_id,
+                      current_snapshot_id=snapshot['snapshot_id'], evidence=list(msg.evidence_state_ids),
+                      decision='RECORDED_ONLY' if ok else 'REJECTED', reason=reason, detail=detail, hold_id=hold_id,
+                      explanation=msg.explanation[:300])
+        if action == 'PREFER_CANDIDATE':
+            # 조작 쪽이 의견 없이 고를 후보(기본 순위의 첫째)와 견준다
+            held = next((s for s in snapshot['candidate_sets'] if s['candidate_set_id'] == msg.candidate.candidate_set_id), None)
+            default = held['default_ranking'][0] if held and held['default_ranking'] else ''
+            fields.update(candidate_set_id=msg.candidate.candidate_set_id, candidate_id=msg.candidate.candidate_id,
+                          default_candidate=default, same_as_default=bool(default) and default == msg.candidate.candidate_id,
+                          probabilities={c['candidate_id']: round(c['success_probability'], 3) for c in held['candidates']} if held else {})
+        self.node.record('agent_proposal', **fields)
+        log = self.node.get_logger()
+        if ok:
+            what = (f'{msg.candidate.candidate_id}' + ('' if fields.get('same_as_default') else f' (기본은 {fields.get("default_candidate")})')
+                    if action == 'PREFER_CANDIDATE' else msg.reason_code)
+            log.info(f'[Agent {agent_id}] 제안 {msg.proposal_id} 기록(ADVISORY): {action} {what} {detail}'.rstrip())
+        else:
+            log.warn(f'[Agent {agent_id}] 제안 {msg.proposal_id} 거절: {reason} {detail}')
+            if reason in VIOLATIONS:
+                self.violation(agent_id, reason)
+
+    # ── 계획 접수(중앙 Agent) ───────────────────────────────────────────
+    def on_plan(self, agent, msg):
+        plan = json.loads(json.dumps(message_to_ordereddict(msg)))
+        snapshot = self.refresh()
+        reason, detail = self.gate(agent, msg)
+        ok = not reason
+        if ok:
+            ok, reason, detail = validate(plan, snapshot)
+        if ok:
+            self.note_session(agent, msg)
         decision = AgentDecision.REJECTED
         if ok:
             decision, reason = AgentDecision.RECORDED_ONLY, 'MODE_RECORD_ONLY'       # ADVISORY: 기록만 한다
