@@ -1,0 +1,79 @@
+{
+ "features": [
+  "cmd_v_abs",
+  "cmd_w_abs",
+  "v_err_mean",
+  "v_err_std",
+  "w_err_abs",
+  "w_err_std",
+  "v_gain",
+  "w_gain",
+  "lag_s",
+  "wheel_v_mismatch",
+  "wheel_w_mismatch",
+  "accel_mismatch",
+  "cmd_v_rough",
+  "cmd_w_rough"
+ ],
+ "model_features": [
+  "v_gain",
+  "w_gain",
+  "lag_s",
+  "v_err_std",
+  "w_err_abs",
+  "wheel_w_mismatch",
+  "accel_mismatch"
+ ],
+ "phases": [
+  {
+   "name": "warmup",
+   "start": 0.0,
+   "end": 20.0
+  },
+  {
+   "name": "train",
+   "start": 20.0,
+   "end": 260.51
+  },
+  {
+   "name": "load",
+   "start": 262.53,
+   "end": 290.64
+  },
+  {
+   "name": "normal",
+   "start": 290.64,
+   "end": 494.67
+  },
+  {
+   "name": "delay",
+   "start": 499.99,
+   "end": 576.46
+  },
+  {
+   "name": "settle",
+   "start": 580.57,
+   "end": 608.26
+  },
+  {
+   "name": "gain",
+   "start": 610.48,
+   "end": 686.67
+  },
+  {
+   "name": "settle",
+   "start": 690.82,
+   "end": 719.11
+  },
+  {
+   "name": "slip",
+   "start": 719.22,
+   "end": 795.89
+  },
+  {
+   "name": "settle",
+   "start": 795.89,
+   "end": 824.05
+  }
+ ]
+}

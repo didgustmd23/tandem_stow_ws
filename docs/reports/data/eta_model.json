@@ -1,0 +1,44 @@
+{
+ "features": [
+  "path_length",
+  "straight_dist",
+  "detour",
+  "turn_sum",
+  "start_turn",
+  "end_turn",
+  "crosses_corridor",
+  "is_manipulator",
+  "has_path"
+ ],
+ "legs": 215,
+ "used": 213,
+ "xgboost_used": 0.9953051643192489,
+ "importance": {
+  "path_length": 0.06650459313132911,
+  "straight_dist": 0.05868052120795525,
+  "detour": 0.0563683226861864,
+  "turn_sum": 0.20486966371133505,
+  "start_turn": 0.529311138211225,
+  "end_turn": 0.07929159306452445,
+  "crosses_corridor": 0.00035720969461617896,
+  "is_manipulator": 0.004616958292828614,
+  "has_path": 0.0
+ },
+ "cv": {
+  "mean": [
+   12.674600277722671,
+   17.687337504895382,
+   54.798103363284135
+  ],
+  "linear": [
+   7.405872664450012,
+   15.707964105076632,
+   17.593102365104656
+  ],
+  "xgboost": [
+   6.719800950103039,
+   15.18128593919457,
+   15.251149575914589
+  ]
+ }
+}
