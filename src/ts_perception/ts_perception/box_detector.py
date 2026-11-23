@@ -44,6 +44,22 @@ def quat_to_matrix(q):
         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
+def mask_shape(mask):
+    """덩어리의 모양: (짧은 변 화소, 긴 변 화소, 영상 축에서 돌아간 각도 0~45도, 채움 비율).
+    덩어리를 감싸는 가장 작은 기울어진 사각형으로 잰다. 채움 비율은 화소 수 / 그 사각형의 넓이다.
+    cv2가 없거나 화소가 너무 적으면 None."""
+    rows, cols = np.nonzero(mask)
+    if cv2 is None or len(rows) < 5:
+        return None
+    (_, _), (w, h), angle = cv2.minAreaRect(np.column_stack([cols, rows]).astype(np.float32))
+    short, long = (w, h) if w <= h else (h, w)
+    angle = abs(angle) % 90.0
+    angle = min(angle, 90.0 - angle)          # 정사각형에 가까운 물체는 90도마다 같은 모양이다
+    # 화소 중심 사이의 거리로 잰 사각형이라 한 화소만큼 작다. 넓이는 화소 수와 맞추려고 한 화소씩 더한다
+    fill = len(rows) / max((short + 1.0) * (long + 1.0), 1.0)
+    return float(short + 1.0), float(long + 1.0), float(angle), float(min(fill, 1.0))
+
+
 class BoxDetector(Node):
     def __init__(self):
         super().__init__('box_detector')
@@ -70,6 +86,15 @@ class BoxDetector(Node):
         if reason != self.last_reason:          # 같은 이유는 한 번만 알린다
             self.get_logger().info(f'인식 결과 없음: {reason}')
             self.last_reason = reason
+
+    @staticmethod
+    def shape_text(mask, fx, top):
+        """윗면의 기울어진 사각형(m)과 돌아간 각도, 채움 비율. 집기 성공 확률 추정(ts_grasp_ml)이 읽는다."""
+        shape = mask_shape(mask)
+        if shape is None:
+            return ''
+        short, long, angle, fill = shape
+        return f' rect=({short / fx * top:.3f},{long / fx * top:.3f}) angle={angle:.1f} fill={fill:.2f}'
 
     def on_depth(self, msg):
         if self.info is None:
@@ -129,7 +154,8 @@ class BoxDetector(Node):
         self.pub.publish(out)
         self.pub_info.publish(String(data=f'center=({center[0]:.3f},{center[1]:.3f},{center[2]:.3f}) '
                                           f'height={height:.3f} size=({size_u:.3f},{size_v:.3f}) '
-                                          f'plane={plane:.3f} pixels={int(mask.sum())} tilt={tilt:.1f}'))
+                                          f'plane={plane:.3f} pixels={int(mask.sum())} tilt={tilt:.1f}'
+                                          + self.shape_text(mask, fx, top)))
         self.last_reason = ''
 
 

@@ -64,6 +64,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `demo_anomaly.sh` | 정상 주행으로 학습한 뒤 고장 세 가지를 주입해 제어 이상 탐지 평가 (약 16분) |
 | `demo_collect.sh [분]` | ML 학습 자료 수집: 두 로봇을 무작위 목표로 주행시켜 구간별 소요 시간과 위치 특징을 모은다 |
 | `demo_localization.sh` | 위치 추정을 일부러 틀리게 해서 위치 이상 탐지의 오탐·탐지 여부·지연을 평가 (약 9분) |
+| `demo_grasp_collect.sh [분]` | 집기 성공 확률의 학습 자료 수집: 작업대에 상자를 조건을 바꿔 가며 놓고 집게 한다 (250회에 약 2시간) |
+| `demo_yolo_dataset.sh` | YOLO 학습 영상 만들기: 촬영용 카메라를 옮겨 가며 찍고 정답은 가제보의 실제 값으로 매긴다 (2,000장에 약 55분) |
 | `demo_agent.sh` | 중앙 Agent의 계획 제출·검증·기록·거절·격리 확인. 시뮬레이션 없이 약 3분, `--sim`이면 전체 운송을 ADVISORY로 |
 
 대부분 `--headless` 옵션으로 Gazebo 창 없이 실행할 수 있습니다.
@@ -83,6 +85,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_ETA` | `0`이면 `demo_ops.sh`가 이동시간 예측 기록을 끈다. 모델(`models/eta_a200.pkl`)이 있을 때만 켜진다 | `1` |
 | `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent를 함께 띄운다. 계획은 기록만 하고 실행은 규칙대로 | `OFF` |
 | `TS_AGENT_POLICY` | 모의 LLM의 정책 (`rule` 또는 `last_rack`) | `rule` |
+| `TS_OLLAMA_URL` | 중앙 Agent를 Ollama의 로컬 LLM으로 돌릴 때의 서버 주소 (`backend:=ollama`) | `http://localhost:11434` |
+| `TS_GRASP` | `0`이면 `demo_grasp_collect.sh`가 성공 확률 추정 노드를 띄우지 않는다. 모델(`models/grasp_a200.pkl`)이 있을 때만 켜진다 | `1` |
 | `TS_ANOMALY_ARGS` | `demo_anomaly.sh`의 구간 길이 등 (예: `--normal 300`) | 없음 |
 
 ### 기본 도구
@@ -100,6 +104,10 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `set_rear_lidar.py on\|off\|status` | 후방 라이다를 켜고 끈다 |
 | `trace_gz_gdb.sh` | Gazebo 서버가 메모리를 늘리는 호출 경로를 GDB로 모은다 |
 | `check_*.py` | 각 기능의 점검 스크립트 (시연 스크립트가 호출) |
+| `setup_venv.sh [--train]` | ML 라이브러리용 가상환경(`.venv`)을 만든다. `--train`이면 YOLO 학습용(`.venv-train`)도 |
+| `train_yolo.sh` | YOLO11n 학습과 ONNX 내보내기 (시뮬레이션 불필요) |
+| `eval_yolo.py` | 내보낸 ONNX를 로봇이 쓰는 경로(onnxruntime)로 평가: 정밀도·재현율·mAP·처리 시간 |
+| `eval_agent_llm.py` | 중앙 Agent의 추론 모델 측정: 같은 상황 24개를 주고 검증 통과율과 응답 시간을 잰다 (시뮬레이션 불필요) |
 
 ## 구조
 
@@ -109,21 +117,23 @@ src/
   ts_executor       (A) 로봇별 실행 계층: 최종 구동 게이트, 로컬 작업 실행기 (C++)
   ts_docking        정밀 정차 액션 서버: 라이다로 작업대 앞면을 보고 목표 자세에 정차 (C++)
   ts_manipulation   (C) 조작 액션 서버: MoveIt으로 UR5e·집게 제어 (C++)
-  ts_perception     깊이 영상에서 상자·적재함 위치 찾기, 집게 상태 감시 (Python)
+  ts_perception     깊이 영상에서 상자·적재함 위치 찾기, 집게 상태 감시, 컬러 영상에서 상자·로봇·사람 인식 (Python, YOLO11n ONNX)
   ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 관제 화면 중계 (Python)
   ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
   ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
   ts_eta_ml         이동시간 예측: 주행 구간의 예상 소요 시간, 참고값 (Python, 선형식 + XGBoost)
   ts_localization_ml  위치 이상 탐지: 위치 추정이 믿을 만한지 진단 (Python, Isolation Forest)
-  ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출 (Python, 추론은 모의 LLM)
+  ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값 (Python, XGBoost)
+  ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF
 config/             Nav2 설정 (nav2_a200.yaml)
 maps/               점유 지도 (pgm/yaml)
 worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성
 dashboard/          관제 화면 (index.html)
-models/             제어 이상 탐지 모델과 정상 주행 모음 (실행하면 만들어진다. 깃에 넣지 않는다)
+models/             학습한 모델과 정상 주행 모음 (실행하면 만들어진다. 깃에 넣지 않는다)
+datasets/, runs/    YOLO 학습 영상과 학습 기록 (만들면 생긴다. 깃에 넣지 않는다)
 scripts/            실행·시연·점검 스크립트
-docs/               진행 현황과 실험 기록
+docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 전처리·학습·평가 보고서(노트북)
 ```
 
 ### 제어 흐름

@@ -14,9 +14,10 @@ setup(
     zip_safe=True,
     maintainer='TandemStow',
     maintainer_email='noreply@example.com',
-    description='집게 카메라의 깊이 영상에서 상자와 적재함의 위치를 찾는다.',
+    description='카메라 영상에서 상자와 적재함의 위치를 찾고(깊이), 상자·로봇·사람을 인식한다(YOLO).',
     license='Apache-2.0',
     entry_points={'console_scripts': ['box_detector = ts_perception.box_detector:main',
                                       'tray_detector = ts_perception.tray_detector:main',
-                                      'hand_monitor = ts_perception.hand_monitor:main']},
+                                      'hand_monitor = ts_perception.hand_monitor:main',
+                                      'object_detector = ts_perception.object_detector:main']},
 )

@@ -9,6 +9,35 @@ from ts_agent.plan_format import OPERATIONS
 
 SNAPSHOT_OPEN, SNAPSHOT_CLOSE = '<snapshot>', '</snapshot>'
 
+def example_plan():
+    """지시문에 넣는 예시 계획. 실제 상태에는 없는 ID를 써서, 베낀 답은 작업 관리의 검증에서 걸리게 한다."""
+    m, t, station, rack = 'robot_91', 'robot_92', 'IB-99', 'rack_Z-01'
+    steps = []
+
+    def add(key, op, robot, depends, location='', task=False, terminal=False):
+        steps.append(dict(step_key=key, operation=op, robot_role='MANIPULATOR' if robot == m else 'TRANSPORTER',
+                          robot_id=robot, task_id='task-9001' if task else '', object_id='box_9001' if task else '',
+                          location_id=location, depends_on=depends, on_failure='FAIL_TERMINATE', terminal=terminal))
+
+    add('to_source_m', 'NAVIGATE_TO', m, [], station)
+    add('to_source_t', 'NAVIGATE_TO', t, [], station)
+    add('lock_source', 'LOCK_HANDOFF', m, ['to_source_m', 'to_source_t'])
+    add('load_task-9001', 'PICK_AND_STOW', m, ['lock_source'], station, task=True)
+    add('confirm_task-9001', 'CONFIRM_LOAD', t, ['load_task-9001'], task=True)
+    add('unlock_source', 'UNLOCK_HANDOFF', m, ['confirm_task-9001'])
+    add('corridor_m', 'REQUEST_CORRIDOR', m, ['unlock_source'])
+    add('corridor_t', 'REQUEST_CORRIDOR', t, ['unlock_source'])
+    add('to_rack_m', 'NAVIGATE_TO', m, ['corridor_m'], rack)
+    add('to_rack_t', 'NAVIGATE_TO', t, ['corridor_t'], rack)
+    add('lock_rack', 'LOCK_HANDOFF', m, ['to_rack_m', 'to_rack_t'])
+    add('unload_task-9001', 'UNLOAD_AND_PLACE', m, ['lock_rack'], f'{rack}/L1/0', task=True)
+    add('unlock_rack', 'UNLOCK_HANDOFF', m, ['unload_task-9001'], terminal=True)
+    return dict(team_id='team_9', task_ids=['task-9001'], steps=steps,
+                explanation='대기 작업 1개를 빈 자리가 있는 rack_Z-01에 넣는다', no_action=False)
+
+
+EXAMPLE = json.dumps(example_plan(), ensure_ascii=False)
+
 SYSTEM = f"""너는 창고의 중앙 계획 Agent다. 조작 로봇(MANIPULATOR)과 운송 로봇(TRANSPORTER)이 한 팀으로 입고 지점의 물품을
 선반 자리로 옮긴다. 주어진 상태(snapshot)만 근거로, 한 팀의 다음 한 회차(입고 지점에서 싣고 → 통로를 건너 → 선반에
 내려놓기)의 전체 계획을 JSON 객체 하나로 낸다.
@@ -30,6 +59,23 @@ SYSTEM = f"""너는 창고의 중앙 계획 Agent다. 조작 로봇(MANIPULATOR)
   - 바퀴 속도, 관절 궤적, 집게 원시 명령, 안전 해제, 통로 허가 회수는 계획에 넣을 수 없다.
   - 작업 완료나 적재 여부를 네가 확정하지 않는다. 판정은 로봇과 작업 관리가 한다.
   - 계획할 것이 없거나 상태가 부족하면 계획을 지어내지 말고 {{"no_action": true, "explanation": "..."}} 만 낸다.
+
+한 회차의 순서(단계를 하나도 빼지 않고 이 순서와 의존 관계대로 쓴다. 고르는 것은 "어느 작업을 어느 자리에"뿐이다):
+  1. 두 로봇이 각각 입고 지점으로 간다: NAVIGATE_TO 2개(location_id는 입고 지점 ID, depends_on은 비움)
+  2. 조작 로봇이 LOCK_HANDOFF (두 주행 단계에 의존)
+  3. 고른 작업마다 차례로: 조작 로봇의 PICK_AND_STOW(location_id는 입고 지점 ID) → 운송 로봇의 CONFIRM_LOAD.
+     둘 다 task_id와 object_id를 채운다. 각 단계는 바로 앞 단계에 의존한다
+  4. 조작 로봇이 UNLOCK_HANDOFF (마지막 CONFIRM_LOAD에 의존)
+  5. 두 로봇이 각각 REQUEST_CORRIDOR (4에 의존)
+  6. 두 로봇이 각각 선반으로 간다: NAVIGATE_TO 2개(location_id는 자리 ID가 아니라 선반 ID, 자기 5에 의존).
+     선반 ID는 자리 ID의 첫 '/' 앞부분이다. 한 회차의 물품은 모두 같은 선반의 자리에 놓는다
+  7. 조작 로봇이 LOCK_HANDOFF (두 주행 단계에 의존)
+  8. 고른 작업마다 차례로: 조작 로봇의 UNLOAD_AND_PLACE(location_id는 FREE인 자리 ID, task_id와 object_id를 채움)
+  9. 조작 로봇이 UNLOCK_HANDOFF. 이 마지막 단계 하나만 "terminal": true 이고 나머지는 모두 false 다
+step_key는 계획 안에서 서로 달라야 하고, depends_on에는 이미 쓴 step_key만 넣는다.
+
+예시(다른 팀의 것이다. ID를 베끼지 말고 주어진 상태의 ID를 쓴다). 작업 1개를 rack_Z-01의 자리에 넣는 계획:
+{EXAMPLE}
 
 출력 형식(JSON 객체 하나, 다른 글 없이):
 {{"team_id": "...", "task_ids": ["..."], "explanation": "선택의 이유(기록용)",

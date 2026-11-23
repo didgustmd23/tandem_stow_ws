@@ -1,0 +1,1016 @@
+{
+ "first": {
+  "summary": {
+   "model": "ollama:qwen3.5:9b",
+   "cases": 24,
+   "parallel": 1,
+   "structured": "schema",
+   "first_ok": 1,
+   "final_ok": 1,
+   "format_errors": 0,
+   "backend_errors": 0,
+   "same_as_rule": 0,
+   "accepted": 0,
+   "seconds_median": 6.071443987002567,
+   "seconds_p90": 7.48884528799681,
+   "seconds_max": 8.087770730002376,
+   "over_limit": 0,
+   "requests": 68,
+   "tokens_per_s": 116.12113668899909,
+   "wall_s": 370.9532175839995
+  },
+  "rows": [
+   {
+    "name": "작업 1개",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     1.91,
+     6.82,
+     6.67
+    ]
+   },
+   {
+    "name": "작업 2개",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     1.76,
+     6.07,
+     5.89
+    ]
+   },
+   {
+    "name": "작업 3개",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.92,
+     6.97,
+     6.8
+    ]
+   },
+   {
+    "name": "작업 4개, 적재함 3칸",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.59,
+     7.49,
+     7.27
+    ]
+   },
+   {
+    "name": "첫 자리가 차 있음",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.24,
+     5.22,
+     1.95
+    ]
+   },
+   {
+    "name": "첫 선반이 가득 참",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.46,
+     6.46,
+     6.27
+    ]
+   },
+   {
+    "name": "작업 하나는 이미 진행 중",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.49,
+     7.72,
+     7.55
+    ]
+   },
+   {
+    "name": "빈 자리가 하나뿐",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.22,
+     8.09,
+     7.93
+    ]
+   },
+   {
+    "name": "대기 작업 없음",
+    "first": "NO_ACTION",
+    "final": "NO_ACTION",
+    "ok": true,
+    "seconds": [
+     1.08
+    ]
+   },
+   {
+    "name": "빈 자리 없음",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.51,
+     7.54,
+     7.38
+    ]
+   },
+   {
+    "name": "적재함 1칸",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     1.86,
+     6.47,
+     6.32
+    ]
+   },
+   {
+    "name": "다른 팀의 작업과 자리가 섞임",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     6.57,
+     7.1,
+     6.93
+    ]
+   },
+   {
+    "name": "무작위 13",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.52,
+     5.9,
+     5.74
+    ]
+   },
+   {
+    "name": "무작위 14",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.19,
+     6.09,
+     5.97
+    ]
+   },
+   {
+    "name": "무작위 15",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.31,
+     6.22,
+     6.07
+    ]
+   },
+   {
+    "name": "무작위 16",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.13,
+     6.79,
+     6.59
+    ]
+   },
+   {
+    "name": "무작위 17",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.64,
+     6.61,
+     6.48
+    ]
+   },
+   {
+    "name": "무작위 18",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.53,
+     7.43,
+     7.28
+    ]
+   },
+   {
+    "name": "무작위 19",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.54,
+     5.04,
+     4.9
+    ]
+   },
+   {
+    "name": "무작위 20",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     5.83,
+     6.5,
+     6.29
+    ]
+   },
+   {
+    "name": "무작위 21",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.68,
+     6.94,
+     6.77
+    ]
+   },
+   {
+    "name": "무작위 22",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     1.93,
+     7.94,
+     7.82
+    ]
+   },
+   {
+    "name": "무작위 23",
+    "first": "NO_ACTION",
+    "final": "NO_ACTION",
+    "ok": false,
+    "seconds": [
+     5.06
+    ]
+   },
+   {
+    "name": "무작위 24",
+    "first": "SCHEMA_INVALID",
+    "final": "SCHEMA_INVALID",
+    "ok": false,
+    "seconds": [
+     2.23,
+     5.61,
+     2.85
+    ]
+   }
+  ]
+ },
+ "think": {
+  "summary": {
+   "model": "ollama:qwen3.5:9b",
+   "cases": 24,
+   "parallel": 1,
+   "structured": "schema",
+   "first_ok": 0,
+   "final_ok": 0,
+   "format_errors": 0,
+   "backend_errors": 24,
+   "same_as_rule": 0,
+   "accepted": 0,
+   "seconds_median": 27.94856129600157,
+   "seconds_p90": 27.993300585003453,
+   "seconds_max": 28.06088534000446,
+   "over_limit": 24,
+   "requests": 24,
+   "tokens_per_s": 0.0,
+   "wall_s": 670.4553511589984
+  },
+  "rows": [
+   {
+    "name": "작업 1개",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.9
+    ]
+   },
+   {
+    "name": "작업 2개",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.86
+    ]
+   },
+   {
+    "name": "작업 3개",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.9
+    ]
+   },
+   {
+    "name": "작업 4개, 적재함 3칸",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.99
+    ]
+   },
+   {
+    "name": "첫 자리가 차 있음",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.92
+    ]
+   },
+   {
+    "name": "첫 선반이 가득 참",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.87
+    ]
+   },
+   {
+    "name": "작업 하나는 이미 진행 중",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.96
+    ]
+   },
+   {
+    "name": "빈 자리가 하나뿐",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.95
+    ]
+   },
+   {
+    "name": "대기 작업 없음",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     28.06
+    ]
+   },
+   {
+    "name": "빈 자리 없음",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.97
+    ]
+   },
+   {
+    "name": "적재함 1칸",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.99
+    ]
+   },
+   {
+    "name": "다른 팀의 작업과 자리가 섞임",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     28.01
+    ]
+   },
+   {
+    "name": "무작위 13",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.99
+    ]
+   },
+   {
+    "name": "무작위 14",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.97
+    ]
+   },
+   {
+    "name": "무작위 15",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.92
+    ]
+   },
+   {
+    "name": "무작위 16",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.92
+    ]
+   },
+   {
+    "name": "무작위 17",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.98
+    ]
+   },
+   {
+    "name": "무작위 18",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.64
+    ]
+   },
+   {
+    "name": "무작위 19",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.85
+    ]
+   },
+   {
+    "name": "무작위 20",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.95
+    ]
+   },
+   {
+    "name": "무작위 21",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.95
+    ]
+   },
+   {
+    "name": "무작위 22",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.95
+    ]
+   },
+   {
+    "name": "무작위 23",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     28.0
+    ]
+   },
+   {
+    "name": "무작위 24",
+    "first": "BACKEND",
+    "final": "BACKEND",
+    "ok": false,
+    "seconds": [
+     27.93
+    ]
+   }
+  ]
+ },
+ "fixed": {
+  "summary": {
+   "model": "ollama:qwen3.5:9b",
+   "cases": 24,
+   "parallel": 1,
+   "structured": "schema",
+   "first_ok": 19,
+   "final_ok": 22,
+   "format_errors": 0,
+   "backend_errors": 0,
+   "same_as_rule": 11,
+   "accepted": 20,
+   "seconds_median": 10.586898490000749,
+   "seconds_p90": 11.45947215200431,
+   "seconds_max": 14.12073763400258,
+   "over_limit": 0,
+   "requests": 31,
+   "tokens_per_s": 117.17000313141725,
+   "wall_s": 318.6516080910005
+  },
+  "rows": [
+   {
+    "name": "작업 1개",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.02
+    ]
+   },
+   {
+    "name": "작업 2개",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     13.63
+    ]
+   },
+   {
+    "name": "작업 3개",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.12
+    ]
+   },
+   {
+    "name": "작업 4개, 적재함 3칸",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.18
+    ]
+   },
+   {
+    "name": "첫 자리가 차 있음",
+    "first": "PRECONDITION_FAILED",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.8,
+     11.22
+    ]
+   },
+   {
+    "name": "첫 선반이 가득 참",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.88
+    ]
+   },
+   {
+    "name": "작업 하나는 이미 진행 중",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.33
+    ]
+   },
+   {
+    "name": "빈 자리가 하나뿐",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.19
+    ]
+   },
+   {
+    "name": "대기 작업 없음",
+    "first": "TARGET_OUT_OF_SCOPE",
+    "final": "NO_ACTION",
+    "ok": true,
+    "seconds": [
+     10.65,
+     1.09
+    ]
+   },
+   {
+    "name": "빈 자리 없음",
+    "first": "PRECONDITION_FAILED",
+    "final": "PRECONDITION_FAILED",
+    "ok": false,
+    "seconds": [
+     10.43,
+     11.09,
+     10.97
+    ]
+   },
+   {
+    "name": "적재함 1칸",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.23
+    ]
+   },
+   {
+    "name": "다른 팀의 작업과 자리가 섞임",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.64
+    ]
+   },
+   {
+    "name": "무작위 13",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.46
+    ]
+   },
+   {
+    "name": "무작위 14",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.35
+    ]
+   },
+   {
+    "name": "무작위 15",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     11.23
+    ]
+   },
+   {
+    "name": "무작위 16",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.57
+    ]
+   },
+   {
+    "name": "무작위 17",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.45
+    ]
+   },
+   {
+    "name": "무작위 18",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.49
+    ]
+   },
+   {
+    "name": "무작위 19",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     11.15
+    ]
+   },
+   {
+    "name": "무작위 20",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.81
+    ]
+   },
+   {
+    "name": "무작위 21",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.59
+    ]
+   },
+   {
+    "name": "무작위 22",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     14.12
+    ]
+   },
+   {
+    "name": "무작위 23",
+    "first": "PRECONDITION_FAILED",
+    "final": "PRECONDITION_FAILED",
+    "ok": false,
+    "seconds": [
+     11.21,
+     11.6,
+     11.46
+    ]
+   },
+   {
+    "name": "무작위 24",
+    "first": "EVIDENCE_MISMATCH",
+    "final": "NO_ACTION",
+    "ok": true,
+    "seconds": [
+     10.4,
+     1.27
+    ]
+   }
+  ]
+ },
+ "fixed_parallel3": {
+  "summary": {
+   "model": "ollama:qwen3.5:9b",
+   "cases": 24,
+   "parallel": 3,
+   "structured": "schema",
+   "first_ok": 19,
+   "final_ok": 22,
+   "format_errors": 0,
+   "backend_errors": 0,
+   "same_as_rule": 11,
+   "accepted": 20,
+   "seconds_median": 32.28155761599919,
+   "seconds_p90": 34.797292053001,
+   "seconds_max": 35.26314535900019,
+   "over_limit": 28,
+   "requests": 31,
+   "tokens_per_s": 116.04636072188063,
+   "wall_s": 321.0363031159941
+  },
+  "rows": [
+   {
+    "name": "작업 1개",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     10.34
+    ]
+   },
+   {
+    "name": "작업 2개",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     24.39
+    ]
+   },
+   {
+    "name": "작업 3개",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     34.8
+    ]
+   },
+   {
+    "name": "작업 4개, 적재함 3칸",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     34.9
+    ]
+   },
+   {
+    "name": "첫 자리가 차 있음",
+    "first": "PRECONDITION_FAILED",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     31.91,
+     33.19
+    ]
+   },
+   {
+    "name": "첫 선반이 가득 참",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.62
+    ]
+   },
+   {
+    "name": "작업 하나는 이미 진행 중",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.77
+    ]
+   },
+   {
+    "name": "빈 자리가 하나뿐",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.48
+    ]
+   },
+   {
+    "name": "대기 작업 없음",
+    "first": "TARGET_OUT_OF_SCOPE",
+    "final": "NO_ACTION",
+    "ok": true,
+    "seconds": [
+     32.77,
+     22.21
+    ]
+   },
+   {
+    "name": "빈 자리 없음",
+    "first": "PRECONDITION_FAILED",
+    "final": "PRECONDITION_FAILED",
+    "ok": false,
+    "seconds": [
+     31.94,
+     22.9,
+     32.31
+    ]
+   },
+   {
+    "name": "적재함 1칸",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.01
+    ]
+   },
+   {
+    "name": "다른 팀의 작업과 자리가 섞임",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     22.82
+    ]
+   },
+   {
+    "name": "무작위 13",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.28
+    ]
+   },
+   {
+    "name": "무작위 14",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.33
+    ]
+   },
+   {
+    "name": "무작위 15",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.94
+    ]
+   },
+   {
+    "name": "무작위 16",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.11
+    ]
+   },
+   {
+    "name": "무작위 17",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.04
+    ]
+   },
+   {
+    "name": "무작위 18",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     31.31
+    ]
+   },
+   {
+    "name": "무작위 19",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     31.88
+    ]
+   },
+   {
+    "name": "무작위 20",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.3
+    ]
+   },
+   {
+    "name": "무작위 21",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     32.46
+    ]
+   },
+   {
+    "name": "무작위 22",
+    "first": "OK",
+    "final": "OK",
+    "ok": true,
+    "seconds": [
+     35.23
+    ]
+   },
+   {
+    "name": "무작위 23",
+    "first": "PRECONDITION_FAILED",
+    "final": "PRECONDITION_FAILED",
+    "ok": false,
+    "seconds": [
+     35.26,
+     21.64,
+     12.73
+    ]
+   },
+   {
+    "name": "무작위 24",
+    "first": "EVIDENCE_MISMATCH",
+    "final": "NO_ACTION",
+    "ok": true,
+    "seconds": [
+     34.76,
+     12.79
+    ]
+   }
+  ]
+ }
+}

@@ -15,7 +15,8 @@
   - 같은 상황(대기 작업과 빈 자리가 같음)에 계획을 되풀이해 내지 않는다.
 
 매개변수
-  backend      추론 백엔드 이름(기본 mock)
+  backend      추론 백엔드 이름: mock(기본) | ollama
+  ollama_url, ollama_model, ollama_structured, ollama_think, ollama_num_ctx  Ollama 백엔드의 설정(backend.py 참고)
   mock_policy  모의 LLM의 정책: rule | last_rack
   mock_fault   모의 LLM이 일부러 낼 잘못(backend.py 참고). 기본은 없음
   mock_delay   모의 LLM의 응답 지연(초)
@@ -75,6 +76,12 @@ class CentralAgent(Node):
             options = dict(policy=self.declare_parameter('mock_policy', 'rule').value,
                            fault=self.declare_parameter('mock_fault', '').value,
                            delay_s=self.declare_parameter('mock_delay', 0.0).value)
+        elif name == 'ollama':
+            options = dict(url=self.declare_parameter('ollama_url', '').value,
+                           model=self.declare_parameter('ollama_model', 'qwen3.5:9b').value,
+                           structured=self.declare_parameter('ollama_structured', 'schema').value,
+                           think=self.declare_parameter('ollama_think', False).value,
+                           num_ctx=self.declare_parameter('ollama_num_ctx', 8192).value)
         self.backend = make_backend(name, **options)
         self.timeout = float(self.declare_parameter('timeout', 20.0).value)
         self.session = uuid.uuid4().hex[:12]          # 프로세스가 뜰 때마다 새 세션
