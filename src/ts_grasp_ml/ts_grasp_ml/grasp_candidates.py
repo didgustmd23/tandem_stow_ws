@@ -11,6 +11,7 @@
   expected_x/y  집으려는 예상 지점(차체 기준)
   approach_height  접근 높이(m). 0이면 조작 서버의 기본값
   frame_id      후보 자세의 기준 프레임(기본: <로봇>/base_link)
+  observe_plane, observe_plane_tolerance  관찰 자세에서 카메라와 받침면의 거리(m)와 허용 폭. 이 거리에서 본 결과에만 후보를 낸다
 """
 import time
 
@@ -18,7 +19,8 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from ts_grasp_ml.candidates import GONE_S, SceneTracker, build_set
+from ts_grasp_ml.candidates import (GONE_S, OBSERVE_PLANE_M, OBSERVE_PLANE_TOLERANCE_M, SceneTracker,
+                                    at_observation_pose, build_set)
 from ts_grasp_ml.features import parse_info
 from ts_grasp_ml.model import GraspModel
 from ts_interfaces.msg import CandidateSet, GraspCandidate
@@ -34,6 +36,7 @@ class GraspCandidates(Node):
         self.expected = (p('expected_x', 0.85).value, p('expected_y', 0.0).value)
         self.approach = p('approach_height', 0.0).value
         self.frame = p('frame_id', '').value or f'{self.robot_id}/base_link'
+        self.plane = (p('observe_plane', OBSERVE_PLANE_M).value, p('observe_plane_tolerance', OBSERVE_PLANE_TOLERANCE_M).value)
         path = p('model', '').value
         self.model = None
         try:
@@ -49,6 +52,8 @@ class GraspCandidates(Node):
     def on_info(self, msg):
         now = time.monotonic()
         info = parse_info(msg.data)
+        if not at_observation_pose(info, *self.plane):
+            return                                    # 관찰 자세가 아닌 곳에서 본 결과다(모델의 학습 조건 밖)
         before, gap = self.tracker.revision, (now - self.tracker.seen) if self.tracker.seen is not None else -1.0
         revision = self.tracker.update(info, now)
         if revision is None:

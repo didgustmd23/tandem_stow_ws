@@ -1,5 +1,6 @@
 """집기 후보 묶음의 단위 시험(시뮬레이션 없이 돈다)."""
-from ts_grasp_ml.candidates import ALIGN_MIN_DEG, GONE_S, SceneTracker, build_set, candidate_rows
+from ts_grasp_ml.candidates import (ALIGN_MIN_DEG, GONE_S, STABLE_S, SceneTracker, at_observation_pose, build_set,
+                                    candidate_rows)
 from ts_grasp_ml.features import FEATURES, parse_info
 
 
@@ -45,13 +46,49 @@ def test_without_a_model_the_probability_is_minus_one():
     assert [c['success_probability'] for c in candidates] == [-1.0, -1.0]
 
 
+def test_only_views_from_the_observation_pose_count():
+    """팔을 접고 서 있을 때(받침면까지 0.82 m)의 인식 결과에는 후보를 내지 않는다. 모델은 관찰 자세(0.50 m)의 결과로 학습했다."""
+    assert at_observation_pose(info())                                   # plane=0.498
+    assert not at_observation_pose(parse_info('center=(0.8,0.0,0.3) plane=0.816 height=0.1'))
+    assert not at_observation_pose(parse_info('center=(0.8,0.0,0.3) plane=0.300 height=0.1'))       # 내려가는 중
+    assert not at_observation_pose(parse_info('center=(0.8,0.0,0.3) height=0.1'))                   # 거리를 모른다
+    assert at_observation_pose(parse_info('plane=0.816'), plane=0.80)
+
+
+def settle(tracker, start, **shape):
+    """같은 인식 결과를 0.25초 간격으로 넣어 안정 구간을 채운다. 마지막 답과 그 시각을 돌려준다."""
+    t, out = start, None
+    while t <= start + STABLE_S + 0.01:
+        out = tracker.update(info(**shape), t)
+        t += 0.25
+    return out, t - 0.25
+
+
 def test_scene_revision_changes_only_when_the_scene_does():
     t = SceneTracker()
-    assert t.update(info(), 0.0) == 1
-    assert t.update(info(), 0.5) == 1
-    assert t.update(info(cx=0.864), 1.0) == 1                  # 3 mm: 인식의 흔들림
-    assert t.update(info(cx=0.880), 1.5) == 2                  # 다른 자리
-    assert t.update(info(cx=0.880, angle=35.0), 2.0) == 3      # 돌아갔다
-    assert t.update(info(cx=0.880, angle=35.0, short=0.090, long=0.092), 2.5) == 4      # 다른 상자
-    assert t.update(info(cx=0.880, angle=35.0, short=0.090, long=0.092), 2.5 + GONE_S + 0.1) == 5      # 끊겼다가 다시 보임
-    assert t.update(parse_info('height=0.1'), 9.0) is None and t.revision == 5
+    first, now = settle(t, 0.0)
+    assert first == 1
+    assert t.update(info(), now + 0.25) == 1
+    assert t.update(info(cx=0.864), now + 0.5) == 1            # 3 mm: 인식의 흔들림
+    second, now = settle(t, now + 1.0, cx=0.880)               # 다른 자리
+    assert second == 2
+    third, now = settle(t, now + 0.25, cx=0.880, angle=35.0)   # 돌아갔다
+    assert third == 3
+    fourth, now = settle(t, now + 0.25, cx=0.880, angle=35.0, short=0.090, long=0.092)       # 다른 상자
+    assert fourth == 4
+    fifth, now = settle(t, now + GONE_S + 0.1, cx=0.880, angle=35.0, short=0.090, long=0.092)   # 끊겼다가 다시 보임
+    assert fifth == 5
+    assert t.update(parse_info('height=0.1'), now + 1.0) is None and t.revision == 5
+
+
+def test_no_candidates_while_the_detection_is_still_moving():
+    """팔이 움직이는 동안처럼 인식 결과가 계속 달라지면 후보를 내지 않는다. 멈춘 뒤 STABLE_S가 지나야 낸다."""
+    t = SceneTracker()
+    for k in range(40):                                        # 10초 동안 0.25초마다 2 cm씩 달라진다
+        assert t.update(info(cx=0.80 + 0.02 * k), 0.25 * k) is None
+    assert t.revision == 0 and not t.stable
+    assert t.update(info(cx=0.90), 10.0) is None               # 멈춘 직후
+    assert t.update(info(cx=0.90), 10.0 + STABLE_S / 2) is None
+    assert t.update(info(cx=0.90), 10.0 + STABLE_S) == 1 and t.stable
+    assert t.update(info(cx=0.95), 10.5 + STABLE_S) is None and not t.stable        # 다시 움직인다
+    assert t.revision == 1                                     # 움직이는 동안에는 revision도 오르지 않는다
