@@ -4,6 +4,7 @@
 |---|---|
 | [progress.md](progress.md) | 진행 현황: 끝난 것, 한계가 있는 것, 아직 안 한 것, 다음에 할 것 |
 | [agent.md](agent.md) | E 계층(LLM Agent): 지금 있는 것, 실행, 구조, 작업 관리의 검증, 검증 결과, 설계와 다른 점 |
+| [ml.md](ml.md) | ML 항목: 이동시간 예측(XGBoost)과 위치 이상 탐지(Isolation Forest)의 구성, 평가 결과, 한계. 가상환경과 자료 수집 |
 | [experiments.md](experiments.md) | 실험 기록: 가제보 메모리 누수 조사, 렌더링 어댑터 비교, 제어 이상 탐지기 조정 |
 | [nvidia-investigation.md](nvidia-investigation.md) | 라이다 메모리 누수에서 NVIDIA까지 좁혀 간 조사 과정과 결과 |
 
