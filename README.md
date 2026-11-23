@@ -83,7 +83,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_MEM_MIN_MB` | 남은 메모리가 이 값 아래면 시뮬레이션을 끝낸다 | `1500` |
 | `TS_EXPECT` | `demo_ops.sh`가 `check_ops.py`에 넘길 추가 판정 조건 | 없음 |
 | `TS_ETA` | `0`이면 `demo_ops.sh`가 이동시간 예측 기록을 끈다. 모델(`models/eta_a200.pkl`)이 있을 때만 켜진다 | `1` |
-| `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent를 함께 띄운다. 계획은 기록만 하고 실행은 규칙대로 | `OFF` |
+| `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent와 로봇별 Agent를 함께 띄운다. 계획과 제안은 기록만 하고 실행은 규칙대로 | `OFF` |
+| `TS_ROBOT_AGENTS` | `0`이면 `TS_AGENT_MODE=ADVISORY`일 때 로봇별 Agent와 집기 후보 게시를 띄우지 않는다 | `1` |
 | `TS_AGENT_POLICY` | 모의 LLM의 정책 (`rule` 또는 `last_rack`) | `rule` |
 | `TS_OLLAMA_URL` | 중앙 Agent를 Ollama의 로컬 LLM으로 돌릴 때의 서버 주소 (`backend:=ollama`) | `http://localhost:11434` |
 | `TS_GRASP` | `0`이면 `demo_grasp_collect.sh`가 성공 확률 추정 노드를 띄우지 않는다. 모델(`models/grasp_a200.pkl`)이 있을 때만 켜진다 | `1` |
