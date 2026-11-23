@@ -135,7 +135,8 @@ class AgentDesk:
             m, t = team['manipulator'], team['transport']
             stopped = team_id in n.stopped
             teams.append(dict(team_id=team_id, manipulator_id=m, transport_id=t, station_id=team['dock'],
-                              tray_capacity=int(n.tray_capacity), rack_ids=list(team['slots']), stopped=stopped))
+                              tray_capacity=int(n.tray_capacity), rack_ids=list(team['slots']), stopped=stopped,
+                              handover_locked=bool(n.in_handover.get(team_id))))
             busy = any(task['team'] == team_id and task['state'] in BUSY_STATES for task in n.tasks.values())
             for robot, role in ((m, 'MANIPULATOR'), (t, 'TRANSPORTER')):
                 fault = n.halted.get(robot) or (n.stopped.get(team_id) if stopped else '')
@@ -170,6 +171,8 @@ class AgentDesk:
         """계획에 영향을 주는 내용만 추린 것의 지문. 잔량 수치, 단계 이름, 메시지, 통로 revision처럼
         계획을 바꾸지 않는 값은 뺀다(그런 값이 바뀔 때마다 snapshot_id가 올라 계획이 낡은 것이 되지 않도록)."""
         s = json.loads(json.dumps(snapshot))
+        for team in s['teams']:
+            team.pop('handover_locked', None)     # 싣고 내릴 때마다 바뀐다. 다음 회차의 계획과는 무관하다
         for robot in s['robots']:
             robot.pop('battery_percent')
         for task in s['tasks']:

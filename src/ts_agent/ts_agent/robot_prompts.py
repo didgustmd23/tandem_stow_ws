@@ -57,7 +57,9 @@ executable이 false인 후보는 로봇이 지금은 실행하지 못한다. 그
 아래 순서대로 판단한다. 앞 단계에서 정해지면 뒤 단계는 보지 않는다. explanation에 각 단계에서 본 값을 적는다.
   1. open_task_ids가 빈 목록([])이면 → NO_ACTION.
      (작업이 모두 끝났으면 저전력이든 적재가 불명확하든 요청할 것이 없다.)
-  2. loads 가운데 state가 정확히 "UNKNOWN" 또는 "LOST"인 자리가 하나라도 있으면 → REQUEST_HOLD, reason_code는 LOAD_UNCONFIRMED.
+  2. handover_locked가 false이고, loads 가운데 state가 정확히 "UNKNOWN" 또는 "LOST"인 자리가 하나라도 있으면
+     → REQUEST_HOLD, reason_code는 LOAD_UNCONFIRMED.
+     handover_locked가 true이면(싣거나 내리는 중) 적재 판정은 아직 확정 전이다. 이 단계에 해당하지 않는다.
      "STOWED"(실려 있음이 확인됨)와 "EMPTY"(비어 있음이 확인됨)는 정상이다. 이 둘뿐이면 이 단계에 해당하지 않는다.
      (저전력이기도 하더라도 이쪽이 먼저다.)
   3. robot의 battery_low가 true이면 → REQUEST_HOLD, reason_code는 BATTERY_LOW.
@@ -83,7 +85,8 @@ def robot_view(snapshot, robot_id):
                  for r in snapshot['robots'] if r['robot_id'] != robot_id],
         tasks=[dict(task_id=t['task_id'], object_id=t['object_id'], state=TASK_STATES.get(t['state'], 'UNKNOWN'))
                for t in snapshot['tasks']],
-        missing=list(snapshot.get('missing_sources', [])))
+        missing=list(snapshot.get('missing_sources', [])),
+        handover_locked=any(t.get('handover_locked') for t in snapshot['teams'] if t['team_id'] == me['team_id']))
     # 끝나지 않은 작업의 ID를 따로 추려 준다: 작은 모델은 작업 상태를 따져 보는 단계를 건너뛰곤 했다(qwen3.5:9b)
     view['open_task_ids'] = [t['task_id'] for t in view['tasks'] if t['state'] in OPEN_STATES]
     if me['role'] == 'MANIPULATOR':

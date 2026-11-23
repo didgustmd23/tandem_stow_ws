@@ -153,3 +153,14 @@ def test_hold_budget_merges_repeats_and_stops_at_the_limit():
     assert budget.take('agent_robot_1', 'task-0001', 'GRASP_UNLIKELY') == (True, 'hold-task-0001-2', False)
     assert budget.take('agent_robot_3', 'task-0001', 'BATTERY_LOW') == (False, 'TASK_LIMIT:2', False)
     assert budget.take('agent_robot_2', 'task-0002', 'LOAD_UNCONFIRMED') == (True, 'hold-task-0002-1', False)   # 작업마다 따로 센다
+
+
+def test_load_hold_is_refused_while_the_handover_lock_is_on():
+    """싣거나 내리는 중의 UNKNOWN은 확인 절차가 다룬다. 그때의 보류 요청은 근거가 없다."""
+    s = snapshot(loads=(3, 2))
+    assert validate_proposal(hold('LOAD_UNCONFIRMED', TRANS), s, TRANS) == (True, 'OK', '')
+    s['teams'][0]['handover_locked'] = True
+    assert validate_proposal(hold('LOAD_UNCONFIRMED', TRANS), s, TRANS) == (False, 'EVIDENCE_MISMATCH', 'LOAD_CHECK_IN_HANDOVER')
+    low = snapshot(battery_low=True)
+    low['teams'][0]['handover_locked'] = True
+    assert validate_proposal(hold('BATTERY_LOW', TRANS), low, TRANS) == (True, 'OK', '')      # 저전력은 인계 중에도 근거가 된다

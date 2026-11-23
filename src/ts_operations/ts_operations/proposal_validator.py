@@ -187,6 +187,11 @@ def check_evidence(proposal, snapshot, action, agent):
             if me is None or not me.get('battery_low'):
                 raise Rejection('EVIDENCE_MISMATCH', 'BATTERY_NOT_LOW')
         elif reason == 'LOAD_UNCONFIRMED':
+            team = next((t for t in snapshot['teams'] if t['team_id'] == agent['team_id']), {})
+            if team.get('handover_locked'):
+                # 싣거나 내리는 중에는 적재 판정이 UNKNOWN을 거친다. 그것은 확인 절차(CONFIRM_LOAD)가 다룬다.
+                # 운송 시나리오에 붙였을 때 운송 로봇 Agent가 싣는 동안마다 보류를 요청했다
+                raise Rejection('EVIDENCE_MISMATCH', 'LOAD_CHECK_IN_HANDOVER')
             states = [s for l in snapshot.get('loads', []) if l['robot_id'] == robot for s in l['slot_states']]
             if not any(s in (LOAD_UNKNOWN, LOAD_LOST) for s in states):
                 raise Rejection('EVIDENCE_MISMATCH', 'LOAD_NOT_UNCONFIRMED')
