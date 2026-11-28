@@ -130,7 +130,7 @@ bash scripts/demo_anomaly.sh --headless
 ## 5. 저장소 상태
 
 - 집기 성공 확률, 물체 인식, Ollama 백엔드, 모델별 보고서까지 `main`에 합쳐져 있다.
-- 로봇별 Agent(PR 8)와 운송 시나리오에 붙이며 고친 것(PR 9)은 `main`에 들어 있다. 조작 서버가 집기 후보를 받게 한 것(PR 10)도 `main`에 들어 있다. 집게를 상자 폭에 맞춰 닫게 한 것과 재학습은 브랜치 `work/grasp-hold-recheck`(PR 11)에 있고 `main`에는 합치지 않았다. 통신 계층을 Cyclone DDS로 바꾼 것은 그 위에 만든 브랜치 `work/nav-start-failure`에 커밋돼 있고 `main`에는 합치지 않았다(2026-11-28 기준).
+- 로봇별 Agent(PR 8)와 운송 시나리오에 붙이며 고친 것(PR 9)은 `main`에 들어 있다. 조작 서버가 집기 후보를 받게 한 것(PR 10)도 `main`에 들어 있다. 집게를 상자 폭에 맞춰 닫게 한 것과 재학습(PR 11)도 `main`에 들어 있다. 통신 계층을 Cyclone DDS로 바꾼 것은 브랜치 `work/nav-start-failure`에 있고 `main`에는 합치지 않았다(2026-11-28 기준).
 - 2026-11-20의 커밋 6개 가운데 2개(`fc4ad1a`, `ef94bf6`)는 중간 상태에 줄 위치 오류가 있다. 그 뒤의 내용은 정상이다.
 - 학습 모델(`models/*.pkl`, `models/*.onnx`), 정상 주행 모음(`models/control_normal_*.csv`), 학습 영상(`datasets/`), 학습 기록(`runs/`)은 깃에 넣지 않는다. 실행하면 다시 만들어진다.
 
