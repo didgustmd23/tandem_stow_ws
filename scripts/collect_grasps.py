@@ -34,7 +34,7 @@ from gz.msgs10.boolean_pb2 import Boolean       # noqa: E402
 from gz.msgs10.entity_factory_pb2 import EntityFactory      # noqa: E402
 from gz.msgs10.entity_pb2 import Entity         # noqa: E402
 from gz.transport13 import Node as GzNode       # noqa: E402
-from ts_grasp_ml.features import FEATURES, grasp_features, parse_info      # noqa: E402
+from ts_grasp_ml.features import OBSERVED, grasp_features, parse_info      # noqa: E402
 from ts_interfaces.action import ManipulateObject      # noqa: E402
 from ts_interfaces.msg import GraspEstimate     # noqa: E402
 
@@ -47,8 +47,12 @@ TRUTH = ['true_size', 'true_yaw_deg', 'true_dx', 'true_dy', 'true_mass']
 OUTCOME = ['status', 'error_code', 'failed_phase', 'tool_holding', 'lifted', 'lift_m', 'duration_s',
            'estimate', 'estimate_source',
            # 집기 후보: 같은 조건의 묶음 번호, 요청한 후보, 서버가 실제로 쓴 후보, 집게를 돌린 각, 인식된 상자의 방향
-           'pair', 'candidate_requested', 'candidate_used', 'grasp_yaw_deg', 'detected_yaw_deg']
-COLUMNS = ['n', 'wall', 'box', 'has_features'] + FEATURES + ['success'] + TRUTH + OUTCOME
+           'pair', 'candidate_requested', 'candidate_used', 'grasp_yaw_deg', 'detected_yaw_deg',
+           # 결과가 나온 순간의 들린 높이, 그때와 2초 뒤에 집게 감지 센서가 잰 거리(m)
+           'lift_at_result_m', 'hand_range_result', 'hand_range_after', 'hand_range_trace',
+           # 서버가 집게를 닫을 때 쓴 물체의 폭(0 = 고정 위치)과 보유 확인 동안 잰 미끄러지는 속도
+           'grasp_width_m', 'slip_rate_mm_s']
+COLUMNS = ['n', 'wall', 'box', 'has_features'] + OBSERVED + ['success'] + TRUTH + OUTCOME
 
 
 def gz_pose(model):
@@ -81,8 +85,23 @@ class Collector:
         self.node.create_subscription(GraspEstimate, '/robot_1/perception/grasp_estimate',
                                       lambda m: setattr(self, 'estimate', m), 10)
 
+        self.hand_range = float('nan')   # 집게 손바닥 감지 센서가 가장 최근에 잰 거리(m)
+        self.node.create_subscription(String, '/robot_1/perception/in_hand_info', self.on_hand, 10)
+
     def on_info(self, msg):
         self.info = (msg.data, time.time())
+
+    def on_hand(self, msg):
+        try:
+            self.hand_range = float(msg.data.split('range=')[1].split()[0])
+        except (IndexError, ValueError):
+            self.hand_range = float('nan')
+
+    def spin_for(self, seconds):
+        """구독을 받으면서 기다린다."""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
 
     def call(self, service, req, req_type):
         ok, rep = self.gz.request(f'/world/{WORLD}/{service}', req, req_type, Boolean, 3000)
@@ -171,16 +190,27 @@ class Collector:
         time.sleep(1.5)
         before = gz_pose(box)
         result, duration = self.send(ManipulateObject.Goal.OPERATION_PICK, approach, box, candidate)
-        time.sleep(2.0)                  # 들고 멈춘 뒤에도 물고 있는지 본다(바로 미끄러져 떨어지는 경우를 가른다)
+        # 서버가 결과를 낸 순간과 2초 뒤를 따로 본다: 보유 확인을 통과한 뒤에 떨어뜨렸는지, 처음부터 들지 못했는지를 가른다
+        at_result, range_result = gz_pose(box), self.hand_range
+        # 들고 멈춘 뒤에도 물고 있는지 본다(미끄러져 떨어지는 경우를 가른다). 그동안 센서 거리를 0.5초마다 적는다
+        trace = []
+        for _ in range(max(1, round(self.args.hold_s / 0.5))):
+            self.spin_for(0.5)
+            trace.append(f'{self.hand_range:.3f}')
+        row['hand_range_trace'] = ' '.join(trace)
         after = gz_pose(box)
         lift = (after[2] - before[2]) if before and after else float('nan')
         lifted = lift > 0.05
+        if before and at_result:
+            row['lift_at_result_m'] = f'{at_result[2] - before[2]:.3f}'
+        row['hand_range_result'], row['hand_range_after'] = f'{range_result:.3f}', f'{self.hand_range:.3f}'
         row['duration_s'] = f'{duration:.1f}'
         row['lift_m'], row['lifted'] = f'{lift:.3f}', int(lifted)
         if result is not None:
             row.update(status=result.status, error_code=result.error_code, failed_phase=result.failed_phase,
                        tool_holding=result.tool_holding, candidate_used=result.grasp_candidate,
-                       grasp_yaw_deg=f'{math.degrees(result.grasp_yaw_rad):.1f}')
+                       grasp_yaw_deg=f'{math.degrees(result.grasp_yaw_rad):.1f}',
+                       grasp_width_m=f'{result.grasp_width_m:.4f}', slip_rate_mm_s=f'{result.slip_rate_m_s * 1000:.2f}')
             row['success'] = int(result.status == ManipulateObject.Result.STATUS_SUCCEEDED and lifted)
         if self.frozen:
             info, estimate = self.frozen
@@ -190,14 +220,15 @@ class Collector:
             features = grasp_features(parsed, OBSERVE[:2], approach)
             if features:
                 row['has_features'] = 1
-                row.update({k: f'{v:.4f}' for k, v in zip(FEATURES, features)})
+                row.update({k: f'{v:.4f}' for k, v in zip(OBSERVED, features)})
             if estimate is not None and estimate.evaluated:
                 row['estimate'], row['estimate_source'] = f'{estimate.probability:.3f}', estimate.source
         print(f'[{n}] 크기 {size * 100:.1f} cm, {math.degrees(yaw):.0f}도, 위치 ({dx * 100:+.0f}, {dy * 100:+.0f}) cm, '
               f'접근 {approach or 0.12:.2f}'
               + (f', 후보 {candidate}→{row.get("candidate_used", "?")}({row.get("grasp_yaw_deg", "?")}도)' if candidate else '')
               + f' → {"성공" if row["success"] else "실패"}'
-              f'{" (" + row.get("failed_phase", "") + ")" if row.get("failed_phase") else ""}, 들림 {lift * 100:.0f} cm, '
+              f'{" (" + row.get("failed_phase", "") + ")" if row.get("failed_phase") else ""}, 들림 {lift * 100:.0f} cm'
+              f'(결과 시점 {row.get("lift_at_result_m", "?")} m, 센서 {row["hand_range_result"]}→{row["hand_range_after"]}), '
               f'{duration:.0f}초' + (f', 추정 {row["estimate"]}' if row.get('estimate') else '')
               + ('' if row['has_features'] else ', 인식 결과 없음'), flush=True)
         self.remove(box)
@@ -211,10 +242,13 @@ class Collector:
             return 1
         args = self.args
         os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
-        start_n = 0
+        start_n = start_pair = 0
         if args.append and os.path.exists(args.out):
             with open(args.out) as f:
-                start_n = sum(1 for _ in csv.DictReader(f))
+                old = list(csv.DictReader(f))
+            start_n = len(old)
+            # 이어 붙일 때 쌍 번호가 앞의 것과 겹치지 않게 한다
+            start_pair = max((int(r['pair']) for r in old if (r.get('pair') or '').isdigit()), default=0)
         new_file = not (args.append and os.path.exists(args.out))
         deadline = time.time() + args.minutes * 60
         done = ok = 0
@@ -222,7 +256,7 @@ class Collector:
             writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction='ignore')
             if new_file:
                 writer.writeheader()
-            pair = 0
+            pair = start_pair
             while time.time() < deadline and (args.count <= 0 or done < args.count):
                 condition = self.condition()
                 pair += 1
@@ -250,6 +284,7 @@ def main():
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--candidate', default='', choices=['', 'fixed', 'aligned', 'both'],
                     help='집기 후보 선호를 Goal에 싣는다. both면 같은 조건의 상자를 두 후보로 한 번씩 집는다. 비우면 싣지 않는다(서버 기본)')
+    ap.add_argument('--hold-s', type=float, default=2.0, help='결과가 나온 뒤 이 시간만큼 든 채로 두고 나서 들려 있는지 본다')
     ap.add_argument('--min-size', type=float, default=0.085, help='상자 한 변의 최솟값(m)')
     ap.add_argument('--max-size', type=float, default=0.125)
     ap.add_argument('--min-yaw', type=float, default=None, help='상자 회전의 범위(도). 주지 않으면 기본 분포(0도 근처 33%, 나머지 0~90도)')

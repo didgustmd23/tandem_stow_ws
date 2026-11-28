@@ -8,6 +8,7 @@
 
 출력: perception/box_pose (geometry_msgs/PoseStamped, frame = base_link). 방향은 추정하지 않는다(단위 사원수).
       perception/box_info (std_msgs/String): 측정된 크기 등 진단용 문자열.
+      perception/box_size (geometry_msgs/Vector3Stamped): 윗면의 짧은 변, 긴 변, 높이(m).
 
 한계:
   - 상자가 차체 축에 나란히 놓였다고 가정한다(회전 추정 없음).
@@ -22,7 +23,7 @@ import math
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Vector3Stamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -104,6 +105,7 @@ class BoxDetector(Node):
         self.tf_listener = TransformListener(self.tf, self)
         self.pub = self.create_publisher(PoseStamped, 'perception/box_pose', 10)
         self.pub_info = self.create_publisher(String, 'perception/box_info', 10)
+        self.pub_size = self.create_publisher(Vector3Stamped, 'perception/box_size', 10)
         self.create_subscription(CameraInfo, self.camera + '/color/camera_info',
                                  lambda m: setattr(self, 'info', m), qos_profile_sensor_data)
         self.create_subscription(Image, self.camera + '/depth/image', self.on_depth, qos_profile_sensor_data)
@@ -182,6 +184,17 @@ class BoxDetector(Node):
         edge = mask_edge_angle(mask)
         yaw = edge_yaw_in_base(edge, rot) if edge is not None else 0.0
         out.pose.orientation.z, out.pose.orientation.w = math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+        # 윗면의 크기(m): x = 짧은 변, y = 긴 변, z = 높이. 조작 서버가 집게를 닫는 폭을 정할 때 쓴다.
+        # box_pose보다 먼저 낸다: 조작 서버는 box_pose를 받은 순간의 크기를 쓴다
+        shape = mask_shape(mask)
+        size = Vector3Stamped()
+        size.header = out.header
+        if shape is not None:
+            size.vector.x, size.vector.y = shape[0] / fx * top, shape[1] / fx * top
+        else:
+            size.vector.x, size.vector.y = min(size_u, size_v), max(size_u, size_v)
+        size.vector.z = float(height)
+        self.pub_size.publish(size)
         self.pub.publish(out)
         self.pub_info.publish(String(data=f'center=({center[0]:.3f},{center[1]:.3f},{center[2]:.3f}) '
                                           f'height={height:.3f} size=({size_u:.3f},{size_v:.3f}) '

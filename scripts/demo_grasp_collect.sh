@@ -11,7 +11,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --gui) MODE=() ;;
     --append) PASS+=(--append) ;;
-    --seed|--out|--count|--candidate|--min-size|--max-size|--min-yaw|--max-yaw) PASS+=("$1" "$2"); shift ;;
+    --seed|--out|--count|--hold-s|--candidate|--min-size|--max-size|--min-yaw|--max-yaw) PASS+=("$1" "$2"); shift ;;
     *) MINUTES=$1 ;;
   esac
   shift

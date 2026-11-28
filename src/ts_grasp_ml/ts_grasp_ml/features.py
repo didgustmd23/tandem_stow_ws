@@ -11,12 +11,19 @@
   목표 편차        deviation (예상 지점과 인식된 위치의 차이)
   표면 기울기      없음: 받침면이 수평인 곳에서만 집는다(인식 노드가 카메라가 수직일 때만 결과를 낸다)
   물체 종류        없음: 다루는 물체가 상자 한 종류다. 크기는 위의 값들로 들어간다
+
+집는 방법(집기 후보)
+  OBSERVED는 인식 결과에서 나온 값이고, 집게를 고정 방향으로 내릴 때(fixed)의 모습이다.
+  turn은 집게를 상자에 맞춰 돌린 각의 크기(도)다. fixed면 0이다. 돌려서 집을 때(aligned)는 집게에서 본 상자가
+  돌아가 있지 않으므로 turned_features가 angle을 0으로, 집게 축 방향의 폭을 상자의 변 길이로 바꾼다.
+  돌린 집기를 실제로 해 보니 큰 상자에서 "돌아가 있지 않은 같은 상자"보다 덜 성공했다. turn이 그 차이를 싣는다.
 """
 import math
 import re
 
-FEATURES = ['height', 'rect_short', 'rect_long', 'angle', 'fill', 'size_u', 'size_v',
+OBSERVED = ['height', 'rect_short', 'rect_long', 'angle', 'fill', 'size_u', 'size_v',
             'reach', 'bearing', 'deviation', 'approach_height']
+FEATURES = OBSERVED + ['turn']
 
 ARM_X = 0.20                 # 차체 기준 팔 받침의 앞쪽 위치(m)
 DEFAULT_APPROACH = 0.12      # 조작 서버의 기본 접근 높이(m). Goal의 approach_height_m이 0이면 이 값이다
@@ -46,8 +53,16 @@ def grasp_features(info, expected_xy, approach_height=0.0):
             'reach': math.hypot(cx - ARM_X, cy), 'bearing': abs(math.atan2(cy, cx - ARM_X)),
             'deviation': math.hypot(cx - expected_xy[0], cy - expected_xy[1]),
             'approach_height': approach_height if approach_height > 0.0 else DEFAULT_APPROACH,
+            'turn': 0.0,
         }
     except (KeyError, TypeError, ValueError):
         return None
     row = [float(values[name]) for name in FEATURES]
     return row if all(math.isfinite(v) for v in row) else None
+
+
+def turned_features(row, turn_deg):
+    """고정 방향의 특징(FEATURES 순서) → 집게를 turn_deg만큼 돌려 상자에 맞췄을 때의 특징."""
+    values = dict(zip(FEATURES, row))
+    values.update(angle=0.0, size_u=values['rect_long'], size_v=values['rect_short'], turn=abs(float(turn_deg)))
+    return [values[name] for name in FEATURES]

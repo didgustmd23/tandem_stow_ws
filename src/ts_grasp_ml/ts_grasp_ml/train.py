@@ -1,6 +1,6 @@
 """집기 성공 확률 모델을 학습하고 평가한다.
 
-사용: ros2 run ts_grasp_ml train --grasps log/grasps.csv [--model models/grasp_a200.pkl] [--folds 5] [--test log/grasps_test.csv]
+사용: ros2 run ts_grasp_ml train --grasps log/grasps.csv[,다른.csv,...] [--model models/grasp_a200.pkl] [--folds 5] [--test log/grasps_test.csv]
   grasps.csv는 scripts/collect_grasps.py가 만든다: 집기마다 특징(features.FEATURES)과 결과(success).
 평가(설계 4.3절과 10절: ROC-AUC, 성공률, 예측 확률의 보정 상태)
   자료를 folds 묶음으로 나눠, 한 묶음을 빼고 학습한 모델로 그 묶음을 예측하기를 돌아가며 한다. 기준선(로지스틱 회귀)과
@@ -11,19 +11,26 @@ import csv
 
 import numpy as np
 
-from ts_grasp_ml.features import FEATURES
+from ts_grasp_ml.features import FEATURES, OBSERVED, turned_features
 from ts_grasp_ml.model import GraspModel, brier, calibration, calibration_error, roc_auc, xgboost
 
 
-def read_grasps(path):
-    """(특징 행렬, 성공 여부). 인식 결과가 있어 특징을 만들 수 있었던 집기만."""
+def read_grasps(paths):
+    """(특징 행렬, 성공 여부). 인식 결과가 있어 특징을 만들 수 있었던 집기만. paths는 쉼표로 이은 파일들.
+    서버가 상자에 맞춰 돌려 집은 줄(candidate_used = aligned)은 돌린 집기의 특징으로 바꿔 읽는다."""
     X, y = [], []
-    with open(path) as f:
-        for row in csv.DictReader(f):
-            if row.get('has_features') != '1':
-                continue
-            X.append([float(row[name]) for name in FEATURES])
-            y.append(float(row['success']))
+    for path in filter(None, paths.split(',')):
+        with open(path) as f:
+            for row in csv.DictReader(f):
+                if row.get('has_features') != '1':
+                    continue
+                values = dict.fromkeys(FEATURES, 0.0)
+                values.update({name: float(row[name]) for name in OBSERVED})
+                x = [values[name] for name in FEATURES]
+                if row.get('candidate_used') == 'aligned':
+                    x = turned_features(x, float(row['grasp_yaw_deg']))
+                X.append(x)
+                y.append(float(row['success']))
     return np.array(X).reshape(-1, len(FEATURES)), np.array(y)
 
 
@@ -62,6 +69,9 @@ def main():
     if len(y) < 40 or y.sum() < 8 or (1 - y).sum() < 8:
         print(f'집기 {len(y)}건(성공 {int(y.sum())}, 실패 {int((1 - y).sum())}). 40건 이상, 성공과 실패가 각각 8건 이상이어야 학습한다')
         return 1
+    turn = X[:, FEATURES.index('turn')] > 0
+    print(f'고정 방향 {int((~turn).sum())}건(성공률 {y[~turn].mean() * 100:.0f}%)'
+          + (f', 돌린 집기 {int(turn.sum())}건(성공률 {y[turn].mean() * 100:.0f}%)' if turn.any() else ''))
     print(f'XGBoost {"있음 " + xgboost.__version__ if xgboost else "없음: 기준선만 학습한다"}')
     base, boost = cross_validate(X, y, args.folds)
     report(f'{args.folds}겹 교차 검증', y, base, boost)

@@ -20,8 +20,8 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from ts_grasp_ml.candidates import (GONE_S, OBSERVE_PLANE_M, OBSERVE_PLANE_TOLERANCE_M, SceneTracker,
-                                    at_observation_pose, build_set)
+from ts_grasp_ml.candidates import (GONE_S, OBSERVE_PLANE_M, OBSERVE_PLANE_TOLERANCE_M, PICK_RADIUS_M, SceneTracker,
+                                    at_observation_pose, build_set, near_pick_spot)
 from ts_grasp_ml.features import parse_info
 from ts_grasp_ml.model import GraspModel
 from ts_interfaces.msg import CandidateSet, GraspCandidate
@@ -38,6 +38,7 @@ class GraspCandidates(Node):
         self.approach = p('approach_height', 0.0).value
         self.frame = p('frame_id', '').value or f'{self.robot_id}/base_link'
         self.plane = (p('observe_plane', OBSERVE_PLANE_M).value, p('observe_plane_tolerance', OBSERVE_PLANE_TOLERANCE_M).value)
+        self.pick_radius = p('pick_radius', PICK_RADIUS_M).value
         path = p('model', '').value
         self.model = None
         try:
@@ -55,6 +56,8 @@ class GraspCandidates(Node):
         info = parse_info(msg.data)
         if not at_observation_pose(info, *self.plane):
             return                                    # 관찰 자세가 아닌 곳에서 본 결과다(모델의 학습 조건 밖)
+        if not near_pick_spot(info, self.expected, self.pick_radius):
+            return                                    # 집을 곳이 아닌 곳(예: 적재함 안)의 상자다
         before, gap = self.tracker.revision, (now - self.tracker.seen) if self.tracker.seen is not None else -1.0
         revision = self.tracker.update(info, now)
         if revision is None:

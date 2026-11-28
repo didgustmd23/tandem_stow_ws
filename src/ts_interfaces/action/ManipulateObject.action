@@ -59,6 +59,8 @@ geometry_msgs/PoseStamped container_pose   # PLACE + 인식일 때 카메라로 
 string failed_phase              # 실패했을 때 멈춘 단계(아래 phase와 같은 이름). 성공이면 빈 문자열
 string grasp_candidate           # PICK + 인식에서 실제로 쓴 집기 후보(fixed | aligned). 그 밖에는 빈 문자열
 float32 grasp_yaw_rad            # 집게를 기본 방향에서 돌린 각(rad). fixed면 0
+float32 grasp_width_m            # 집게를 닫을 때 기준으로 삼은 물체의 폭(m, 인식 결과). 0이면 고정 위치로 닫았다
+float32 slip_rate_m_s            # 보유 확인 동안 집게 감지 센서의 거리가 늘어난 속도(m/s). 0에 가까우면 멈춰 있다. 재지 못했으면 NaN
 ---
 string phase                     # OBSERVE, DETECT, OPEN, CARRY, APPROACH, DESCEND, GRASP, LIFT, VERIFY, RELEASE, RETREAT, RETRACT, STOW
 float32 progress_ratio                 # 0~1, 끝난 단계 수 / 전체 단계 수
