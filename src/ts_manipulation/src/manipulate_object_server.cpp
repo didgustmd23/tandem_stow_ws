@@ -23,10 +23,12 @@
 //   - 작업대·적재함을 MoveIt 계획 장면에 넣지 않았다. 자유 이동 구간은 물체 위 approach_height에서만 한다.
 //   - 보유 판정은 손바닥 앞에 물체가 있는지만 본다. 비뚤게 물린 것이나 다른 물체를 문 것은 구분하지 못한다.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -37,7 +39,9 @@
 #include <control_msgs/action/gripper_command.hpp>
 #include <geometry_msgs/msg/pose.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/float32.hpp>
 #include <moveit/move_group_interface/move_group_interface.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -89,6 +93,31 @@ public:
     // 집기 후보 aligned: 상자가 집게 방향에서 이보다 덜 돌아가 있으면 고정 방향(fixed)과 같은 집기로 본다
     align_min_yaw_ = param<double>("align_min_yaw_deg", 5.0) * M_PI / 180.0;
 
+    // 집게를 닫는 위치를 물체의 폭에 맞춘다. 고정 위치(gripper_grasp)는 폭 약 9.7 cm까지만 맞는다: 그보다 큰 상자는
+    // 집게가 목표까지 못 닫은 채 과하게 누르는 상태가 되어, 들어 올린 뒤 초당 1~3 mm씩 미끄러지다 떨어졌다(잰 값:
+    // 0.26에서는 9.8 cm부터, 0.20에서는 11.1 cm부터). 손가락 사이의 간격은 대략 opening - per_rad × 위치다.
+    // 간격을 (폭 - squeeze)로 맞춘다. 누르는 깊이가 약 1 cm를 넘으면 미끄러졌다.
+    gripper_adaptive_ = param<bool>("gripper_adaptive", true);
+    gripper_opening_ = param<double>("gripper_opening_m", 0.140);       // 위치 0에서의 간격(개발 초깃값)
+    gripper_per_rad_ = param<double>("gripper_m_per_rad", 0.20);        // 위치 1 rad마다 줄어드는 간격(잰 값에서 추정)
+    gripper_squeeze_ = param<double>("gripper_squeeze_m", 0.005);       // 물체를 누르는 깊이
+    // 보유 확인 때 이 시간 동안 집게 감지 센서의 거리를 지켜봐 미끄러지는 속도를 잰다. slip_fail이면 slip_max_m_s를
+    // 넘는 집기를 실패로 끝낸다(기본은 재서 결과에 적기만 한다)
+    slip_watch_ = param<double>("slip_watch_s", 1.0);
+    slip_max_ = param<double>("slip_max_m_s", 0.0005);
+    slip_fail_ = param<bool>("slip_fail", false);
+    size_sub_ = node_->create_subscription<geometry_msgs::msg::Vector3Stamped>(
+      "perception/box_size", 10, [this](geometry_msgs::msg::Vector3Stamped::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        box_size_ = msg->vector;
+        box_size_wall_time_ = std::chrono::steady_clock::now();
+      });
+    range_sub_ = node_->create_subscription<std_msgs::msg::Float32>(
+      "perception/in_hand_range", 10, [this](std_msgs::msg::Float32::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        hand_range_ = msg->data;
+        hand_range_wall_time_ = std::chrono::steady_clock::now();
+      });
     detection_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
       "perception/box_pose", 10, [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg) {
         std::lock_guard<std::mutex> lock(detection_mutex_);
@@ -268,6 +297,7 @@ private:
     double tool_yaw = grasp_yaw_;
     double box_yaw = 0.0;
     std::string candidate;
+    double grasp_position = gripper_grasp_, grasp_width = 0.0, slip_rate = NAN;
     const auto above = [&] {return toolDown(object[0], object[1], object[2] + approach, tool_yaw);};
     const auto at = [&] {return toolDown(object[0], object[1], object[2], tool_yaw);};
     const uint16_t motion = ManipulateObject::Result::ERROR_MOTION;
@@ -296,9 +326,14 @@ private:
       steps.push_back({"APPROACH", "집을 곳 위로 이동", motion,
           [&] {return carry ? moveStraight(above()) : moveTo(above());}});
       steps.push_back({"DESCEND", "직선 하강", motion, [&] {return moveStraight(at());}});
-      steps.push_back({"GRASP", "집게 닫기", gripper, [&] {return grasp();}});
+      // 용기 안의 물체는 손목 카메라로 크기를 재지 못한다(용기 관측 자세에서는 용기를 본다). 이 물체를 처음 집을 때
+      // 잰 폭을 쓴다. 고정 위치로 닫았더니 운송 시나리오에서 10.4 cm 상자가 초당 1 mm 안팎으로 미끄러졌다.
+      steps.push_back({"GRASP", "집게 닫기", gripper, [&] {
+            grasp_position = rememberedPosition(goal->object_id, grasp_width);
+            return grasp(grasp_position);
+          }});
       steps.push_back({"LIFT", "직선 상승", motion, [&] {return moveStraight(above());}});
-      steps.push_back({"VERIFY", "보유 확인", ManipulateObject::Result::ERROR_GRASP_FAILED, [&] {return verifyHolding();}});
+      steps.push_back({"VERIFY", "보유 확인", ManipulateObject::Result::ERROR_GRASP_FAILED, [&] {return verifyHolding(slip_rate);}});
       steps.push_back({"RETRACT", "운반 자세로 후퇴", motion, [&] {return !carry || moveStraight(*carry);}});
     } else if (is_pick) {
       if (goal->use_perception) {
@@ -312,6 +347,7 @@ private:
                 return false;
               }
               candidate = selectCandidate(*goal, box_yaw, tool_yaw);
+              grasp_position = graspPosition(grasp_width);
               return true;
             }});
       }
@@ -330,9 +366,9 @@ private:
             return moveTo(above());
           }});
       steps.push_back({"DESCEND", "직선 하강", motion, [&] {return moveStraight(at());}});
-      steps.push_back({"GRASP", "집게 닫기", gripper, [&] {return grasp();}});
+      steps.push_back({"GRASP", "집게 닫기", gripper, [&] {return grasp(grasp_position);}});
       steps.push_back({"LIFT", "직선 상승", motion, [&] {return moveStraight(above());}});
-      steps.push_back({"VERIFY", "보유 확인", ManipulateObject::Result::ERROR_GRASP_FAILED, [&] {return verifyHolding();}});
+      steps.push_back({"VERIFY", "보유 확인", ManipulateObject::Result::ERROR_GRASP_FAILED, [&] {return verifyHolding(slip_rate);}});
     } else {
       // 놓을 곳으로 곧장 돌아가면 팔이 놓을 곳 주변(적재함 안)을 낮게 쓸고 지나가, 먼저 놓아 둔 상자를
       // 밀어낸다(실제로 관찰했다). 그래서 놓을 곳과 같은 방향의 더 가깝고 높은 "운반 자세"까지 먼저 돌고,
@@ -389,6 +425,14 @@ private:
       }
     }
 
+    // 작업대에서 인식으로 집은 물체의 폭을 기억한다: 같은 물체를 나중에 용기에서 꺼낼 때 쓴다
+    if (outcome == Outcome::kDone && is_pick && !via_container && grasp_width > 0.0 && !goal->object_id.empty()) {
+      if (known_width_.size() > 256) {
+        known_width_.clear();
+      }
+      known_width_[goal->object_id] = grasp_width;
+    }
+
     // 집다가 실패했을 때의 보유 상태를 정한다. 확인할 수 없으면 "알 수 없음"으로 두고, 추측으로 채우지 않는다.
     if (outcome == Outcome::kFailed && is_pick) {
       const std::string & phase = result->failed_phase;
@@ -414,6 +458,8 @@ private:
     result->object_pose.pose.orientation.w = 1.0;
     result->grasp_candidate = candidate;
     result->grasp_yaw_rad = static_cast<float>(tool_yaw - grasp_yaw_);
+    result->grasp_width_m = static_cast<float>(grasp_width);
+    result->slip_rate_m_s = static_cast<float>(slip_rate);
     if (measured_container) {
       result->container_pose = *measured_container;
     }
@@ -808,9 +854,73 @@ private:
     return gripperHasObject(std::chrono::steady_clock::now(), 4.0);
   }
 
-  // 들어 올린 뒤에 확인한다: 들다가 놓쳤거나 처음부터 허공을 물었으면 카메라 앞에 물체가 없다.
-  bool verifyHolding()
+  // 집게를 닫을 위치: 인식된 물체의 폭에 맞춘다. 폭을 모르거나 gripper_adaptive가 꺼져 있으면 고정 위치다.
+  // 폭은 상자의 변의 길이다. 돌아가 있는 상자를 고정 방향으로 집을 때도 변의 길이를 쓴다: 손가락이 닫히면서 상자를
+  // 돌려 맞추기 때문이다. 모서리 사이의 길이(변 × (cos + sin))로 닫았더니 20회 모두 물지 못했다.
+  // 정육면체 상자로만 확인했다: 변의 길이가 서로 다르면 어느 변을 무는지 가려야 한다(지금은 두 변의 평균).
+  double graspPosition(double & width)
   {
+    width = 0.0;
+    if (!gripper_adaptive_) {
+      return gripper_grasp_;
+    }
+    {
+      std::lock_guard<std::mutex> lock(detection_mutex_);
+      const auto age = std::chrono::steady_clock::now() - box_size_wall_time_;
+      if (!box_size_ || age > std::chrono::seconds(2) || !(box_size_->x > 0.02) || !(box_size_->y > 0.02)) {
+        RCLCPP_WARN(log_, "물체의 크기를 받지 못했다. 집게를 고정 위치 %.3f로 닫는다", gripper_grasp_);
+        return gripper_grasp_;
+      }
+      width = 0.5 * (box_size_->x + box_size_->y);
+    }
+    return positionForWidth(width);
+  }
+
+  double positionForWidth(double width) const
+  {
+    const double position = std::clamp((gripper_opening_ - (width - gripper_squeeze_)) / gripper_per_rad_,
+        gripper_holding_min_ + 0.01, 0.60);
+    RCLCPP_INFO(log_, "물체의 폭 %.3f m → 집게를 %.3f까지 닫는다(고정 위치는 %.3f)", width, position, gripper_grasp_);
+    return position;
+  }
+
+  // 용기에서 꺼낼 때: 이 물체를 작업대에서 집을 때 잰 폭. 모르면 고정 위치다.
+  double rememberedPosition(const std::string & object_id, double & width)
+  {
+    width = 0.0;
+    const auto it = known_width_.find(object_id);
+    if (!gripper_adaptive_ || it == known_width_.end()) {
+      RCLCPP_WARN(log_, "물체 %s의 폭을 모른다. 집게를 고정 위치 %.3f로 닫는다", object_id.c_str(), gripper_grasp_);
+      return gripper_grasp_;
+    }
+    width = it->second;
+    return positionForWidth(width);
+  }
+
+  // 집게 감지 센서가 방금 잰 거리(m). since 이후에 온 값이 wait초 안에 없으면 비어 있다.
+  std::optional<double> handRange(std::chrono::steady_clock::time_point since, double wait)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(wait);
+    while (rclcpp::ok()) {
+      {
+        std::lock_guard<std::mutex> lock(detection_mutex_);
+        if (hand_range_ && hand_range_wall_time_ > since) {
+          return *hand_range_;
+        }
+      }
+      if (std::chrono::steady_clock::now() > deadline) {
+        break;
+      }
+      rclcpp::sleep_for(std::chrono::milliseconds(50));
+    }
+    return std::nullopt;
+  }
+
+  // 들어 올린 뒤에 확인한다: 들다가 놓쳤거나 처음부터 허공을 물었으면 카메라 앞에 물체가 없다.
+  // 물고 있으면 slip_watch초 동안 센서 거리를 지켜봐 미끄러지는 속도를 slip_rate에 적는다.
+  bool verifyHolding(double & slip_rate)
+  {
+    slip_rate = NAN;
     if (!verify_holding_) {
       holding_ = ManipulateObject::Result::HOLDING_YES;
       RCLCPP_WARN(log_, "보유 확인을 생략한다(verify_holding = false): 물고 있다고 가정한다");
@@ -825,10 +935,34 @@ private:
     }
     holding_ = *has ? ManipulateObject::Result::HOLDING_YES : ManipulateObject::Result::HOLDING_NO;
     RCLCPP_INFO(log_, "보유 확인(집게 감지 센서): %s", *has ? "물고 있다" : "물고 있지 않다");
-    return *has;
+    if (!*has || slip_watch_ <= 0.0) {
+      return *has;
+    }
+    const auto began = std::chrono::steady_clock::now();
+    const auto first = handRange(began, 1.0);
+    rclcpp::sleep_for(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(slip_watch_)));
+    const auto later = std::chrono::steady_clock::now();
+    const auto still = gripperHasObject(later, 2.0);
+    const auto last = handRange(later, 1.0);
+    if (still && !*still) {
+      holding_ = ManipulateObject::Result::HOLDING_NO;
+      RCLCPP_ERROR(log_, "보유 확인 중에 물체를 놓쳤다");
+      return false;
+    }
+    if (first && last && std::isfinite(*first) && std::isfinite(*last)) {
+      slip_rate = (*last - *first) / std::chrono::duration<double>(later - began).count();
+      const bool slipping = slip_rate > slip_max_;
+      RCLCPP_INFO(log_, "센서 거리 %.3f → %.3f m (%.1f mm/s)%s", *first, *last, slip_rate * 1000.0,
+        slipping ? ": 미끄러지고 있다" : "");
+      if (slipping && slip_fail_) {
+        RCLCPP_ERROR(log_, "물체가 미끄러지고 있어 실패로 끝낸다(slip_fail)");
+        return false;
+      }
+    }
+    return true;
   }
 
-  bool grasp()
+  bool grasp(double position)
   {
     if (inject_grasp_failures_ > 0) {
       // 시험용 고장 주입(inject_grasp_failures): 집게를 닫지 않아 헛집기를 만든다. 운용에서는 0이다.
@@ -836,7 +970,7 @@ private:
       RCLCPP_WARN(log_, "[시험용 고장 주입] 이번 집기는 집게를 닫지 않는다");
       return moveGripper(gripper_open_);
     }
-    return moveGripper(gripper_grasp_);
+    return moveGripper(position);
   }
 
   // 집게를 연다. 열렸으면 물고 있지 않은 것이 확실하다.
@@ -900,6 +1034,15 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr in_hand_sub_;
   std::optional<bool> in_hand_;
   std::chrono::steady_clock::time_point in_hand_wall_time_;
+  bool gripper_adaptive_{true}, slip_fail_{false};
+  double gripper_opening_{0.140}, gripper_per_rad_{0.20}, gripper_squeeze_{0.005}, slip_watch_{1.0}, slip_max_{0.0005};
+  std::map<std::string, double> known_width_;      // 물체 ID → 작업대에서 집을 때 잰 폭(m). 실행 스레드에서만 쓴다
+  rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr size_sub_;
+  std::optional<geometry_msgs::msg::Vector3> box_size_;
+  std::chrono::steady_clock::time_point box_size_wall_time_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr range_sub_;
+  std::optional<double> hand_range_;
+  std::chrono::steady_clock::time_point hand_range_wall_time_;
   uint8_t holding_{ManipulateObject::Result::HOLDING_UNKNOWN};      // 지금 물체를 물고 있는가(확인된 사실만)
   double tray_observe_radius_{0.45}, tray_observe_height_{0.60};
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr tray_hint_pub_;
