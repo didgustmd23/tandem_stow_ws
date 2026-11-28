@@ -86,6 +86,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_ETA` | `0`이면 `demo_ops.sh`가 이동시간 예측 기록을 끈다. 모델(`models/eta_a200.pkl`)이 있을 때만 켜진다 | `1` |
 | `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent와 로봇별 Agent를 함께 띄운다. 계획과 제안은 기록만 하고 실행은 규칙대로 | `OFF` |
 | `TS_ROBOT_AGENTS` | `0`이면 `TS_AGENT_MODE=ADVISORY`일 때 로봇별 Agent와 집기 후보 게시를 띄우지 않는다 | `1` |
+| `TS_SIM_APPLY_CANDIDATES` | `1`이면 조작 로봇 Agent의 후보 선호를 집기에 반영한다. **발신자 인증 없음, 시뮬레이션 시험 전용**. `observe`는 비교용 대조군(관측만 하고 싣지 않음). `TS_AGENT_MODE=ADVISORY`일 때만 켜진다 | 끔 |
+| `TS_FEED_YAW` | `"최소 최대"`(도). 입고 상자를 작업대에 그 범위에서 돌려 놓는다(`TS_FEED_SEED`로 순서 고정) | 돌리지 않음 |
 | `TS_AGENT_POLICY` | 모의 LLM의 정책 (`rule` 또는 `last_rack`) | `rule` |
 | `TS_OLLAMA_URL` | 중앙 Agent를 Ollama의 로컬 LLM으로 돌릴 때의 서버 주소 (`backend:=ollama`) | `http://localhost:11434` |
 | `TS_GRASP` | `0`이면 `demo_grasp_collect.sh`가 성공 확률 추정 노드를 띄우지 않는다. 모델(`models/grasp_a200.pkl`)이 있을 때만 켜진다 | `1` |
