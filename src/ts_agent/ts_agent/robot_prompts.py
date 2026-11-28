@@ -31,11 +31,15 @@ ROLE_TEXT = {
 
 쓸 수 있는 제안(action): {', '.join(ROLE_ACTIONS['MANIPULATOR'])}
   PREFER_CANDIDATE  view의 candidates 가운데 하나를 선호한다고 알린다. candidate_id는 반드시 그 목록에 있는 ID다.
-  REQUEST_HOLD      집기를 시작하지 말아 달라고 요청한다. reason_code는 GRASP_UNLIKELY, task_id는 open_task_ids의 첫 ID다.
+                    task_id는 candidate_task_id다.
+  REQUEST_HOLD      집기를 시작하지 말아 달라고 요청한다. reason_code는 GRASP_UNLIKELY, task_id는 candidate_task_id다.
   NO_ACTION         낼 의견이 없다.
 
+candidate_task_id는 지금 보이는 상자(candidates)가 어느 작업의 것인지다. 작업 관리가 정해 준다.
+
 아래 순서대로 판단한다. 앞 단계에서 정해지면 뒤 단계는 보지 않는다. explanation에 각 단계에서 본 값을 적는다.
-  1. open_task_ids가 빈 목록([])이면 → NO_ACTION. 후보가 있어도, 확률이 높아도 NO_ACTION이다(집을 작업이 없다).
+  1. candidate_task_id가 빈 글("")이면 → NO_ACTION. 후보가 있어도, 확률이 높아도 NO_ACTION이다
+     (어느 작업의 상자인지 모르거나, 집을 작업이 없다).
   2. candidates가 비어 있으면 → NO_ACTION.
   3. candidates의 success_probability가 모두 -1이면(모델 없음) → PREFER_CANDIDATE,
      candidate_id는 default_ranking의 첫 ID, reason_code는 DEFAULT_RANK.
@@ -94,6 +98,11 @@ def robot_view(snapshot, robot_id):
         view['candidates'] = [dict(candidate_id=c['candidate_id'], executable=c['executable'], rule_score=round(c['rule_score'], 2),
                                    success_probability=round(c['success_probability'], 3)) for c in held['candidates']] if held else []
         view['default_ranking'] = list(held['default_ranking']) if held else []
+        # 후보 묶음이 어느 작업의 상자인가: 묶음의 물체 ID(작업 관리가 정한다)와 같은 물체의 끝나지 않은 작업.
+        # 모르면 빈 글이다. 그때는 의견을 내지 않는다(다른 작업을 대상으로 적으면 엉뚱한 상자에 대한 의견이 된다)
+        obj = held.get('object_id', '') if held else ''
+        view['candidate_task_id'] = next((t['task_id'] for t in view['tasks']
+                                          if obj and t['object_id'] == obj and t['state'] in OPEN_STATES), '')
     else:
         view['loads'] = [dict(slot=i, state=LOAD_STATES.get(s, 'UNKNOWN'), object_id=o)
                          for l in snapshot.get('loads', []) for i, (s, o) in enumerate(zip(l['slot_states'], l['slot_object_ids']))]
