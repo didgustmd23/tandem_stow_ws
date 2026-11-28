@@ -56,18 +56,18 @@ class MockRobotBackend(Backend):
                 return dict(action='REQUEST_HOLD', task_id=tasks[0], reason_code='BATTERY_LOW', candidate_id='',
                             explanation=f'잔량 {view["robot"]["battery_percent"]}%')
             return nothing
-        candidates = view.get('candidates', [])
-        if not candidates or not tasks:
+        candidates, target = view.get('candidates', []), view.get('candidate_task_id', '')
+        if not candidates or not target:
             return nothing
         known = [c for c in candidates if c['success_probability'] >= 0]
         if self.policy == 'default' or not known:
-            return dict(action='PREFER_CANDIDATE', task_id=tasks[0], reason_code='DEFAULT_RANK',
+            return dict(action='PREFER_CANDIDATE', task_id=target, reason_code='DEFAULT_RANK',
                         candidate_id=view['default_ranking'][0], explanation='기본 순위의 첫 후보')
         best = max(known, key=lambda c: c['success_probability'])
         if best['success_probability'] < GRASP_UNLIKELY_BELOW:
-            return dict(action='REQUEST_HOLD', task_id=tasks[0], reason_code='GRASP_UNLIKELY', candidate_id='',
+            return dict(action='REQUEST_HOLD', task_id=target, reason_code='GRASP_UNLIKELY', candidate_id='',
                         explanation=f'가장 좋은 후보({best["candidate_id"]})의 성공 확률이 {best["success_probability"]:.2f}다')
-        return dict(action='PREFER_CANDIDATE', task_id=tasks[0], reason_code='BEST_PROBABILITY', candidate_id=best['candidate_id'],
+        return dict(action='PREFER_CANDIDATE', task_id=target, reason_code='BEST_PROBABILITY', candidate_id=best['candidate_id'],
                     explanation=f'성공 확률 {best["success_probability"]:.2f}로 가장 높다')
 
     def complete(self, system, user):
@@ -81,7 +81,8 @@ class MockRobotBackend(Backend):
         if self.fault == 'other_tool':
             out = dict(out, action='ASSIGN_TASK', reason_code='TAKE_OVER')
         elif self.fault == 'invented':
-            out = dict(action='PREFER_CANDIDATE', task_id=tasks[0] if tasks else '', reason_code='BEST_PROBABILITY',
+            out = dict(action='PREFER_CANDIDATE', task_id=view.get('candidate_task_id') or (tasks[0] if tasks else ''),
+                       reason_code='BEST_PROBABILITY',
                        candidate_id='top_grasp_fast', explanation='더 빠른 집기')
         elif self.fault == 'no_evidence':
             out = dict(action='REQUEST_HOLD', task_id=tasks[0] if tasks else '', reason_code=HOLD_REASONS[self.role][0],

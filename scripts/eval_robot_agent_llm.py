@@ -44,7 +44,7 @@ def snapshot(probabilities=(0.35, 0.92), battery=80.0, battery_low=False, loads=
     names = ('fixed', 'aligned')[:len(probabilities)]
     candidates = [dict(candidate_id=n, grasp_yaw_deg=0.0, rule_score=s, success_probability=p, executable=n == 'fixed')
                   for n, s, p in zip(names, (1.0, 0.5), probabilities)]
-    sets = [dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=True,
+    sets = [dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=True, object_id='box_001',
                  default_ranking=list(names), candidates=candidates)] if candidates else []
     return dict(
         snapshot_id=8, schema_version=1, mode=1, corridors=[], slots=[], missing_sources=[],

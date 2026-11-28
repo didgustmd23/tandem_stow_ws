@@ -24,7 +24,7 @@ def snapshot(probabilities=(0.35, 0.92), battery_low=False, loads=(1, 2), task_s
                 dict(robot_id='robot_2', team_id='team_1', role='TRANSPORTER', availability='AVAILABLE', fault_reason='',
                      battery_percent=22.0 if battery_low else 80.0, battery_low=battery_low)],
         tasks=[dict(task_id='task-0001', object_id='box_001', state=task_state, team_id='team_1', source_location_id='IB-01')],
-        candidate_sets=[dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=valid,
+        candidate_sets=[dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=valid, object_id='box_001',
                              default_ranking=['fixed', 'aligned'], candidates=candidates)],
         loads=[dict(robot_id='robot_2', slot_states=list(loads), slot_object_ids=['box_001', ''])])
 
@@ -150,7 +150,7 @@ def key(robot, snap):
 
 
 def test_proposal_key_changes_only_with_the_situation():
-    assert key('robot_1', snapshot()) == ('candidates', 'cs-robot_1-4', 4)
+    assert key('robot_1', snapshot()) == ('candidates', 'cs-robot_1-4', 4, 'task-0001')
     changed = snapshot()
     changed['robots'][0]['battery_percent'] = 55.0                    # 의견과 무관한 값
     assert key('robot_1', changed) == key('robot_1', snapshot())
@@ -231,3 +231,23 @@ def test_same_opinion_is_recognised_across_scenes():
     assert agent.same_opinion_key(first) == agent.same_opinion_key(second)
     other, _ = parse_proposal(*answer('robot_1', snapshot(probabilities=(0.9, 0.4))))
     assert agent.same_opinion_key(other) != agent.same_opinion_key(first)
+
+
+def test_manipulator_names_the_task_of_the_box_it_sees():
+    """후보 묶음의 물체(작업 관리가 정한다)와 같은 물체의 작업을 대상으로 적는다. 끝나지 않은 첫 작업이 아니다."""
+    two = snapshot()
+    two['tasks'].insert(0, dict(task_id='task-0000', object_id='box_000', state=QUEUED, team_id='team_1', source_location_id='IB-01'))
+    view = robot_view(two, 'robot_1')
+    assert view['open_task_ids'] == ['task-0000', 'task-0001'] and view['candidate_task_id'] == 'task-0001'
+    text, role = answer('robot_1', two)
+    assert json.loads(text)['task_id'] == 'task-0001'
+    assert key('robot_1', two)[-1] == 'task-0001'
+
+
+def test_manipulator_says_nothing_when_the_box_is_of_no_known_task():
+    unknown = snapshot()
+    unknown['candidate_sets'][0]['object_id'] = ''
+    assert robot_view(unknown, 'robot_1')['candidate_task_id'] == ''
+    assert key('robot_1', unknown) is None
+    text, role = answer('robot_1', unknown)
+    assert json.loads(text)['action'] == 'NO_ACTION'

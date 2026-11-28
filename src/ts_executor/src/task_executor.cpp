@@ -311,6 +311,12 @@ private:
     mg.use_perception = goal->use_perception;
     mg.container_pose = goal->container_pose;
     mg.approach_height_m = goal->approach_height_m;
+    // 집기 후보 선호: 해석하지 않고 그대로 넘긴다(쓸지는 조작 서버가 다시 확인하고 정한다)
+    mg.has_candidate_preference = goal->has_candidate_preference;
+    mg.preferred_candidate_id = goal->preferred_candidate_id;
+    mg.candidate_set_id = goal->candidate_set_id;
+    mg.candidate_proposal_id = goal->candidate_proposal_id;
+    mg.candidate_scene_revision = goal->candidate_scene_revision;
     rclcpp_action::Client<ManipulateObject>::SendGoalOptions options;
     options.feedback_callback =
       [this, handle](ManipHandle::SharedPtr, const std::shared_ptr<const ManipulateObject::Feedback> fb) {
@@ -349,6 +355,8 @@ private:
     result->failed_phase = mr.failed_phase;
     result->object_pose = mr.object_pose;
     result->container_pose = mr.container_pose;
+    result->grasp_candidate = mr.grasp_candidate;
+    result->grasp_yaw_rad = mr.grasp_yaw_rad;
     bool succeeded = wrapped.code == rclcpp_action::ResultCode::SUCCEEDED && mr.status == ManipulateObject::Result::STATUS_SUCCEEDED;
     if (tripped) {
       finish(handle, result, Result::STATUS_FAILED, Result::ERROR_INTERLOCK_TRIPPED, why + " — 조작을 중단시켰다");

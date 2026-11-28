@@ -21,6 +21,13 @@ geometry_msgs/PoseStamped target_pose
 bool use_perception
 geometry_msgs/PoseStamped container_pose
 float32 approach_height_m
+# 집기 후보 선호: 조작 서버(ManipulateObject)의 같은 이름 필드로 그대로 넘긴다. 작업 관리가 시뮬레이션 시험용
+# 모드(sim_apply_candidates)에서만 채운다
+bool has_candidate_preference
+string preferred_candidate_id
+string candidate_set_id
+string candidate_proposal_id
+uint64 candidate_scene_revision
 
 # ── KIND_CONFIRM_LOAD
 uint8 slot_index
@@ -54,6 +61,8 @@ uint8 tool_holding
 string failed_phase
 geometry_msgs/PoseStamped object_pose
 geometry_msgs/PoseStamped container_pose
+string grasp_candidate          # 조작 서버가 실제로 쓴 집기 후보(fixed | aligned). PICK + 인식에서만
+float32 grasp_yaw_rad           # 집게를 기본 방향에서 돌린 각(rad)
 
 # ── KIND_CONFIRM_LOAD: 판정한 그 자리의 상태(LoadState.SLOT_*)
 uint8 load_state

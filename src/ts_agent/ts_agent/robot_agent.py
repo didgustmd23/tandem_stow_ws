@@ -50,14 +50,16 @@ STATE = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=D
 
 def proposal_key(view, snapshot):
     """의견이 달라질 수 있는 입력. 같으면 다시 묻지 않는다. 낼 상황이 아니면 None.
-    조작 로봇: 끝나지 않은 작업이 있고 유효한 후보 묶음이 있을 때 — (묶음 ID, 장면 revision).
+    조작 로봇: 유효한 후보 묶음이 있고 그것이 어느 작업의 상자인지 알 때 — (묶음 ID, 장면 revision, 작업).
     운송 로봇: 끝나지 않은 작업이 있고 저전력이거나 적재가 확인되지 않았을 때 — (저전력, 미확인 자리들, 작업들)."""
     tasks = tuple(open_task_ids(view))
     if not tasks or view['robot']['availability'] == 'FAULT':
         return None
     if view['robot']['role'] == 'MANIPULATOR':
         held = next((s for s in snapshot.get('candidate_sets', []) if s.get('valid')), None)
-        return ('candidates', held['candidate_set_id'], held['scene_revision']) if held and view['candidates'] else None
+        if not held or not view['candidates'] or not view.get('candidate_task_id'):
+            return None
+        return ('candidates', held['candidate_set_id'], held['scene_revision'], view['candidate_task_id'])
     unconfirmed = () if view.get('handover_locked') else tuple(
         l['slot'] for l in view.get('loads', []) if l['state'] in ('UNKNOWN', 'LOST'))
     if not view['robot']['battery_low'] and not unconfirmed:

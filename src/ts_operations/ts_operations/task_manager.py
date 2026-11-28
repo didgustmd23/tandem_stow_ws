@@ -118,6 +118,9 @@ class TaskManager(Node):
         self.nav, self.dock, self.local = {}, {}, {}
         self.partner = {}                             # 로봇 -> 같은 팀의 상대 로봇
         self.halted = {}                              # 로봇 -> 세운 사유. 들어 있는 동안 그 로봇에 주행을 시키지 않는다
+        # 조작 로봇 -> (물체 ID, 시작한 단조 시각): 작업대에서 인식으로 집는 중인 물체. 그동안 그 로봇이 낸 집기 후보
+        # 묶음이 어느 물체의 것인지 Agent 창구가 정하는 데 쓴다(인식만으로는 물체 ID를 모른다)
+        self.picking = {}
         self.in_handover, self.load_unknown_since, self.transfer_count = {}, {}, 0
         self.stopped = {}                             # 팀 -> 멈춘 사유. 들어 있으면 그 팀은 더 움직이지 않는다
         # 이동시간 예측(설계 4.4절): 모델 파일을 주면 주행 구간마다 출발 전 예측과 실제 걸린 시간을 기록한다.
@@ -162,6 +165,21 @@ class TaskManager(Node):
             self.get_logger().error(f'모르는 agent_mode {agent_mode!r}: OFF로 뜬다')
         elif agent_mode != 'OFF':
             self.agent = AgentDesk(self, agent_mode)
+        # 시뮬레이션 시험용: 검증을 통과한 조작 로봇 Agent의 후보 선호를 집기 Goal에 싣는다(설계의 ASSISTED가 하는 일 가운데
+        # 이 하나만). 실제 발신자 인증이 없어 ASSISTED는 막혀 있다. 설계는 개발 모의 시험을 허용하되 그것을 인증 검증으로
+        # 보고하지 말라고 한다. 그래서 ADVISORY에서만 켜지고, 켜면 기록과 기록 파일에 그렇게 남긴다
+        self.sim_apply = bool(self.declare_parameter('sim_apply_candidates', False).value)
+        # 비교 시험의 대조군: 관측 단계와 의견 선택은 똑같이 하되 집기 Goal에 싣지 않는다(반영의 효과만 가르려고)
+        self.sim_observe_only = bool(self.declare_parameter('sim_observe_only', False).value)
+        if self.sim_apply and agent_mode != 'ADVISORY':
+            self.get_logger().error('sim_apply_candidates는 agent_mode가 ADVISORY일 때만 켠다: 끈다')
+            self.sim_apply = False
+        if self.sim_apply:
+            self.get_logger().warn('[시험용] 조작 로봇 Agent의 후보 선호를 집기에 반영한다. 발신자 인증 없음, 시뮬레이션 시험 전용')
+            self.record('sim_apply_candidates', enabled=True, observe_only=self.sim_observe_only,
+                        note='발신자 인증 없음. 시뮬레이션 시험 전용이며 인증 검증이 아니다')
+            if self.sim_observe_only:
+                self.get_logger().warn('[시험용] 대조군: 관측과 의견 선택만 하고 집기에는 싣지 않는다')
         self.create_timer(1.0, self.publish, callback_group=self.group)
         for team_id in self.team_ids:
             threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
@@ -521,7 +539,8 @@ class TaskManager(Node):
         """정차 자세에서 접근 시작점까지 곧게 후진한다."""
         return self.dock_at(robot, self.site.standoff(park), edge, tolerance=0.05)
 
-    def manipulate(self, robot, task, operation, target=(0.0, 0.0, 0.0), container=None, perception=False, approach=0.0):
+    def manipulate(self, robot, task, operation, target=(0.0, 0.0, 0.0), container=None, perception=False, approach=0.0,
+                   preference=None):
         """조작 하나를 로봇의 실행기(A)에 맡긴다. 실행기는 두 로봇의 인계 잠금·실제 정지를 확인한 뒤에만 조작 서버(C)에
         넘기고, 실행 중에도 그 조건을 감시한다. 결과: dict(ok, answered, error, phase, holding, message).
         answered가 False면 조작 결과를 믿을 수 없는 것이다(응답 없음, 시작 거절, 실행 중 조건이 깨져 중단)."""
@@ -531,6 +550,12 @@ class TaskManager(Node):
         goal.target_pose.header.frame_id = 'base_link'
         goal.target_pose.pose.position.x, goal.target_pose.pose.position.y, goal.target_pose.pose.position.z = map(float, target)
         goal.target_pose.pose.orientation.w = 1.0
+        if preference is not None:
+            goal.has_candidate_preference = True
+            goal.preferred_candidate_id = preference['candidate_id']
+            goal.candidate_set_id = preference['candidate_set_id']
+            goal.candidate_proposal_id = preference['proposal_id']
+            goal.candidate_scene_revision = preference['scene_revision']
         if container is not None:
             goal.container_pose.header.frame_id = 'base_link'
             p = goal.container_pose.pose
@@ -546,7 +571,8 @@ class TaskManager(Node):
             self.record('interlock', robot=robot, task_id=task['id'], error=r.error_code, message=r.message)
             return dict(unknown, message=f'실행기: {r.message}')
         ok = response.status == GoalStatus.STATUS_SUCCEEDED and r.status == ExecuteLocalTask.Result.STATUS_SUCCEEDED
-        return dict(ok=ok, answered=True, error=r.manipulation_error_code, phase=r.failed_phase, holding=r.tool_holding, message=r.message)
+        return dict(ok=ok, answered=True, error=r.manipulation_error_code, phase=r.failed_phase, holding=r.tool_holding, message=r.message,
+                    candidate=r.grasp_candidate, grasp_yaw=r.grasp_yaw_rad)
 
     def local_task(self, robot, kind, task_id='ops', **fields):
         """조작이 아닌 로컬 작업(잠금·해제·적재 확인)을 로봇의 실행기에 맡긴다. 결과: (성공, 설명)."""
@@ -597,11 +623,37 @@ class TaskManager(Node):
         self.record('retry', task_id=task['id'], what=kind, used=used, limit=LIMITS[kind])
         return True
 
-    def pick(self, robot, task, target, container=None, perception=False):
-        """집는다. 실패하면 원인에 맞는 복구를 예산 안에서 반복한다. 결과: (성공, 실패 사유, 팔이 비어 안전한가)."""
+    def observe_for_preference(self, robot, task, target):
+        """시험용 모드의 집기 앞 단계: 관측만 하고(OBSERVE), 그동안 도착한 후보 선호를 고른다. 선호 dict 또는 None.
+        관측이 실패해도 집기는 그대로 한다(집기 Goal이 스스로 다시 관측한다)."""
+        started = time.monotonic()
+        r = self.manipulate(robot, task, ManipulateObject.Goal.OPERATION_OBSERVE, target, perception=True)
+        if not r['ok']:
+            self.record('candidate_preference', task_id=task['id'], robot=robot, applied=False, why='OBSERVE_FAILED',
+                        message=r['message'])
+            return None
+        preference, why = self.agent.preference_for(robot, task['id'], started)
+        if preference is not None and self.sim_observe_only:
+            why = 'OBSERVE_ONLY'                  # 대조군: 실을 수 있었지만 싣지 않는다
+        self.record('candidate_preference', task_id=task['id'], robot=robot,
+                    applied=preference is not None and not self.sim_observe_only, why=why,
+                    proposal_id=(preference or {}).get('proposal_id', ''), candidate_id=(preference or {}).get('candidate_id', ''),
+                    candidate_set_id=(preference or {}).get('candidate_set_id', ''),
+                    waited_s=round(time.monotonic() - started, 2))
+        return None if self.sim_observe_only else preference
+
+    def pick(self, robot, task, target, container=None, perception=False, before=None):
+        """집는다. 실패하면 원인에 맞는 복구를 예산 안에서 반복한다. 결과: (성공, 실패 사유, 팔이 비어 안전한가).
+        before: 시도마다 집기 Goal 앞에 부르는 함수. 후보 선호(dict) 또는 None을 돌려준다(시험용 모드)."""
         R = ManipulateObject.Result
         while rclpy.ok():
-            r = self.manipulate(robot, task, ManipulateObject.Goal.OPERATION_PICK, target, container, perception)
+            preference = before() if before else None
+            r = self.manipulate(robot, task, ManipulateObject.Goal.OPERATION_PICK, target, container, perception,
+                                preference=preference)
+            if before:
+                self.record('grasp_result', task_id=task['id'], robot=robot, ok=r['ok'], error=r['error'], phase=r['phase'],
+                            requested=(preference or {}).get('candidate_id', ''), used=r.get('candidate', ''),
+                            grasp_yaw_deg=round(math.degrees(r.get('grasp_yaw', 0.0)), 1))
             if r['ok']:
                 return True, '', False
             if not r['answered']:
@@ -742,7 +794,14 @@ class TaskManager(Node):
                     self.reserved[task['destination']] = task['id']
                 self.set_task(task, state=GroupTask.STATE_ASSIGNED)
                 self.set_task(task, state=GroupTask.STATE_RUNNING, step='LOAD')
-                ok, why, safe = self.pick(m, task, PICK_FROM_TABLE, perception=True)
+                with self.lock:
+                    self.picking[m] = (task['object'], time.monotonic())
+                try:
+                    before = (lambda: self.observe_for_preference(m, task, PICK_FROM_TABLE)) if self.sim_apply else None
+                    ok, why, safe = self.pick(m, task, PICK_FROM_TABLE, perception=True, before=before)
+                finally:
+                    with self.lock:
+                        self.picking.pop(m, None)
                 if ok:
                     ok, why, safe = self.place(m, task, self.site.tray_slot(tray_at_source, len(loaded), lift=0.01), container=tray_at_source)
                 if ok:

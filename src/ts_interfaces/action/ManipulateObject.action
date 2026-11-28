@@ -5,6 +5,9 @@
 uint8 OPERATION_PICK = 1     # 집기: 끝나면 물체를 든 채 집은 곳 위에 멈춘다
 uint8 OPERATION_PLACE = 2    # 놓기: 끝나면 팔을 접는다
 uint8 OPERATION_STOW = 3     # 팔만 접는다(target_pose는 보지 않는다). 실패 뒤 다음 시도를 깨끗한 자세에서 시작할 때 쓴다
+uint8 OPERATION_OBSERVE = 4  # 관측만: PICK + 인식과 같은 관측 자세로 가서 상자 인식 결과를 받고 그 자세에 머문다(물체를
+                             # 건드리지 않는다). 인식 결과로 낸 집기 후보에 Agent가 의견을 낼 시간을 두려고 집기 앞에 따로
+                             # 부른다(설계 7.13절: 의견은 Goal을 보낼 때 이미 도착한 것만 싣는다). use_perception = true 여야 한다
 
 string task_id               # 작업 ID(기록용, 서버는 해석하지 않는다)
 string object_id             # 물품 ID(기록용)
@@ -30,6 +33,8 @@ float32 approach_height_m
 bool has_candidate_preference
 string preferred_candidate_id    # fixed: 집게를 고정된 방향으로 / aligned: 집게를 상자의 변에 맞춰 돌려서
 string candidate_set_id          # 의견의 근거가 된 후보 묶음(기록용)
+string candidate_proposal_id     # 그 의견의 제안 ID(기록용)
+uint64 candidate_scene_revision  # 그 의견이 근거로 든 장면 revision(기록용)
 ---
 uint8 STATUS_SUCCEEDED = 1
 uint8 STATUS_FAILED = 2      # 단계 하나가 실패해 그 자리에서 멈췄다

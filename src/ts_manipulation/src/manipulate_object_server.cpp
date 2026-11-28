@@ -69,6 +69,7 @@ public:
     gripper_action_ = param<std::string>("gripper_action", "arm_0_gripper_controller/gripper_cmd");
     // 관측 지점에서 tool0까지의 높이. 관측 지점이 팔 받침에서 0.65 m일 때 0.55는 도달 한계에 가까워 0.50으로 둔다.
     observe_height_ = param<double>("observe_height", 0.50);
+    observe_dwell_ = param<double>("observe_dwell", 2.5);     // OBSERVE: 인식 결과를 받은 뒤 관측 자세에 머무는 시간(초)
     detection_timeout_ = param<double>("detection_timeout", 15.0);
     // 집을 때 공구의 방향(공구 x축이 차체 x축과 이루는 각). 집게는 180도 돌려도 같으므로 0과 π는 잡는 모양이 같다.
     // π로 두는 이유: 집게 카메라가 공구의 y축 쪽에 달려 있는데, π일 때 그쪽이 차체의 왼쪽(운송 로봇이 서는 쪽)이다.
@@ -235,10 +236,15 @@ private:
   {
     const auto & p = goal.target_pose.pose.position;
     const bool is_stow = goal.operation == ManipulateObject::Goal::OPERATION_STOW;
-    if (!is_stow && goal.operation != ManipulateObject::Goal::OPERATION_PICK &&
+    const bool is_observe = goal.operation == ManipulateObject::Goal::OPERATION_OBSERVE;
+    if (!is_stow && !is_observe && goal.operation != ManipulateObject::Goal::OPERATION_PICK &&
       goal.operation != ManipulateObject::Goal::OPERATION_PLACE)
     {
       RCLCPP_ERROR(log_, "Goal 거절: 알 수 없는 operation %u", goal.operation);
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (is_observe && (!goal.use_perception || !goal.container_pose.header.frame_id.empty())) {
+      RCLCPP_ERROR(log_, "Goal 거절: OBSERVE는 use_perception = true이고 container_pose가 비어 있어야 한다");
       return rclcpp_action::GoalResponse::REJECT;
     }
     if (!is_stow && goal.target_pose.header.frame_id != base_frame_) {
@@ -281,7 +287,8 @@ private:
     const auto goal = handle->get_goal();
     const bool is_pick = goal->operation == ManipulateObject::Goal::OPERATION_PICK;
     const bool is_stow = goal->operation == ManipulateObject::Goal::OPERATION_STOW;
-    const char * operation_name = is_stow ? "STOW" : is_pick ? "PICK" : "PLACE";
+    const bool is_observe = goal->operation == ManipulateObject::Goal::OPERATION_OBSERVE;
+    const char * operation_name = is_stow ? "STOW" : is_observe ? "OBSERVE" : is_pick ? "PICK" : "PLACE";
     const auto & t = goal->target_pose.pose.position;
     RCLCPP_INFO(log_, "Goal 시작: %s, 작업 '%s', 물품 '%s', 목표 (%.3f, %.3f, %.3f)%s",
       operation_name, goal->task_id.c_str(), goal->object_id.c_str(), t.x, t.y, t.z,
@@ -306,7 +313,20 @@ private:
     std::optional<geometry_msgs::msg::Pose> carry;     // 단계들이 실행 시점에 참조하므로 여기서 선언한다
     std::optional<geometry_msgs::msg::PoseStamped> measured_container;
     std::vector<Step> steps;
-    if (is_stow) {
+    if (is_observe) {
+      // 관측만: 집기와 같은 관측 자세로 가서 인식 결과를 받고, 그 자세에 observe_dwell초 머문다. 그동안 집기 후보 게시
+      // 노드가 안정된 인식 결과로 후보 묶음을 내고, Agent가 의견을 낸다. 머무는 것은 관측을 내보이는 시간이다
+      // (특정 의견을 기다리는 것이 아니다: 작업 관리는 이 Goal이 끝났을 때 도착해 있는 의견만 쓴다).
+      steps.push_back({"OBSERVE", "관측 자세로 이동", motion,
+          [&] {return moveTo(toolDownAt(t.x, t.y, t.z + observe_height_));}});
+      steps.push_back({"DETECT", "상자 인식 결과 대기", ManipulateObject::Result::ERROR_NO_DETECTION,
+          [&] {return waitForDetection(object, box_yaw);}});
+      steps.push_back({"DWELL", "관측 자세에 머묾", motion, [&] {
+            rclcpp::sleep_for(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::duration<double>(observe_dwell_)));
+            return true;
+          }});
+    } else if (is_stow) {
       // 팔만 접는다. 작업 관리가 실패 뒤 복구할 때, 다음 시도를 깨끗한 자세에서 시작하려고 부른다.
       steps.push_back({"STOW", "접은 자세로 복귀", motion, [&] {return moveToNamed(stow_state_);}});
     } else if (is_pick && via_container) {
@@ -1023,7 +1043,7 @@ private:
   std::atomic<bool> busy_{false};
   std::thread worker_;
   std::string group_, ee_link_, base_frame_, stow_state_, gripper_action_;
-  double observe_height_{0.55}, detection_timeout_{15.0};
+  double observe_height_{0.55}, detection_timeout_{15.0}, observe_dwell_{2.5};
   double grasp_yaw_{M_PI}, tcp_offset_{0.2}, approach_height_{0.12}, align_min_yaw_{0.087};
   double carry_radius_{0.45}, carry_lift_{0.15}, carry_max_tool_z_{0.99};
   std::optional<Eigen::Vector3d> arm_base_;
