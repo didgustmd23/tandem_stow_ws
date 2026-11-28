@@ -5,6 +5,8 @@
 
 출력: perception/in_hand (std_msgs/Bool): 손바닥 앞 present_max 안에 물체가 있는가.
       perception/in_hand_info (std_msgs/String): 잰 거리 등 진단용 문자열.
+      perception/in_hand_range (std_msgs/Float32): 잰 거리(m). 조작 서버가 물체가 미끄러지는지 볼 때 쓴다
+          (물고 있는 물체가 아래로 미끄러지면 이 거리가 늘어난다).
 
 주의: 이 값은 "손바닥 앞에 물체가 있다"는 사실이다. 집게를 닫기 전에 물체 위로 내려가 있을 때도 참이 된다.
 "물고 있다"는 판정은 조작 서버가 집게를 닫고 들어 올린 뒤에 이 값을 읽어서 내린다.
@@ -21,7 +23,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float32, String
 
 
 class HandMonitor(Node):
@@ -33,6 +35,7 @@ class HandMonitor(Node):
         self.present_max = self.declare_parameter('present_max', 0.08).value
         self.pub = self.create_publisher(Bool, 'perception/in_hand', 10)
         self.pub_info = self.create_publisher(String, 'perception/in_hand_info', 10)
+        self.pub_range = self.create_publisher(Float32, 'perception/in_hand_range', 10)
         self.create_subscription(LaserScan, self.topic, self.on_scan, qos_profile_sensor_data)
         self.get_logger().info(f'보유 감시 시작: 센서 {self.topic}, 기준 거리 {self.present_max} m')
 
@@ -40,6 +43,7 @@ class HandMonitor(Node):
         distance = msg.ranges[0] if msg.ranges else float('nan')
         present = math.isfinite(distance) and distance < self.present_max
         self.pub.publish(Bool(data=present))
+        self.pub_range.publish(Float32(data=float(distance)))
         self.pub_info.publish(String(data=f'range={distance:.3f} present={present}'))
 
 
