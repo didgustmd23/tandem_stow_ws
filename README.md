@@ -64,7 +64,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `demo_anomaly.sh` | 정상 주행으로 학습한 뒤 고장 세 가지를 주입해 제어 이상 탐지 평가 (약 16분) |
 | `demo_collect.sh [분]` | ML 학습 자료 수집: 두 로봇을 무작위 목표로 주행시켜 구간별 소요 시간과 위치 특징을 모은다 |
 | `demo_localization.sh` | 위치 추정을 일부러 틀리게 해서 위치 이상 탐지의 오탐·탐지 여부·지연을 평가 (약 9분) |
-| `demo_grasp_collect.sh [분]` | 집기 성공 확률의 학습 자료 수집: 작업대에 상자를 조건을 바꿔 가며 놓고 집게 한다 (250회에 약 2시간). `--candidate both`면 같은 상자를 고정 방향과 상자에 맞춰 돌린 집기로 한 번씩 집어 견준다 |
+| `demo_grasp_collect.sh [분]` | 집기 성공 확률의 학습 자료 수집: 작업대에 상자를 조건을 바꿔 가며 놓고 집게 한다 (250회에 약 2시간). `--candidate both`면 같은 상자를 고정 방향과 상자에 맞춰 돌린 집기로 한 번씩 집어 견준다. `--hold-s N`이면 결과가 나온 뒤 N초 들고 있다가 들렸는지 본다 |
 | `demo_yolo_dataset.sh` | YOLO 학습 영상 만들기: 촬영용 카메라를 옮겨 가며 찍고 정답은 가제보의 실제 값으로 매긴다 (2,000장에 약 55분) |
 | `demo_agent.sh` | 중앙 Agent의 계획과 로봇별 Agent의 제안: 제출·검증·기록·거절·격리 확인(21가지). 시뮬레이션 없이 약 7분, `--sim`이면 전체 운송을 ADVISORY로(중앙 Agent만) |
 
@@ -88,6 +88,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_AGENT_POLICY` | 모의 LLM의 정책 (`rule` 또는 `last_rack`) | `rule` |
 | `TS_OLLAMA_URL` | 중앙 Agent를 Ollama의 로컬 LLM으로 돌릴 때의 서버 주소 (`backend:=ollama`) | `http://localhost:11434` |
 | `TS_GRASP` | `0`이면 `demo_grasp_collect.sh`가 성공 확률 추정 노드를 띄우지 않는다. 모델(`models/grasp_a200.pkl`)이 있을 때만 켜진다 | `1` |
+| `TS_GRIPPER_GRASP` | 조작 서버가 상자 크기를 받지 못했을 때 집게를 닫는 고정 위치(`pick_setup.sh`를 거치는 시연). 크기를 받으면 쓰지 않는다 | `0.26` |
 | `TS_ANOMALY_ARGS` | `demo_anomaly.sh`의 구간 길이 등 (예: `--normal 300`) | 없음 |
 
 ### 기본 도구
