@@ -130,7 +130,7 @@ bash scripts/demo_anomaly.sh --headless
 ## 5. 저장소 상태
 
 - 집기 성공 확률, 물체 인식, Ollama 백엔드, 모델별 보고서까지 `main`에 합쳐져 있다.
-- 로봇별 Agent(PR 8)와 운송 시나리오에 붙이며 고친 것(PR 9)은 `main`에 들어 있다. 조작 서버가 집기 후보를 받게 한 것(PR 10)도 `main`에 들어 있다. 집게를 상자 폭에 맞춰 닫게 한 것과 재학습(PR 11)도 `main`에 들어 있다. 통신 계층을 Cyclone DDS로 바꾼 것은 브랜치 `work/nav-start-failure`에 있고 `main`에는 합치지 않았다(2026-11-28 기준).
+- 로봇별 Agent(PR 8)와 운송 시나리오에 붙이며 고친 것(PR 9)은 `main`에 들어 있다. 조작 서버가 집기 후보를 받게 한 것(PR 10)도 `main`에 들어 있다. 집게를 상자 폭에 맞춰 닫게 한 것과 재학습(PR 11)도 `main`에 들어 있다. 통신 계층을 Cyclone DDS로 바꾼 것(PR 12)도 `main`에 들어 있다. 후보 묶음에 물체 ID를 붙인 것은 브랜치 `work/candidate-object-id`에 커밋돼 있고 `main`에는 합치지 않았다(2026-11-28 기준).
 - 2026-11-20의 커밋 6개 가운데 2개(`fc4ad1a`, `ef94bf6`)는 중간 상태에 줄 위치 오류가 있다. 그 뒤의 내용은 정상이다.
 - 학습 모델(`models/*.pkl`, `models/*.onnx`), 정상 주행 모음(`models/control_normal_*.csv`), 학습 영상(`datasets/`), 학습 기록(`runs/`)은 깃에 넣지 않는다. 실행하면 다시 만들어진다.
 
@@ -139,6 +139,6 @@ bash scripts/demo_anomaly.sh --headless
 1. AMD에서 회전 추종이 나빠지는 원인 조사 (이상 탐지와 주행 품질 모두에 걸린다)
 2. 자동 해제와 기록 복원 (지금은 팀이 멈추면 사람이 풀어야 한다)
 3. 프로세스 감독기
-4. E 계층 이어가기: 후보 묶음에 물체 ID 붙이기, 로컬 LLM으로 Agent 노드를 실제로 돌리기(WSL에서 Windows의 Ollama에 닿게 하는 설정이 먼저), 관제 화면 표시, 실행을 계획 형식으로([agent.md](agent.md)의 끝)
+4. E 계층 이어가기: Agent의 후보 선호를 실제 집기에 반영하기(ASSISTED와 발신자 인증을 어떻게 할지 먼저 정해야 한다), 로컬 LLM으로 Agent 노드를 실제로 돌리기(WSL에서 Windows의 Ollama에 닿게 하는 설정이 먼저), 관제 화면 표시, 실행을 계획 형식으로([agent.md](agent.md)의 끝)
 5. ML 결과를 쓰는 곳에 연결: 집기 성공 확률 보고서 노트북을 새 자료(`log/grasps_v2.csv`)로 다시 만들기, 변의 길이가 다른 상자, 물체 인식 노드를 로봇 카메라에 붙여 운송 시나리오에서 확인
 6. 주행 중 멈칫함("Failed to make progress")의 원인: 이동시간 예측의 오차 대부분이 여기서 나온다
