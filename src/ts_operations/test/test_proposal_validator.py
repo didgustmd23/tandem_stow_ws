@@ -213,3 +213,32 @@ def test_desk_decides_which_object_a_candidate_set_is_for():
     picking = desk(waiting, {'robot_1': ('box_001', 5.0)})
     assert AgentDesk.candidate_object(picking, 'robot_1', team, dict(object_id=''), 10.0) == 'box_001'
     assert AgentDesk.candidate_object(picking, 'robot_1', team, dict(object_id=''), 4.0) == ''
+
+
+def test_desk_hands_over_only_a_current_opinion_that_arrived_in_time():
+    """시험용 모드에서 집기 Goal에 실을 후보 선호를 고르는 규칙(agent_desk.preference_for). 기다리지 않는다."""
+    from types import SimpleNamespace
+
+    from ts_interfaces.msg import AgentReceiveState
+    from ts_operations.agent_desk import AgentDesk
+    now = __import__('time').monotonic()
+    held = dict(valid=True, candidate_set_id='cs-robot_1-4', scene_revision=4)
+    opinion = dict(agent='agent_robot_1', robot='robot_1', proposal_id='prop-1', candidate_set_id='cs-robot_1-4',
+                   candidate_id='aligned', scene_revision=4, received=now - 1.0)
+
+    def desk(state=AgentReceiveState.ACTIVE, preferences=None, candidates=None):
+        return SimpleNamespace(receivers={'agent_robot_1': dict(state=state)},
+                               preferences={'task-0001': opinion} if preferences is None else preferences,
+                               candidates={'robot_1': (held, now)} if candidates is None else candidates)
+
+    pick = AgentDesk.preference_for
+    p, why = pick(desk(), 'robot_1', 'task-0001', now - 2.0)
+    assert why == 'OK' and p['candidate_id'] == 'aligned' and p['proposal_id'] == 'prop-1'
+    p, why = pick(desk(), 'robot_1', 'task-0001', now - 0.5)          # 관측 전의 의견이어도 장면이 그대로면 쓴다
+    assert why == 'OK_SAME_SCENE' and p['candidate_id'] == 'aligned'
+    assert pick(desk(), 'robot_1', 'task-0002', now - 2.0) == (None, 'NO_OPINION')
+    assert pick(desk(state=AgentReceiveState.QUARANTINED), 'robot_1', 'task-0001', now - 2.0) == (None, 'AGENT_NOT_ACTIVE')
+    moved = {'robot_1': (dict(held, candidate_set_id='cs-robot_1-5', scene_revision=5), now)}
+    assert pick(desk(candidates=moved), 'robot_1', 'task-0001', now - 2.0) == (None, 'CANDIDATE_SET_CHANGED')
+    old = {'robot_1': (held, now - 10.0)}
+    assert pick(desk(candidates=old), 'robot_1', 'task-0001', now - 2.0) == (None, 'NO_CURRENT_CANDIDATE_SET')

@@ -30,7 +30,14 @@ AGENT_MODE=${TS_AGENT_MODE:-OFF}
 # 학습된 이동시간 예측 모델이 있으면 주행 구간마다 예측과 실제 시간을 기록한다(참고값, 운영에는 쓰지 않는다). 끄려면 TS_ETA=0
 ETA=()
 [ "${TS_ETA:-1}" != 0 ] && [ -f "$TS_WS/models/eta_a200.pkl" ] && ETA=(-p "eta_model:=$TS_WS/models/eta_a200.pkl")
-ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" > log/task_manager.log 2>&1 &
+# TS_SIM_APPLY_CANDIDATES=1: 조작 로봇 Agent의 후보 선호를 집기에 반영한다(시뮬레이션 시험 전용, 발신자 인증 없음).
+# TS_AGENT_MODE=ADVISORY일 때만 켜진다(작업 관리가 확인한다)
+SIM_APPLY=()
+[ "${TS_SIM_APPLY_CANDIDATES:-0}" = 1 ] && SIM_APPLY=(-p sim_apply_candidates:=true)
+# TS_SIM_APPLY_CANDIDATES=observe: 비교 시험의 대조군. 관측 단계와 의견 선택은 같게 하고 집기에는 싣지 않는다
+[ "${TS_SIM_APPLY_CANDIDATES:-0}" = observe ] && SIM_APPLY=(-p sim_apply_candidates:=true -p sim_observe_only:=true)
+ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
+  > log/task_manager.log 2>&1 &
 if [ "$AGENT_MODE" != OFF ]; then
   ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
     -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &

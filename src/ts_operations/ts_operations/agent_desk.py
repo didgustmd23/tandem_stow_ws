@@ -70,6 +70,7 @@ class AgentDesk:
         self.advice = {}                          # 작업 ID -> (계획 ID, 계획이 고른 목적지): 기록된 가장 최근 계획 기준
         self.candidates, self.loads = {}, {}      # 로봇 -> 가장 최근의 후보 묶음(사전, 받은 시각) / 적재 판정(사전)
         self.holds = HoldBudget()                 # 보류 접수 예산(설계 5.3절): 작업마다 받는 보류 요청의 상한
+        self.preferences = {}                     # 작업 ID -> 검증을 통과한 가장 최근의 후보 선호(on_proposal)
         self.snapshot_pub = node.create_publisher(FleetSnapshot, '/fleet/agent/snapshot', STATE)
         self.decision_pub = node.create_publisher(AgentDecision, '/fleet/agent/decision', EVENT)
         self.receive_pub = node.create_publisher(AgentReceiveState, '/fleet/agent/receive_state',
@@ -121,6 +122,25 @@ class AgentDesk:
             waiting = [t['object'] for t in n.tasks.values() if t['state'] in OPEN_STATES and t['step'] in ('', 'LOAD')
                        and (t['team'] == team['team_id'] or (not t['team'] and t['source'] == team['station_id']))]
         return waiting[0] if len(waiting) == 1 else ''
+
+    def preference_for(self, robot, task_id, since):
+        """집기 Goal에 실을 후보 선호. 설계 7.13절: Goal을 보낼 때 이미 도착한 유효한 의견만, 그 Agent가 ACTIVE일 때만.
+        결과: (선호 dict 또는 None, 사유). 기다리지 않는다: 없거나 늦었거나 낡았으면 None이고, 조작 쪽은 기본 후보로 집는다.
+          since  관측을 시작한 단조 시각. 그 전에 온 의견은 의견의 근거가 된 후보 묶음(묶음 ID와 장면 revision)이 지금도
+                 그대로일 때만 쓴다(같은 상자를 다시 집을 때. Agent는 같은 의견을 되풀이해 보내지 않는다).
+                 처음에는 since 전의 의견을 모두 버렸는데, 집기를 다시 시도할 때 의견이 매번 버려졌다(비교 시험)."""
+        agent_id = f'agent_{robot}'
+        if self.receivers.get(agent_id, {}).get('state') != AgentReceiveState.ACTIVE:
+            return None, 'AGENT_NOT_ACTIVE'
+        p = self.preferences.get(task_id)
+        if p is None or p['robot'] != robot:
+            return None, 'NO_OPINION'
+        held = self.candidates.get(robot)
+        if not held or not held[0]['valid'] or time.monotonic() - held[1] > CANDIDATE_MAX_AGE:
+            return None, 'NO_CURRENT_CANDIDATE_SET'
+        if (held[0]['candidate_set_id'], int(held[0]['scene_revision'])) != (p['candidate_set_id'], p['scene_revision']):
+            return None, 'CANDIDATE_SET_CHANGED'
+        return dict(p), 'OK' if p['received'] >= since else 'OK_SAME_SCENE'
 
     def robot_snapshot(self, snapshot, agent):
         """전체 snapshot에서 한 로봇의 범위만 남기고, 그 로봇의 후보 묶음과 적재 판정을 더한다."""
@@ -304,6 +324,13 @@ class AgentDesk:
                           default_candidate=default, same_as_default=bool(default) and default == msg.candidate.candidate_id,
                           probabilities={c['candidate_id']: round(c['success_probability'], 3) for c in held['candidates']} if held else {})
         self.node.record('agent_proposal', **fields)
+        if ok and action == 'PREFER_CANDIDATE':
+            # 검증을 통과한 가장 최근의 후보 선호(작업마다). 시뮬레이션 시험용 모드에서 작업 관리가 집기 Goal에 실을지
+            # 정할 때 본다(preference_for). ADVISORY에서는 보관만 하고 쓰지 않는다
+            self.preferences[msg.task_id] = dict(
+                agent=agent_id, robot=agent['robot_id'], proposal_id=msg.proposal_id,
+                candidate_set_id=msg.candidate.candidate_set_id, candidate_id=msg.candidate.candidate_id,
+                scene_revision=int(msg.candidate.scene_revision), received=time.monotonic())
         log = self.node.get_logger()
         if ok:
             what = (f'{msg.candidate.candidate_id}' + ('' if fields.get('same_as_default') else f' (기본은 {fields.get("default_candidate")})')

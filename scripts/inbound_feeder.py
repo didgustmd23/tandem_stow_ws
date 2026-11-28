@@ -18,6 +18,7 @@
 로봇 제어와 무관한 환경 장치라 Python으로 두었고, 가제보 통신 라이브러리를 직접 쓴다.
 
 사용: python3 scripts/inbound_feeder.py [--speed 0.6] [--interval 4] [--max N] [--queue 4] [--only team_1]
+                                       [--yaw MIN MAX] [--seed N]
 환경: scripts/env.sh 를 먼저 source 한다(GZ_PARTITION).
 """
 import argparse
@@ -81,6 +82,7 @@ class Feeder:
                                     total=starts[-1], stop=starts[-1] - STOP_BEFORE)
         self.start = (sx, sy)
         self.speed, self.interval, self.max, self.queue = args.speed, args.interval, args.max, args.queue
+        self.yaw, self.rng = args.yaw, random.Random(args.seed)
         self.node = Node()
         self.poses = {}                 # 모델 이름 -> (x, y, z, 받은 시각): 가제보가 알려 주는 실제 위치
         self.lock = threading.Lock()
@@ -125,10 +127,11 @@ class Feeder:
             return None                              # 알 수 없음
         return sum(1 for line in out.splitlines() if line.strip().startswith('[')) >= 2
 
-    def spawn(self, name, x, y, color, driven):
+    def spawn(self, name, x, y, color, driven, yaw=0.0):
         req = EntityFactory()
         req.sdf = box_sdf(name, self.size, self.mass, color, driven)
         req.pose.position.x, req.pose.position.y, req.pose.position.z = x, y, self.z
+        req.pose.orientation.z, req.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         if self._call('create', req, EntityFactory):
             return True
         for _ in range(6):                           # 실패 응답이어도 실제로 생겼는지 확인한다
@@ -233,10 +236,13 @@ class Feeder:
         self.moving.remove(m)
         with self.lock:
             self.poses.pop(m['name'], None)
-        if self.spawn(box, dock['pick'][0], dock['pick'][1], m['color'], driven=False):
+        # --yaw: 작업대에 놓을 때 상자를 돌려 놓는다(벨트 위에서는 돌리지 않는다). 집기 후보 비교 시험용
+        yaw = math.radians(self.rng.uniform(*self.yaw)) if self.yaw else 0.0
+        if self.spawn(box, dock['pick'][0], dock['pick'][1], m['color'], driven=False, yaw=yaw):
             with self.lock:                          # 위치 알림이 오기 전에도 작업대가 찬 것으로 보이게 한다
                 self.poses[box] = (dock['pick'][0], dock['pick'][1], self.z, time.time())
-            print(f'[유입] {box} → {dock["name"]} 작업대 도착', flush=True)
+            print(f'[유입] {box} → {dock["name"]} 작업대 도착' + (f' (돌려 놓음 {math.degrees(yaw):.1f}도)' if self.yaw else ''),
+                  flush=True)
             if self.receipt_pub is not None:
                 event = self.receipt_type(receipt_event_id=f'{dock["name"]}-{m["n"]:04d}-{int(time.time())}',
                                           object_id=box, station_id=dock['name'])
@@ -288,4 +294,7 @@ if __name__ == '__main__':
     ap.add_argument('--max', type=int, default=0, help='투입할 상자 수 상한(0이면 제한 없음)')
     ap.add_argument('--queue', type=int, default=4, help='도크 하나로 가는 벨트 위 상자 수 상한')
     ap.add_argument('--only', default='', help='이 그룹(team_1 등)의 도크로만 보낸다')
+    ap.add_argument('--yaw', type=float, nargs=2, default=None, metavar=('MIN', 'MAX'),
+                    help='작업대에 놓을 때 상자를 이 범위(도)에서 무작위로 돌려 놓는다. 주지 않으면 돌리지 않는다')
+    ap.add_argument('--seed', type=int, default=None, help='--yaw의 무작위 시드(같은 시드면 같은 각도 순서)')
     Feeder(ap.parse_args()).run()
