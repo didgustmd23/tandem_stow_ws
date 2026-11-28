@@ -95,3 +95,12 @@ def test_no_candidates_while_the_detection_is_still_moving():
     assert t.update(info(cx=0.90), 10.0 + STABLE_S) == 1 and t.stable
     assert t.update(info(cx=0.95), 10.5 + STABLE_S) is None and not t.stable        # 다시 움직인다
     assert t.revision == 1                                     # 움직이는 동안에는 revision도 오르지 않는다
+
+
+def test_near_pick_spot_rejects_boxes_away_from_the_pick_station():
+    from ts_grasp_ml.candidates import near_pick_spot
+    expected = (0.85, 0.0)
+    assert near_pick_spot({'center': (0.86, 0.01, 0.42)}, expected)
+    assert near_pick_spot({'center': (0.78, -0.08, 0.42)}, expected)          # 학습 자료의 가장 먼 자리 근처
+    assert not near_pick_spot({'center': (0.15, 0.78, 0.45)}, expected)       # 적재함 안의 상자
+    assert not near_pick_spot({}, expected)

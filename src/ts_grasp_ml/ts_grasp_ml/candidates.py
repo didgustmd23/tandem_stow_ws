@@ -6,9 +6,8 @@
            상자가 집게 방향에서 5도 넘게 돌아가 있을 때만 낸다(그보다 작으면 fixed와 같은 집기다).
            인식 결과에 상자의 방향(yaw)이 없으면(옛 인식 노드) 실행할 수 없는 후보로 낸다.
 
-aligned의 성공 확률은 가정이다. 모델은 고정 방향으로 집은 기록으로만 학습했다. "집게를 상자에 맞춰 돌린 집기"는
-"돌아가 있지 않은 같은 상자를 고정 방향으로 집는 것"과 같다고 보고, 각도를 0으로, 집게 축 방향의 크기를 상자의
-변 길이로 바꾼 특징을 모델에 넣는다. 실제로 그렇게 집어서 확인한 적이 없다.
+aligned의 성공 확률: 집게에서 본 상자로 바꾼 특징(각도 0, 집게 축 방향의 크기 = 변 길이, turn = 돌린 각)을 모델에
+넣는다(features.turned_features). 모델은 두 방식으로 실제로 집은 기록으로 학습했다(log/grasps_v2.csv).
 
 안정 구간: 인식 결과가 STABLE_S 동안 흔들리지 않았을 때만 후보 묶음을 낸다. 팔이 움직이는 동안에는 카메라가 보는
 각도와 거리가 바뀌어 인식된 자리·크기가 프레임마다 달라진다. 운송 시나리오에 붙여 돌렸을 때 그런 결과로 장면
@@ -23,13 +22,30 @@ revision이 0.25초마다 올라(한 번의 실행에 571번) 조작 로봇 Agen
 장면 revision: 안정된 인식 결과의 자리나 모양이 눈에 띄게 달라지면 1 는다. 후보 선호 제안은 근거로 든 revision이
 지금 것과 같을 때만 받아들여진다(상자가 바뀐 뒤에 도착한 의견을 걸러 낸다).
 """
-from ts_grasp_ml.features import FEATURES, grasp_features
+import math
+
+from ts_grasp_ml.features import FEATURES, grasp_features, turned_features
 
 ALIGN_MIN_DEG = 5.0          # 이보다 덜 돌아간 상자에는 aligned 후보를 내지 않는다
 MOVE_M, SHAPE_M, TURN_DEG = 0.010, 0.006, 4.0     # 이만큼 달라지면 다른 장면으로 본다
 STABLE_S = 1.0               # 인식 결과가 이 시간 동안 위 범위 안에서 머물러야 후보를 낸다
 # 관찰 자세에서 카메라와 받침면의 거리(m)와 허용 폭. 조작 서버의 observe_height(0.50)에서 본 값이 0.50 안팎이다
 OBSERVE_PLANE_M, OBSERVE_PLANE_TOLERANCE_M = 0.50, 0.06
+
+
+# 집을 곳: 인식된 상자의 중심이 예상 지점(작업대의 집는 자리)에서 이 거리(m) 안일 때만 후보를 낸다.
+# 적재함에 상자를 넣거나 꺼낼 때도 카메라가 아래를 보고, 적재함 바닥까지의 거리가 관찰 거리와 비슷해(약 0.50 m) 위의
+# 조건을 통과했다. 운송 시나리오에서 적재함 속 상자로 후보를 내 모델이 확률 0을 냈고, "집기 어려움" 보류가 두 번 나갔다.
+# 학습 자료의 자리는 예상 지점에서 앞뒤 -7~+2 cm, 좌우 ±8 cm다(가장 먼 것이 약 0.11 m)
+PICK_RADIUS_M = 0.15
+
+
+def near_pick_spot(info, expected_xy, radius=PICK_RADIUS_M):
+    """이 인식 결과의 상자가 집을 곳에 있는가. 중심이 없으면 아니다."""
+    center = info.get('center')
+    if not isinstance(center, tuple) or len(center) < 2:
+        return False
+    return math.hypot(center[0] - expected_xy[0], center[1] - expected_xy[1]) <= radius
 
 
 def at_observation_pose(info, plane=OBSERVE_PLANE_M, tolerance=OBSERVE_PLANE_TOLERANCE_M):
@@ -49,11 +65,11 @@ def candidate_rows(info, expected_xy, approach_height=0.0):
     out = [('fixed', 0.0, True, 1.0, row)]
     values = dict(zip(FEATURES, row))
     if values['angle'] > ALIGN_MIN_DEG:
-        turned = dict(values, angle=0.0, size_u=values['rect_long'], size_v=values['rect_short'])
         # 돌릴 각: 인식 노드가 낸 상자의 방향(차체 기준, -45~45도). 없으면 크기만 알고 어느 쪽으로 돌릴지는 모른다
         yaw = info.get('yaw')
         known = isinstance(yaw, float)
-        out.append(('aligned', yaw if known else values['angle'], known, 0.5, [turned[name] for name in FEATURES]))
+        turn = yaw if known else values['angle']
+        out.append(('aligned', turn, known, 0.5, turned_features(row, turn)))
     return out
 
 

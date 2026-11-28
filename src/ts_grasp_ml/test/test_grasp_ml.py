@@ -117,3 +117,34 @@ def test_brier_and_calibration():
     assert len(rows) == 1 and rows[0][2] == 100 and rows[0][4] == 0.75
     assert calibration_error(y, np.full(100, 0.75)) == pytest.approx(0.0)
     assert calibration_error(y, np.full(100, 0.25)) == pytest.approx(0.5)
+
+
+def test_turned_features_describe_the_box_as_the_turned_gripper_sees_it():
+    from ts_grasp_ml.features import turned_features
+    row = grasp_features(parse_info(INFO.replace('angle=3.5', 'angle=30.0')), (0.85, 0.0))
+    fixed, turned = dict(zip(FEATURES, row)), dict(zip(FEATURES, turned_features(row, -30.0)))
+    assert fixed['turn'] == 0.0 and fixed['angle'] == 30.0
+    assert turned['turn'] == 30.0 and turned['angle'] == 0.0
+    assert (turned['size_u'], turned['size_v']) == (fixed['rect_long'], fixed['rect_short'])
+    assert turned['reach'] == fixed['reach'] and turned['height'] == fixed['height']
+
+
+def test_read_grasps_turns_rows_grasped_as_aligned(tmp_path):
+    import csv
+
+    from ts_grasp_ml.features import OBSERVED
+    from ts_grasp_ml.train import read_grasps
+    row = dict(zip(OBSERVED, grasp_features(parse_info(INFO.replace('angle=3.5', 'angle=30.0')), (0.85, 0.0))))
+    paths = []
+    for name, extra in (('old.csv', {}), ('new.csv', dict(candidate_used='aligned', grasp_yaw_deg='-30.0'))):
+        paths.append(str(tmp_path / name))
+        with open(paths[-1], 'w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=['has_features', 'success'] + OBSERVED + list(extra))
+            writer.writeheader()
+            writer.writerow(dict(row, has_features=1, success=1, **extra))
+            writer.writerow(dict(row, has_features=0, success=0, **extra))
+    X, y = read_grasps(','.join(paths))
+    assert X.shape == (2, len(FEATURES)) and list(y) == [1.0, 1.0]
+    turn, angle = FEATURES.index('turn'), FEATURES.index('angle')
+    assert (X[0][turn], X[0][angle]) == (0.0, 30.0)          # 후보 기록이 없는 옛 자료는 고정 방향
+    assert (X[1][turn], X[1][angle]) == (30.0, 0.0)
