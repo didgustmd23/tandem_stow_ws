@@ -15,7 +15,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import PushRosNamespace
+from launch_ros.actions import PushRosNamespace, SetRemap
 from nav2_common.launch import RewrittenYaml
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +52,11 @@ def setup(context):
     nav2 = os.path.join(get_package_share_directory('nav2_bringup'), 'launch', 'navigation_launch.py')
     return [GroupAction([
         PushRosNamespace(ns),
+        # 바퀴로 가는 길은 구동 게이트 하나뿐이어야 한다(docs/auth-design.md 9.4절). nav2_bringup은 주행 노드들의 cmd_vel을
+        # cmd_vel_nav로 돌려 속도 평활 → 충돌 감시 → cmd_vel_request(게이트 입력)로 보내지만, 도킹 서버(opennav_docking)는
+        # 돌려 두지 않아 게이트를 거치지 않고 차체(cmd_vel)에 바로 쓴다(구동 게이트의 발행자 감시가 잡았다).
+        # 모든 노드의 cmd_vel을 cmd_vel_nav로 돌린다. 이미 그렇게 돌려 둔 노드에는 같은 규칙이다
+        SetRemap(src='cmd_vel', dst='cmd_vel_nav'),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(nav2), launch_arguments=[
             ('use_sim_time', 'true'), ('params_file', params), ('autostart', 'true'),
             ('use_composition', 'False'), ('use_respawn', 'false'), ('namespace', ns)]),
