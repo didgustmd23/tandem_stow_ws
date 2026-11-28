@@ -44,6 +44,7 @@ VIOLATIONS = {'AUTH_FAILED', 'TARGET_OUT_OF_SCOPE', 'PERMISSION_DENIED', 'EVIDEN
 QUARANTINE_AFTER = 3                           # 한 수신 세대에서 위반이 이만큼 쌓이면 격리한다(개발 초깃값)
 RATE_WINDOW, RATE_LIMIT = 60.0, 12             # 이 시간(단조 시계 초) 안에 받는 계획 수의 상한(개발 초깃값)
 BUSY_STATES = (GroupTask.STATE_ASSIGNED, GroupTask.STATE_RUNNING, GroupTask.STATE_RETRY_PENDING)
+OPEN_STATES = (GroupTask.STATE_QUEUED,) + BUSY_STATES
 EVENT = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE)
 STATE = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
@@ -103,6 +104,24 @@ class AgentDesk:
         load['slot_range_m'] = [-1.0 if r != r else r for r in load['slot_range_m']]      # NaN은 JSON에 넣을 수 없다
         self.loads[robot] = load
 
+    def candidate_object(self, robot, team, held, received):
+        """후보 묶음이 어느 물체의 것인가. 인식만으로는 모르므로 작업 관리의 상태로 정한다. 모르면 빈 글이다.
+          1. 묶음에 물체 ID가 이미 있으면 그것(인식 쪽이 물체를 아는 경우)
+          2. 그 로봇이 작업대에서 집는 중이고, 묶음이 그 집기를 시작한 뒤에 왔으면 그 집기의 물체
+          3. 그 팀에 아직 싣지 않은 작업이 하나뿐이면 그 작업의 물체(작업대에 있을 상자가 하나뿐이다)
+        물체 ID가 없으면 조작 로봇 Agent가 어느 작업에 대한 의견인지 몰라, 끝나지 않은 첫 작업을 대상으로 적었다.
+        두 번째 상자를 집을 때 첫 작업이 아직 끝나지 않아 '같은 의견'으로 걸러졌다(운송 시나리오)."""
+        if held.get('object_id'):
+            return held['object_id']
+        n = self.node
+        with n.lock:
+            picking = n.picking.get(robot)
+            if picking and received >= picking[1]:
+                return picking[0]
+            waiting = [t['object'] for t in n.tasks.values() if t['state'] in OPEN_STATES and t['step'] in ('', 'LOAD')
+                       and (t['team'] == team['team_id'] or (not t['team'] and t['source'] == team['station_id']))]
+        return waiting[0] if len(waiting) == 1 else ''
+
     def robot_snapshot(self, snapshot, agent):
         """전체 snapshot에서 한 로봇의 범위만 남기고, 그 로봇의 후보 묶음과 적재 판정을 더한다."""
         robot, team_id = agent['robot_id'], agent['team_id']
@@ -116,7 +135,7 @@ class AgentDesk:
         held = self.candidates.get(robot)
         if agent['role'] == 'MANIPULATOR':
             if held and held[0]['valid'] and time.monotonic() - held[1] <= CANDIDATE_MAX_AGE:
-                scoped['candidate_sets'] = [held[0]]
+                scoped['candidate_sets'] = [dict(held[0], object_id=self.candidate_object(robot, team, held[0], held[1]))]
             else:
                 scoped['missing_sources'].append(f'{robot}/grasp_candidates')
         elif robot in self.loads:

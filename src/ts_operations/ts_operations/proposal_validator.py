@@ -163,6 +163,17 @@ def best_probability(snapshot):
     return max(known) if known else None
 
 
+def check_candidate_object(proposal, snapshot, current):
+    """후보 묶음의 물체가 제안이 대상으로 든 작업의 물체인가. 묶음의 물체를 모르면 어느 작업에 대한 의견인지 가릴 수
+    없으므로 받지 않는다(Agent 창구가 작업 관리의 상태로 물체를 정한다: agent_desk.candidate_object)."""
+    obj = current.get('object_id', '')
+    if not obj:
+        raise Rejection('EVIDENCE_MISMATCH', f'CANDIDATE_OBJECT_UNKNOWN:{current["candidate_set_id"]}')
+    task = next((t for t in snapshot['tasks'] if t['task_id'] == proposal.get('task_id', '')), None)
+    if task is None or task['object_id'] != obj:
+        raise Rejection('EVIDENCE_MISMATCH', f'CANDIDATE_OF_OTHER_OBJECT:{obj}!={task["object_id"] if task else "?"}')
+
+
 def check_evidence(proposal, snapshot, action, agent):
     for evidence_id in proposal.get('evidence_state_ids') or []:
         if not evidence_exists(evidence_id, snapshot, agent):
@@ -174,9 +185,15 @@ def check_evidence(proposal, snapshot, action, agent):
             raise Rejection('EVIDENCE_MISMATCH', f'CANDIDATE_SET_INVALID:{set_id}')
         if candidate_id not in [c['candidate_id'] for c in current['candidates']]:
             raise Rejection('EVIDENCE_MISMATCH', f'UNKNOWN_CANDIDATE:{candidate_id}')     # LLM이 지어낸 후보
+        check_candidate_object(proposal, snapshot, current)
     elif action == 'REQUEST_HOLD':
         reason, robot = proposal['reason_code'], agent['robot_id']
         if reason == 'GRASP_UNLIKELY':
+            sets = [candidate_set(snapshot, e.partition(':')[2].rpartition(':')[0])
+                    for e in proposal.get('evidence_state_ids') or [] if e.startswith('candidate_set:')]
+            if not sets:
+                raise Rejection('EVIDENCE_MISMATCH', 'NO_CANDIDATE_SET_EVIDENCE')
+            check_candidate_object(proposal, snapshot, sets[0])
             best = best_probability(snapshot)
             if best is None:
                 raise Rejection('EVIDENCE_MISMATCH', 'NO_PROBABILITY')

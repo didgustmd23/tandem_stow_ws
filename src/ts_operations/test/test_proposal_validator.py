@@ -21,7 +21,7 @@ def snapshot(probabilities=(0.35, 0.92), battery_low=False, loads=(1, 2), task_s
                 dict(robot_id='robot_2', team_id='team_1', role='TRANSPORTER', availability='AVAILABLE', fault_reason='',
                      battery_percent=22.0 if battery_low else 80.0, battery_low=battery_low)],
         tasks=[dict(task_id='task-0001', object_id='box_001', state=task_state, team_id='team_1', source_location_id='IB-01')],
-        candidate_sets=[dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=True,
+        candidate_sets=[dict(robot_id='robot_1', candidate_set_id='cs-robot_1-4', scene_revision=4, valid=True, object_id='box_001',
                              default_ranking=['fixed', 'aligned'], candidates=candidates)],
         loads=[dict(robot_id='robot_2', slot_states=list(loads), slot_object_ids=['box_001', ''])])
 
@@ -125,10 +125,29 @@ def test_preconditions():
     done = snapshot(battery_low=True, task_state=COMPLETED)
     assert validate_proposal(hold('BATTERY_LOW', TRANS), done, TRANS) == (False, 'PRECONDITION_FAILED', 'TASK_NOT_OPEN:task-0001')
     assert validate_proposal(hold('BATTERY_LOW', TRANS, task_id=''), snapshot(battery_low=True), TRANS)[2] == 'HOLD_WITHOUT_TASK'
+    # 후보 선호는 그 상자의 작업을 대상으로 적어야 한다(작업을 비우면 어느 상자에 대한 의견인지 가릴 수 없다)
     no_task = proposal('PREFER_CANDIDATE', task_id='')
-    assert validate_proposal(no_task, snapshot(), MANIP) == (True, 'OK', '')                 # 끝나지 않은 작업이 있으면 된다
-    assert validate_proposal(no_task, snapshot(task_state=COMPLETED), MANIP)[2] == 'NO_OPEN_TASK'
+    assert validate_proposal(no_task, snapshot(), MANIP)[1:] == ('EVIDENCE_MISMATCH', 'CANDIDATE_OF_OTHER_OBJECT:box_001!=?')
+    done = proposal('PREFER_CANDIDATE')
+    assert validate_proposal(done, snapshot(task_state=COMPLETED), MANIP)[1:] == ('PRECONDITION_FAILED', 'TASK_NOT_OPEN:task-0001')
     assert validate_proposal(proposal('NO_ACTION', task_id=''), snapshot(task_state=COMPLETED), MANIP)[0]
+
+
+def test_candidate_preference_must_name_the_task_of_that_box():
+    two = snapshot()
+    two['tasks'].append(dict(task_id='task-0002', object_id='box_002', state=QUEUED, team_id='team_1', source_location_id='IB-01'))
+    ok = proposal('PREFER_CANDIDATE')
+    assert validate_proposal(ok, two, MANIP) == (True, 'OK', '')
+    other = proposal('PREFER_CANDIDATE', task_id='task-0002')          # 보이는 상자는 box_001(task-0001)이다
+    assert validate_proposal(other, two, MANIP)[1:] == ('EVIDENCE_MISMATCH', 'CANDIDATE_OF_OTHER_OBJECT:box_001!=box_002')
+    unknown = snapshot()
+    unknown['candidate_sets'][0]['object_id'] = ''
+    assert validate_proposal(ok, unknown, MANIP)[1:] == ('EVIDENCE_MISMATCH', 'CANDIDATE_OBJECT_UNKNOWN:cs-robot_1-4')
+    low = snapshot(probabilities=(0.1, 0.2))
+    low['tasks'] = two['tasks']
+    grasp_hold = hold('GRASP_UNLIKELY', MANIP)
+    assert validate_proposal(grasp_hold, low, MANIP)[0]
+    assert validate_proposal(dict(grasp_hold, task_id='task-0002'), low, MANIP)[1] == 'EVIDENCE_MISMATCH'
 
 
 def test_invalid_candidate_set_cannot_be_preferred():
@@ -164,3 +183,33 @@ def test_load_hold_is_refused_while_the_handover_lock_is_on():
     low = snapshot(battery_low=True)
     low['teams'][0]['handover_locked'] = True
     assert validate_proposal(hold('BATTERY_LOW', TRANS), low, TRANS) == (True, 'OK', '')      # 저전력은 인계 중에도 근거가 된다
+
+
+def test_desk_decides_which_object_a_candidate_set_is_for():
+    """Agent 창구가 후보 묶음의 물체를 정하는 규칙(agent_desk.candidate_object)."""
+    import threading
+    from types import SimpleNamespace
+
+    from ts_operations.agent_desk import AgentDesk
+    team = dict(team_id='team_1', station_id='IB-01')
+
+    def desk(tasks, picking=None):
+        node = SimpleNamespace(lock=threading.RLock(), picking=picking or {},
+                               tasks={t['id']: t for t in tasks})
+        return SimpleNamespace(node=node)
+
+    def task(i, step='', state=QUEUED, team_id=''):
+        return dict(id=f'task-{i:04d}', object=f'box_{i:03d}', state=state, step=step, team=team_id, source='IB-01')
+
+    one = desk([task(1)])
+    assert AgentDesk.candidate_object(one, 'robot_1', team, dict(object_id=''), 10.0) == 'box_001'
+    assert AgentDesk.candidate_object(one, 'robot_1', team, dict(object_id='box_009'), 10.0) == 'box_009'
+    # 앞 상자는 실렸고(LOADED) 다음 상자만 작업대 쪽에 있다
+    loaded = desk([task(1, 'LOADED', RUNNING, 'team_1'), task(2, 'LOAD', RUNNING, 'team_1')])
+    assert AgentDesk.candidate_object(loaded, 'robot_1', team, dict(object_id=''), 10.0) == 'box_002'
+    # 작업대 쪽에 둘이 기다리면 가릴 수 없다. 집는 중이면 그 물체다(묶음이 집기를 시작한 뒤에 왔을 때만)
+    waiting = [task(1, 'LOAD', RUNNING, 'team_1'), task(2)]
+    assert AgentDesk.candidate_object(desk(waiting), 'robot_1', team, dict(object_id=''), 10.0) == ''
+    picking = desk(waiting, {'robot_1': ('box_001', 5.0)})
+    assert AgentDesk.candidate_object(picking, 'robot_1', team, dict(object_id=''), 10.0) == 'box_001'
+    assert AgentDesk.candidate_object(picking, 'robot_1', team, dict(object_id=''), 4.0) == ''

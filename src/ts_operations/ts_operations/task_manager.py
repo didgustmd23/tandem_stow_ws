@@ -118,6 +118,9 @@ class TaskManager(Node):
         self.nav, self.dock, self.local = {}, {}, {}
         self.partner = {}                             # 로봇 -> 같은 팀의 상대 로봇
         self.halted = {}                              # 로봇 -> 세운 사유. 들어 있는 동안 그 로봇에 주행을 시키지 않는다
+        # 조작 로봇 -> (물체 ID, 시작한 단조 시각): 작업대에서 인식으로 집는 중인 물체. 그동안 그 로봇이 낸 집기 후보
+        # 묶음이 어느 물체의 것인지 Agent 창구가 정하는 데 쓴다(인식만으로는 물체 ID를 모른다)
+        self.picking = {}
         self.in_handover, self.load_unknown_since, self.transfer_count = {}, {}, 0
         self.stopped = {}                             # 팀 -> 멈춘 사유. 들어 있으면 그 팀은 더 움직이지 않는다
         # 이동시간 예측(설계 4.4절): 모델 파일을 주면 주행 구간마다 출발 전 예측과 실제 걸린 시간을 기록한다.
@@ -742,7 +745,13 @@ class TaskManager(Node):
                     self.reserved[task['destination']] = task['id']
                 self.set_task(task, state=GroupTask.STATE_ASSIGNED)
                 self.set_task(task, state=GroupTask.STATE_RUNNING, step='LOAD')
-                ok, why, safe = self.pick(m, task, PICK_FROM_TABLE, perception=True)
+                with self.lock:
+                    self.picking[m] = (task['object'], time.monotonic())
+                try:
+                    ok, why, safe = self.pick(m, task, PICK_FROM_TABLE, perception=True)
+                finally:
+                    with self.lock:
+                        self.picking.pop(m, None)
                 if ok:
                     ok, why, safe = self.place(m, task, self.site.tray_slot(tray_at_source, len(loaded), lift=0.01), container=tray_at_source)
                 if ok:
