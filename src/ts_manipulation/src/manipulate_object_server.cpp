@@ -62,6 +62,19 @@ public:
   explicit ManipulationServer(const rclcpp::Node::SharedPtr & node)
   : node_(node), log_(node->get_logger())
   {
+    // 실행 중 매개변수 변경은 받지 않는다(이 서버는 시작할 때 읽은 값만 쓴다. 바꿔도 효과가 없는데 바뀐 것처럼
+    // 보이는 것을 막는다). 선언할 때는 막지 않는다(MoveIt이 이 노드에 매개변수를 선언한다)
+    param_cb_ = node_->add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter> & params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto & p : params) {
+          if (node_->has_parameter(p.get_name())) {
+            result.successful = false;
+            result.reason = "조작 서버의 매개변수는 실행 중에 바꿀 수 없다: " + p.get_name();
+          }
+        }
+        return result;
+      });
     group_ = param<std::string>("planning_group", "arm_0");
     ee_link_ = param<std::string>("ee_link", "arm_0_tool0");
     base_frame_ = param<std::string>("base_frame", "base_link");
@@ -1032,6 +1045,7 @@ private:
   static constexpr int kPlanAttempts = 4;
 
   rclcpp::Node::SharedPtr node_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
   rclcpp::Logger log_;
   std::shared_ptr<MoveGroupInterface> arm_;
   rclcpp_action::Client<GripperCommand>::SharedPtr gripper_;

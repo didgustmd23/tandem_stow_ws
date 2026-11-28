@@ -100,8 +100,9 @@ for r in "${ROBOTS[@]}"; do
 done
 # 최종 구동 게이트(src/ts_executor): 주행 명령(cmd_vel_request)이 차체(cmd_vel)로 나가기 전의 마지막 관문.
 # 로봇이 있는 동안 늘 떠 있어야 한다(Nav2와 정밀 정차 서버는 cmd_vel_request로만 낸다).
+# 고장 주입(inject_*)은 TS_ALLOW_FAULT_INJECTION=true일 때만 받는다(제어 이상 탐지 시연이 켠다). 운용에서는 끈다.
 for r in "${ROBOTS[@]}"; do
-  ros2 run ts_executor drive_gate --ros-args -r __ns:=/$r &
+  ros2 run ts_executor drive_gate --ros-args -r __ns:=/$r -p allow_fault_injection:=${TS_ALLOW_FAULT_INJECTION:-false} &
   PIDS+=($!)
 done
 # RGB 카메라(FLIR Blackfly)의 주기를 실행 중에 지정한다.

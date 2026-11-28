@@ -103,6 +103,18 @@ public:
   : node_(node), log_(node->get_logger()), tf_buffer_(node->get_clock()),
     tf_listener_(tf_buffer_, node, false)
   {
+    // 실행 중 매개변수 변경은 받지 않는다(시작할 때 읽은 값만 쓴다). 선언할 때는 막지 않는다
+    param_cb_ = node_->add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter> & params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto & p : params) {
+          if (node_->has_parameter(p.get_name())) {
+            result.successful = false;
+            result.reason = "정밀 정차 서버의 매개변수는 실행 중에 바꿀 수 없다: " + p.get_name();
+          }
+        }
+        return result;
+      });
     map_frame_ = param<std::string>("map_frame", "map");
     base_frame_ = param<std::string>("base_frame", "base_link");
     default_position_tolerance_ = param<double>("position_tolerance", 0.03);
@@ -685,6 +697,7 @@ private:
   }
 
   rclcpp::Node::SharedPtr node_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
   rclcpp::Logger log_;
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;

@@ -7,6 +7,7 @@
 아무것도 내지 않는다(원본은 "저전력 아님"을 냈다 — 모르는 것을 정상으로 알리는 셈이었다).
 """
 import rclpy
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -21,6 +22,10 @@ class BatteryMonitor(Node):
         super().__init__('battery_monitor')
         self.declare_parameter('low_threshold', 30.0)        # 이 값 미만이면 저전력
         self.declare_parameter('recover_threshold', 60.0)    # 이 값 이상으로 회복해야 해제
+        # 실행 중 매개변수 변경은 받지 않는다: 기준값을 실행 중에 읽으므로, 바깥 프로세스가 기준을 0으로 바꾸면
+        # 저전력이 감춰진다(docs/auth-design.md 9.3절). 선언이 끝난 뒤에 건다
+        self.add_on_set_parameters_callback(
+            lambda params: SetParametersResult(successful=False, reason='저전력 감시의 매개변수는 실행 중에 바꿀 수 없다'))
         self.is_low, self.last_percent = False, None
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.pub = self.create_publisher(Bool, 'battery_low', latched)

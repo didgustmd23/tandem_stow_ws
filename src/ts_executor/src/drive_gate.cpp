@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <mutex>
+#include <vector>
 #include <utility>
 #include <set>
 #include <string>
@@ -51,8 +53,28 @@ public:
     max_linear_ = declare_parameter<double>("max_linear_mps", 1.0);
     max_angular_ = declare_parameter<double>("max_angular_radps", 2.0);
     // 시험용 고장 주입. 실행 중에 ros2 param set으로 바꾼다. 1.0 / 0.0이 "주입 없음"이다.
+    // allow_fault_injection(시작할 때만 정한다)이 켜져 있을 때만 받는다. 꺼져 있으면 값이 무엇이든 쓰지 않는다:
+    // 바깥 프로세스가 이 값을 바꿔 나가는 명령을 키울 수 있었다(docs/auth-design.md 9.2절)
+    allow_fault_injection_ = declare_parameter<bool>("allow_fault_injection", false);
     declare_parameter<double>("inject_gain", 1.0);             // 나가는 명령에 곱한다(0.5 = 구동력이 절반)
     declare_parameter<double>("inject_delay_s", 0.0);          // 나가는 명령을 이만큼 늦춘다(s)
+    // 실행 중 매개변수 변경은 받지 않는다(고장 주입을 켰을 때의 inject_*만 예외). 선언할 때는 막지 않는다
+    param_cb_ = add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter> & params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto & p : params) {
+          const bool inject = p.get_name().rfind("inject_", 0) == 0;
+          if (has_parameter(p.get_name()) && !(allow_fault_injection_ && inject)) {
+            result.successful = false;
+            result.reason = "구동 게이트의 매개변수는 실행 중에 바꿀 수 없다: " + p.get_name();
+            RCLCPP_ERROR(get_logger(), "매개변수 변경 거절: %s", p.get_name().c_str());
+          }
+        }
+        return result;
+      });
+    if (allow_fault_injection_) {
+      RCLCPP_WARN(get_logger(), "[시험용] 고장 주입을 받는다(allow_fault_injection). 운용에서는 끈다");
+    }
 
     out_pub_ = create_publisher<TwistStamped>("cmd_vel", 10);
     state_pub_ = create_publisher<ActuationState>("actuation_state", 10);
@@ -109,15 +131,17 @@ private:
       }
       return;                                  // 0은 타이머가 계속 내보낸다
     }
+    if (tampered_) {
+      return;                                  // 구동 경로에 모르는 발행자가 있다: 0만 내보낸다(onTimer)
+    }
     TwistStamped out = msg;
-    out.twist.linear.x = std::clamp(msg.twist.linear.x, -max_linear_, max_linear_);
-    out.twist.angular.z = std::clamp(msg.twist.angular.z, -max_angular_, max_angular_);
     passing_ = true;
-    // 시험용 고장 주입(제어 이상 탐지 평가용, 운용에서는 기본값 그대로): 구동력 저하와 응답 지연
-    double gain = get_parameter("inject_gain").as_double();
-    double delay = get_parameter("inject_delay_s").as_double();
-    out.twist.linear.x *= gain;
-    out.twist.angular.z *= gain;
+    // 시험용 고장 주입(제어 이상 탐지 평가용, 허용했을 때만): 구동력 저하와 응답 지연
+    double gain = allow_fault_injection_ ? get_parameter("inject_gain").as_double() : 1.0;
+    double delay = allow_fault_injection_ ? get_parameter("inject_delay_s").as_double() : 0.0;
+    // 속도 상한은 배율을 곱한 뒤에 자른다(전에는 자른 뒤에 곱해, 배율을 키우면 상한을 넘었다)
+    out.twist.linear.x = std::clamp(msg.twist.linear.x * gain, -max_linear_, max_linear_);
+    out.twist.angular.z = std::clamp(msg.twist.angular.z * gain, -max_angular_, max_angular_);
     if (delay > 0.0) {
       delayed_.emplace_back(nowSec() + delay, out);          // 타이머가 때가 된 것을 내보낸다
     } else {
@@ -151,10 +175,51 @@ private:
     out_pub_->publish(zero);
   }
 
+  // 구동 경로의 발행자 감시. 차체로 가는 명령(cmd_vel → 명령 다중화 → platform/cmd_vel)과 구동 상태(actuation_state)에
+  // 예상한 노드가 아닌 발행자가 있으면 가로채기로 본다. DDS 보안이 없으면 누구든 이 토픽에 쓸 수 있다: 바깥 프로세스가
+  // 게이트를 건너뛰어 바퀴를 돌리거나, 거짓 "실제 정지 확인"을 내 상대 로봇이 팔을 움직이게 할 수 있다.
+  // 막지는 못하므로 알아채고 안전한 쪽으로 멈춘다(그 뒤로는 0만 내고 구동 상태를 UNKNOWN으로 낸다). 다시 띄우기 전까지 유지한다.
+  // 노드 이름은 속일 수 있지만, 같은 이름이 둘이면 그것도 가로채기로 본다.
+  bool pathTampered(std::string & what)
+  {
+    static const std::vector<std::pair<std::string, std::set<std::string>>> expected = {
+      {"cmd_vel", {"drive_gate", "cmd_vel_bridge"}},      // cmd_vel_bridge: Clearpath의 Gazebo 중계(반대 방향 발행자)
+      {"platform/cmd_vel", {"twist_mux"}},
+      {"actuation_state", {"drive_gate"}},
+    };
+    const std::string ns = get_namespace();
+    for (const auto & [topic, allowed] : expected) {
+      std::map<std::string, int> seen;
+      const auto full = get_node_topics_interface()->resolve_topic_name(topic);
+      for (const auto & info : get_publishers_info_by_topic(full)) {
+        const auto & name = info.node_name();
+        if (info.node_namespace() != ns || !allowed.count(name) || ++seen[name] > 1) {
+          what = full + "에 " + info.node_namespace() + "/" + name;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   void onTimer()
   {
+    if (++check_tick_ % 20 == 0 && !tampered_) {     // 1초마다
+      std::string what;
+      if (pathTampered(what)) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        tampered_ = true;
+        delayed_.clear();
+        RCLCPP_ERROR(get_logger(), "구동 경로에 예상하지 않은 발행자: %s — 차체를 세우고 구동 상태를 UNKNOWN으로 낸다"
+          "(다시 띄우기 전까지)", what.c_str());
+      }
+    }
     std::lock_guard<std::mutex> guard(mutex_);
     double now_s = nowSec();
+    if (tampered_) {
+      publishZero();
+      passing_ = false;
+    }
     while (!delayed_.empty() && delayed_.front().first <= now_s) {
       if (holders_.empty()) {out_pub_->publish(delayed_.front().second);}   // 잠겼으면 밀린 명령도 버린다
       delayed_.pop_front();
@@ -172,15 +237,16 @@ private:
     state.stamp = now();
     state.robot_id = robot_id_;
     bool odom_fresh = last_odom_ > 0.0 && now_s - last_odom_ <= odom_timeout_;
-    if (!odom_fresh) {
+    if (!odom_fresh || tampered_) {
       state.motion = ActuationState::MOTION_UNKNOWN;
     } else if (stopped_) {
       state.motion = ActuationState::MOTION_STOPPED;
     } else {
       state.motion = holders_.empty() ? ActuationState::MOTION_MOVING : ActuationState::MOTION_STOPPING;
     }
-    state.drive_locked = !holders_.empty();
+    state.drive_locked = !holders_.empty() || tampered_;
     state.lock_holders.assign(holders_.begin(), holders_.end());
+    if (tampered_) {state.lock_holders.push_back("tamper");}
     state.linear_speed_mps = static_cast<float>(linear_);
     state.angular_speed_radps = static_cast<float>(angular_);
     state.blocked_command_count = blocked_;
@@ -194,9 +260,10 @@ private:
   std::set<std::string> holders_;
   std::deque<std::pair<double, TwistStamped>> delayed_;
   double last_input_{0.0}, last_odom_{0.0}, below_since_{-1.0}, linear_{0.0}, angular_{0.0};
-  bool stopped_{false}, passing_{false};
+  bool stopped_{false}, passing_{false}, allow_fault_injection_{false}, tampered_{false};
   uint32_t blocked_{0};
-  unsigned tick_{0};
+  unsigned tick_{0}, check_tick_{0};
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
   rclcpp::Publisher<TwistStamped>::SharedPtr out_pub_;
   rclcpp::Publisher<ActuationState>::SharedPtr state_pub_;
   rclcpp::Subscription<TwistStamped>::SharedPtr in_sub_;

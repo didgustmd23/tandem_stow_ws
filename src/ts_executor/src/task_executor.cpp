@@ -79,6 +79,18 @@ public:
     // 순간적으로 어긋난 관측으로 바로 판정을 바꾸지 않는다: 이만큼 이어져야 LOST/UNKNOWN으로 바꾼다(s)
     lost_hold_ = declare_parameter<double>("lost_hold", 1.0);
 
+    // 실행 중 매개변수 변경은 받지 않는다(바깥 프로세스가 판정 기준을 바꿀 수 있었다). 선언할 때는 막지 않는다
+    param_cb_ = add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter> & params) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = true;
+        for (const auto & p : params) {
+          if (has_parameter(p.get_name())) {
+            result.successful = false;
+            result.reason = "실행기의 매개변수는 실행 중에 바꿀 수 없다: " + p.get_name();
+          }
+        }
+        return result;
+      });
     group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     rclcpp::SubscriptionOptions opts;
     opts.callback_group = group_;
@@ -141,11 +153,40 @@ private:
       "/" + robot + "/actuation_state", 10, [this, robot](ActuationState::ConstSharedPtr m) {onState(robot, *m);}, opts);
   }
 
+  // 구동 상태 토픽의 발행자가 그 로봇의 구동 게이트 하나뿐인가. DDS 보안이 없으면 누구든 거짓 "실제 정지 확인"을
+  // 낼 수 있고, 그러면 상대 로봇이 움직이는데 팔을 적재함에 넣게 된다(docs/auth-design.md 9.3절). 그런 발행자가 보이면
+  // 상태를 믿지 않는다. 노드 이름은 속일 수 있지만 게이트가 둘이 되면 그것도 걸린다.
+  bool stateSourceOk(const std::string & robot, std::string & who)
+  {
+    const std::string ns = "/" + robot;
+    int gates = 0;
+    for (const auto & info : get_publishers_info_by_topic(ns + "/actuation_state")) {
+      if (info.node_namespace() == ns && info.node_name() == "drive_gate") {
+        ++gates;
+        continue;
+      }
+      who = info.node_namespace() + "/" + info.node_name();
+      return false;
+    }
+    if (gates != 1) {
+      who = gates == 0 ? "구동 게이트 없음" : "구동 게이트가 둘 이상";
+      return false;
+    }
+    return true;
+  }
+
   // 그 로봇이 인계 잠금 상태로 실제 정지해 있고, 그 사실이 최신인가. 아니면 why에 이유와 오류 코드를 담는다.
   bool ready(const std::string & robot, std::string & why, uint16_t & code)
   {
-    std::lock_guard<std::mutex> guard(mutex_);
     bool self = robot == robot_id_;
+    std::string who;
+    if (!stateSourceOk(robot, who)) {
+      why = robot + "의 구동 상태에 예상하지 않은 발행자가 있어 믿을 수 없다(" + who + ")";
+      code = self ? Result::ERROR_NOT_STOPPED : Result::ERROR_PARTNER_NOT_READY;
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "%s", why.c_str());
+      return false;
+    }
+    std::lock_guard<std::mutex> guard(mutex_);
     auto it = states_.find(robot);
     if (it == states_.end() || steadyNow() - it->second.at > state_timeout_) {
       why = robot + "의 구동 상태를 받지 못했거나 오래됐다";
@@ -514,6 +555,7 @@ private:
   rclcpp_action::Server<ExecuteLocalTask>::SharedPtr server_;
   rclcpp::Publisher<LoadState>::SharedPtr load_pub_;
   rclcpp::TimerBase::SharedPtr load_timer_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
 };
 
 int main(int argc, char ** argv)
