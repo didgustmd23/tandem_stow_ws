@@ -117,7 +117,12 @@ ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/ro
 # 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.
 ros2 run ts_perception hand_monitor --ros-args -r __ns:=/robot_1 -p use_sim_time:=true > log/hand_monitor.log 2>&1 &
 # 상자 유입 장치(목적지 배치와 --no-feed 에서는 띄우지 않는다)
-[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || python3 scripts/inbound_feeder.py --only team_1 --max "$PS_COUNT" --speed 1.0 --interval 3 > log/feeder_test.log 2>&1 &
+# TS_FEED_YAW="최소 최대"(도)를 주면 작업대에 놓을 때 상자를 그 범위에서 돌려 놓는다(TS_FEED_SEED로 순서 고정). 집기 후보 비교 시험용
+PS_FEED_OPTS=()
+[ -n "$TS_FEED_YAW" ] && PS_FEED_OPTS+=(--yaw $TS_FEED_YAW)
+[ -n "$TS_FEED_SEED" ] && PS_FEED_OPTS+=(--seed "$TS_FEED_SEED")
+[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || python3 scripts/inbound_feeder.py --only team_1 --max "$PS_COUNT" --speed 1.0 --interval 3 \
+  "${PS_FEED_OPTS[@]}" > log/feeder_test.log 2>&1 &
 sleep 15
 # n번째 상자가 작업대에 도착할 때까지 기다리는 함수
 wait_box() { for i in $(seq 1 60); do grep -q "$1 → IB-01 작업대 도착" log/feeder_test.log && { sleep 2; return 0; }; sleep 2; done; return 1; }
