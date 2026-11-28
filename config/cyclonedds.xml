@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Cyclone DDS 설정(시험용). RMW_IMPLEMENTATION=rmw_cyclonedds_cpp 와 함께
+     CYCLONEDDS_URI=file://<작업공간>/config/cyclonedds.xml 로 쓴다.
+     기본 설정으로는 프로세스가 많아(로봇 두 대, 노드 100여 개) "참여자 번호를 배정할 수 없다"며 노드가 만들어지지 않았다.
+     참여자 번호를 쓰지 않고, 멀티캐스트로 서로 찾게 한다. -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="eth0" multicast="true"/>
+      </Interfaces>
+      <AllowMulticast>true</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>none</ParticipantIndex>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

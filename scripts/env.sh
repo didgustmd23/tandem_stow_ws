@@ -23,6 +23,16 @@ export MESA_D3D12_DEFAULT_ADAPTER_NAME=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-NVIDIA
 # 끄려면 실행 전에 MESA_EXTENSION_OVERRIDE= (빈 값)을 준다. Mesa가 이 버그를 고친 버전으로 올라가면 지워도 된다.
 export MESA_EXTENSION_OVERRIDE="${MESA_EXTENSION_OVERRIDE--GL_ARB_multi_draw_indirect -GL_ARB_draw_indirect}"
 export TS_WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# ROS 통신 계층: Cyclone DDS를 쓴다(2026-11-28, docs/progress.md의 "robot_1이 출발하지 못함").
+# 기본(Fast DDS)에서는 프로세스 둘 사이의 연결이 가끔 끝내 맺어지지 않았다: Nav2 관리 노드가 다른 노드의 서비스를
+# 찾지 못해 기동이 멈춤, 제어 노드만 map 좌표 변환을 끝까지 받지 못함, 주행 목표의 수락 응답 유실. 기동과 주행
+# 목표만 보는 점검(scripts/check_comm.py)을 12번씩 돌려 Fast DDS는 4번(공유 메모리를 꺼도 2번), Cyclone DDS는 0번
+# 문제가 났다. 설정 파일은 노드가 많아 참여자 번호가 모자라는 것을 피한다(config/cyclonedds.xml).
+# Fast DDS로 돌리려면 실행 전에 RMW_IMPLEMENTATION=rmw_fastrtps_cpp 를 준다.
+export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
+if [ "$RMW_IMPLEMENTATION" = rmw_cyclonedds_cpp ]; then
+  export CYCLONEDDS_URI=${CYCLONEDDS_URI:-file://$TS_WS/config/cyclonedds.xml}
+fi
 # 이 작업공간에서 빌드한 패키지(colcon build)를 불러온다
 [ -f "$TS_WS/install/setup.bash" ] && source "$TS_WS/install/setup.bash"
 # 프로젝트 전용 가상환경(scripts/setup_venv.sh)에 넣은 파이썬 패키지(xgboost 등)를 노드가 찾게 한다.

@@ -33,7 +33,7 @@ source /opt/ros/jazzy/setup.bash
 colcon build
 ```
 
-모든 스크립트는 `scripts/env.sh`를 불러 ROS 환경, 빌드 결과(`install/`), 전용 도메인(`ROS_DOMAIN_ID=77`), Gazebo 파티션(`tandem_stow`)을 설정합니다. 그래서 다른 ROS 실행과 섞이지 않습니다.
+모든 스크립트는 `scripts/env.sh`를 불러 ROS 환경, 빌드 결과(`install/`), 전용 도메인(`ROS_DOMAIN_ID=77`), Gazebo 파티션(`tandem_stow`), 통신 계층(Cyclone DDS, `config/cyclonedds.xml`)을 설정합니다. 그래서 다른 ROS 실행과 섞이지 않습니다.
 
 ## 실행
 
@@ -77,6 +77,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | 변수 | 내용 | 기본 |
 |---|---|---|
 | `MESA_D3D12_DEFAULT_ADAPTER_NAME` | 렌더링 어댑터 (`NVIDIA` 또는 `AMD`) | `NVIDIA` |
+| `RMW_IMPLEMENTATION` | ROS 통신 계층. Fast DDS에서는 프로세스 사이의 연결이 가끔 맺어지지 않아 바꿨다([progress.md](docs/progress.md)의 알려진 문제) | `rmw_cyclonedds_cpp` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
 | `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |
 | `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |
