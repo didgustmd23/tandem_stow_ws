@@ -43,6 +43,8 @@
   - 통로에 들어갔는지·나왔는지는 설계에서는 B의 관측인데, 지금은 주행 결과와 위치 추정(AMCL)으로 대신한다.
   - 통로 허가는 진입 대기 지점에 도착하기 전에 미리 잡는다(설계는 대기 지점에 정지한 뒤 요청).
   - 로봇의 위치 추정은 이미 초기화돼 있어야 한다.
+  - 입력의 발신자를 인증하지 않는다. 상식 검사(input_guard.py)만 한다: 정해 둔 노드 밖의 발행자가 보이거나 내용이
+    맞지 않으면 그 입력을 믿지 않고 멈춘다(로봇 입력 → 그 팀의 주행을 세움, 입고 → 입고 등록을 멈춤). 다시 띄울 때까지.
 """
 import json
 import math
@@ -54,7 +56,7 @@ import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, PoseWithCovarianceStamped
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -65,7 +67,11 @@ from sensor_msgs.msg import BatteryState
 from std_msgs.msg import Bool
 
 from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, ManipulateObject
-from ts_interfaces.msg import CorridorState, CorridorStateList, GroupTask, GroupTaskList, LoadState, ReceiptEvent
+from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList, FailureEvent, FailureEventList, GroupTask,
+                               GroupTaskList, HoldStatus, HoldStatusList, LoadState, OperationMode, ReceiptEvent)
+from ts_interfaces.srv import CancelTask, RequestHold, RequestResumeReview, RequestSafeStop, SetDriveLock
+from ts_operations import holds as hb
+from ts_operations import input_guard
 from ts_operations.agent_desk import AgentDesk
 from ts_operations.site import SHELF_APPROACH, Site
 
@@ -76,6 +82,7 @@ STATE_NAMES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSI
 # 추가 시도 예산(작업 하나당, 설계 9.2절의 초깃값). 처음 시도는 세지 않는다.
 CHARGE_TARGET = 90.0                         # 저전력이면 이 잔량(%)까지 충전하고 다음 회차를 시작한다
 LOAD_UNKNOWN_HOLD = 3.0                      # 운송 중 적재 판정 불가가 이만큼 이어지면 팀을 세운다(벽시계 초)
+HANDOVER_GRACE = 2.0                         # 인계 잠금을 푼 뒤 이만큼은 적재 대조를 하지 않는다(그 전에 보낸 판정이 늦게 올 수 있다)
 LIMITS = {'reobserve': 3, 'grasp': 2, 'motion': 2, 'place': 2, 'dock': 2, 'reroute': 2}
 KIND_NAMES = {'reobserve': '재관측', 'grasp': '집기 재시도', 'motion': '동작 재시도', 'place': '놓기 재시도'}
 HOLDING_NAMES = {ManipulateObject.Result.HOLDING_YES: '물고 있음', ManipulateObject.Result.HOLDING_NO: '물고 있지 않음',
@@ -100,6 +107,14 @@ class TaskManager(Node):
         value = self.declare_parameter('agent_mode', 'OFF', ParameterDescriptor(dynamic_typing=True)).value
         agent_mode = 'OFF' if value is False else str(value).upper()
         self.site = Site(layout)
+        # 입력의 상식 검사: 토픽마다 발행해도 되는 노드. 읽지 못하면 뜨지 않는다(검사 없이 운영하지 않는다)
+        sources_path = self.declare_parameter('input_sources', os.path.join(workspace, 'config', 'input_sources.yaml')).value
+        extra = [s.strip() for s in str(self.declare_parameter('extra_input_sources', '').value).split(',') if s.strip()]
+        self.sources = input_guard.load_sources(sources_path, extra)
+        self.distrusted = {}                          # (입력, 로봇) -> 믿지 않는 사유. 다시 띄울 때까지 남는다
+        self.unknown_since = {}                       # (입력, 로봇) -> 이름을 모르는 발행자가 처음 보인 단조 시각
+        self.pose_seen, self.pose_bad = {}, set()     # 로봇 -> (x, y, 받은 단조 시각) / 위치를 믿지 않는 로봇
+        self.carrying, self.handover_end = {}, {}     # 팀 -> {적재함 자리: 물품 ID}(실렸다고 확인한 것) / 인계 잠금을 푼 시각
         self.lock = threading.RLock()
         self.group = ReentrantCallbackGroup()
         self.tasks, self.order, self.receipts = {}, [], set()
@@ -117,7 +132,17 @@ class TaskManager(Node):
         # 로봇에게 시키는 길: 주행(Nav2)·정밀 정차는 직접, 제자리 작업(잠금·조작·적재 확인)은 로봇의 실행기(A)를 거친다
         self.nav, self.dock, self.local = {}, {}, {}
         self.partner = {}                             # 로봇 -> 같은 팀의 상대 로봇
-        self.halted = {}                              # 로봇 -> 세운 사유. 들어 있는 동안 그 로봇에 주행을 시키지 않는다
+        # 로봇 -> 세운 사유. 보류(holds.py)에서 계산한다: 진행 중인 보류가 막고 있거나 실패 사건으로 격리된 로봇.
+        # 들어 있는 동안 그 로봇에 주행·정차·조작을 새로 시키지 않는다(보류가 풀리면 이어 간다)
+        self.halted = {}
+        self.book = hb.HoldBook()
+        self.review_lock = threading.Lock()
+        self.agent_mode_name = agent_mode
+        self.safe_stop = ''                           # 전체 정지(SAFE_STOP) 사유. 비어 있지 않으면 새 작업을 시작하지 않는다
+        self.actuation = {}                           # 로봇 -> (ActuationState, 받은 단조 시각)
+        self.arm_busy = {}                            # 로봇 -> 조작을 맡겨 결과를 기다리는 중
+        self.last_load = {}                           # 팀 -> 마지막 적재 판정
+        self.operator_hold_limit = float(self.declare_parameter('operator_hold_limit', 1800.0).value)
         # 조작 로봇 -> (물체 ID, 시작한 단조 시각): 작업대에서 인식으로 집는 중인 물체. 그동안 그 로봇이 낸 집기 후보
         # 묶음이 어느 물체의 것인지 Agent 창구가 정하는 데 쓴다(인식만으로는 물체 ID를 모른다)
         self.picking = {}
@@ -137,6 +162,7 @@ class TaskManager(Node):
         self.agent = None
         # 전원: 로봇 -> 잔량(%), 저전력 여부, 충전 액션. 배터리 노드(ts_power)가 떠 있지 않으면 값이 없고, 그러면 전원을 따지지 않는다
         self.battery, self.battery_low, self.charger = {}, {}, {}
+        self.gate_lock = {}                           # 로봇 -> 구동 게이트의 잠금 서비스(전체 정지 때만 쓴다)
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for team_id in self.team_ids:
             team = self.site.team(team_id)
@@ -158,6 +184,10 @@ class TaskManager(Node):
                     PoseWithCovarianceStamped, f'/{robot}/amcl_pose',
                     lambda m, r=robot: self.on_pose(r, m),
                     pose_qos, callback_group=self.group)
+                self.create_subscription(ActuationState, f'/{robot}/actuation_state',
+                                         lambda m, r=robot: self.actuation.__setitem__(r, (m, time.monotonic())), 10,
+                                         callback_group=self.group)
+                self.gate_lock[robot] = self.create_client(SetDriveLock, f'/{robot}/set_drive_lock', callback_group=self.group)
             self.partner[team['manipulator']], self.partner[team['transport']] = team['transport'], team['manipulator']
             self.create_subscription(LoadState, f'/{team["transport"]}/load_state',
                                      lambda m, tid=team_id: self.on_load(tid, m), 10, callback_group=self.group)
@@ -180,13 +210,342 @@ class TaskManager(Node):
                         note='발신자 인증 없음. 시뮬레이션 시험 전용이며 인증 검증이 아니다')
             if self.sim_observe_only:
                 self.get_logger().warn('[시험용] 대조군: 관측과 의견 선택만 하고 집기에는 싣지 않는다')
+        # 보류·실패 사건·운영 상태(설계 9.5·9.6절)
+        self.hold_pub = self.create_publisher(HoldStatusList, '/fleet/holds', LATCHED)
+        self.failure_pub = self.create_publisher(FailureEvent, '/fleet/failures', LATCHED)
+        self.history_pub = self.create_publisher(FailureEventList, '/fleet/failures/history', LATCHED)
+        self.mode_pub = self.create_publisher(OperationMode, '/fleet/mode', LATCHED)
+        self.create_service(RequestSafeStop, '/fleet/safe_stop/request', self.on_safe_stop, callback_group=self.group)
+        self.create_service(RequestHold, '/fleet/holds/request', self.on_hold_request, callback_group=self.group)
+        self.create_service(RequestResumeReview, '/fleet/holds/resume_review', self.on_resume_review, callback_group=self.group)
+        self.create_service(CancelTask, '/fleet/tasks/cancel', self.on_cancel, callback_group=self.group)
         self.create_timer(1.0, self.publish, callback_group=self.group)
+        self.create_timer(1.0, self.check_sources, callback_group=self.group)
+        self.create_timer(1.0, self.review_holds, callback_group=self.group)
+        self.create_timer(1.0, self.publish_holds, callback_group=self.group)
+        # 시작할 때 읽은 매개변수를 실행 중에 바꾸지 못하게 한다(새로 선언하는 것은 받는다)
+        self.add_on_set_parameters_callback(self.on_set_parameters)
         for team_id in self.team_ids:
             threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
         self.get_logger().info(f'작업 관리 시작: 팀 {list(self.team_ids)}, 기록 {self.ledger_path}')
 
+    def on_set_parameters(self, params):
+        declared = [p.name for p in params if self.has_parameter(p.name)]
+        if declared:
+            return SetParametersResult(successful=False, reason=f'실행 중에는 바꿀 수 없다: {", ".join(declared)}')
+        return SetParametersResult(successful=True)
+
+    # ── 입력의 상식 검사(input_guard.py) ─────────────────────────────────
+    def robot_team(self, robot):
+        for team_id in self.team_ids:
+            team = self.site.team(team_id)
+            if robot in (team['manipulator'], team['transport']):
+                return team_id
+        return None
+
+    def distrust(self, key, robot, reason):
+        """입력을 믿지 않기로 한다(다시 띄울 때까지). 로봇 입력이면 그 팀의 두 로봇 주행을 세우고, 입고면 등록을 멈춘다."""
+        with self.lock:
+            if (key, robot) in self.distrusted:
+                return
+            self.distrusted[(key, robot)] = reason
+            if key == 'amcl_pose':
+                self.pose_bad.add(robot)
+            team_id = self.robot_team(robot) if robot else None
+            text = f'입력 {key}{f"({robot})" if robot else ""}을 믿지 않는다: {reason}'
+        self.record('input_alarm', input=key, robot=robot, team=team_id, reason=reason)
+        if team_id is not None:
+            # 믿을 수 없는 입력을 되돌릴 검증된 절차가 없다: 정지를 확인한 뒤 실패로 끝내고 격리한다
+            self.hold_team(team_id, 'INPUT_UNTRUSTED', text, terminal_cause='RECOVERY_UNSUPPORTED')
+        self.get_logger().error(text + (f' — {team_id}의 주행을 세운다' if team_id else ' — 입고 등록을 멈춘다'))
+
+    # ── 보류·실패 종료·격리(holds.py, 설계 9.5·9.6절) ─────────────────────
+    def team_robots(self, team_id):
+        team = self.site.team(team_id)
+        return [team['manipulator'], team['transport']]
+
+    def open_tasks(self, team_id):
+        """이 팀이 맡아 아직 끝나지 않은 작업."""
+        return [t for t in self.tasks.values() if t['team'] == team_id
+                and t['state'] in (GroupTask.STATE_ASSIGNED, GroupTask.STATE_RUNNING, GroupTask.STATE_RETRY_PENDING)]
+
+    def hold_team(self, team_id, reason_code, detail, source='D_RULE', terminal_cause='', recheck_limit=0, time_limit=0.0,
+                  auto=True, robots=None, station=''):
+        """보류를 만든다(같은 팀·같은 사유의 보류가 진행 중이면 그것을 돌려준다). 영향 로봇의 다음 단계가 곧바로 막힌다."""
+        with self.lock:
+            same = self.book.find_active(reason_code=reason_code, team_id=team_id)
+            if same:
+                return same[0]
+            tasks = self.open_tasks(team_id) if team_id else []
+            hold = self.book.create(reason_code, source, time.monotonic(), team_id=team_id,
+                                    robots=self.team_robots(team_id) if robots is None else robots,
+                                    tasks=[t['id'] for t in tasks], objects=[t['object'] for t in tasks], station=station,
+                                    detail=detail, recheck_limit=recheck_limit, time_limit=time_limit,
+                                    terminal_cause=terminal_cause, auto=auto)
+            self.refresh_halted()
+        self.record('hold', hold_id=hold['hold_id'], state='HOLD_PENDING', reason=reason_code, source=source, team=team_id,
+                    robots=hold['robot_ids'], tasks=hold['task_ids'], station=station, detail=detail)
+        self.get_logger().warn(f'[보류 {hold["hold_id"]}] {reason_code}: {detail} — 다음 단계를 막는다 {hold["robot_ids"]}')
+        self.publish_holds()
+        return hold
+
+    def refresh_halted(self):
+        """세운 로봇 = 진행 중인 보류가 막고 있거나 실패 사건으로 격리된 로봇."""
+        halted = {}
+        isolated = self.book.isolated()[0]
+        for hold in list(self.book.holds.values()):
+            if hold['state'] in hb.ACTIVE or (hold['state'] == hb.FAILED and set(hold['robot_ids']) & isolated):
+                for robot in hold['robot_ids']:
+                    halted.setdefault(robot, hold['detail'])
+        self.halted = halted
+
+    def stopped_now(self, robot):
+        """구동 게이트가 낸 실제 정지: True / False / None(상태가 없거나 오래됐거나 출처를 믿지 않음)."""
+        entry = self.actuation.get(robot)
+        if entry is None or time.monotonic() - entry[1] > 2.0 or ('actuation_state', robot) in self.distrusted:
+            return None
+        return entry[0].motion == ActuationState.MOTION_STOPPED
+
+    def load_consistent(self, team_id):
+        """인계 밖의 적재가 작업 관리의 기록과 맞고, 실은 물품이 모두 STOWED인가: (맞는가, 설명)."""
+        msg = self.last_load.get(team_id)
+        team = self.site.team(team_id)
+        if msg is None:
+            return (not self.carrying.get(team_id)), '적재 판정을 받지 못했다'
+        with self.lock:
+            carrying = dict(self.carrying.get(team_id, {}))
+        mismatch = input_guard.load_mismatch(msg.robot_id, team['transport'], list(msg.slot_object_ids), list(msg.slot_states),
+                                             carrying)
+        if mismatch:
+            return False, mismatch
+        bad = [f'자리 {i}' for i in carrying if i >= len(msg.slot_states) or msg.slot_states[i] != LoadState.SLOT_STOWED]
+        return (not bad), (f'실은 물품의 판정이 STOWED가 아니다: {", ".join(bad)}' if bad else '적재 일치')
+
+    def release_conditions(self, hold):
+        """재개 조건(설계 9.6절 RECHECK → RELEASED): 영향 로봇의 실제 정지, 진행 중 조작 없음, 적재 일관성, 전체 정지 아님."""
+        if self.safe_stop and hold['reason_code'] != 'SAFE_STOP':
+            return False, '전체 정지 중'
+        for robot in hold['robot_ids']:
+            if self.arm_busy.get(robot):
+                return False, f'{robot}의 조작이 진행 중'
+            if self.stopped_now(robot) is not True:
+                return False, f'{robot}의 실제 정지를 확인하지 못했다'
+        if hold['team_id']:
+            ok, why = self.load_consistent(hold['team_id'])
+            if not ok:
+                return False, why
+        return True, ''
+
+    def hold_resolved(self, hold):
+        """보류 사유가 해소됐는가: (해소, 설명). 복구 절차가 정해진 사유만 판정한다."""
+        reason = hold['reason_code']
+        if reason == 'LOAD_UNKNOWN':
+            ok, why = self.load_consistent(hold['team_id'])
+            return ok, ('적재 판정이 STOWED로 돌아왔다' if ok else why)
+        if reason == 'OPERATOR_HOLD':
+            return True, '운영자 재검토'
+        if reason == 'SAFE_STOP':
+            return False, '전체 정지의 해제 절차는 아직 없다(다시 띄울 때까지 유지)'
+        return False, '정해진 복구 절차가 없다'
+
+    def review_holds(self):
+        """1초마다 진행 중인 보류를 한 단계씩 판정한다(앞 판정이 끝나지 않았으면 이번은 건너뛴다)."""
+        if not self.review_lock.acquire(blocking=False):
+            return
+        try:
+            self._review_holds()
+        except Exception:
+            # 판정 한 번의 오류로 작업 관리 전체가 죽지 않게 한다(보류는 그대로 남아 로봇을 계속 막는다)
+            import traceback
+            self.get_logger().error(f'보류 판정 중 오류:\n{traceback.format_exc()}')
+            self.record('review_error', error=traceback.format_exc()[-400:])
+        finally:
+            self.review_lock.release()
+
+    def _review_holds(self):
+        now = time.monotonic()
+        for hold in self.book.active():
+            stopped = {r: self.stopped_now(r) for r in hold['robot_ids']}
+            busy = {r: bool(self.arm_busy.get(r)) for r in hold['robot_ids']}
+            resolved = self.hold_resolved(hold) if hold['state'] == hb.RECHECK else (False, '')
+            release = self.release_conditions(hold) if resolved[0] else (True, '')
+            with self.lock:
+                change = self.book.step(hold, now, stopped, busy, resolved, release)
+                if change is None:
+                    continue
+                state, note, cause = change
+                self.refresh_halted()
+            self.record('hold', hold_id=hold['hold_id'], state=hb.NAMES[state], reason=hold['reason_code'], note=note,
+                        stop=['UNKNOWN', 'CONFIRMED', 'NOT_CONFIRMED'][hold['stop_state']], recheck=hold['recheck_count'])
+            if state == hb.FAILED:                    # rclpy는 한 호출 자리에서 수준을 바꾸면 오류를 낸다: 자리를 나눈다
+                self.get_logger().error(f'[보류 {hold["hold_id"]}] {hb.NAMES[state]}: {note}')
+                self.fail_hold(hold, cause)
+            else:
+                self.get_logger().info(f'[보류 {hold["hold_id"]}] {hb.NAMES[state]}: {note}')
+            self.publish_holds()
+
+    def fail_hold(self, hold, cause):
+        """보류가 실패로 끝났다: 영향 작업을 FAILED로 두고 실패 사건(사후 검토 알림)을 남긴다. 잠금·통로는 그대로 둔다."""
+        team_id = hold['team_id']
+        with self.lock:
+            tasks = [self.tasks[t] for t in hold['task_ids'] if t in self.tasks]
+            tasks += [t for t in (self.open_tasks(team_id) if team_id else []) if t not in tasks]
+            corridors = [cid for cid, c in self.corridors.items()
+                         if c['owner'] in hold['robot_ids'] or c['state'] == CorridorState.STATE_BLOCKED_UNKNOWN]
+            carrying = dict(self.carrying.get(team_id, {})) if team_id else {}
+        load = self.last_load.get(team_id) if team_id else None
+        states = {LoadState.SLOT_STOWED: 'STOWED', LoadState.SLOT_EMPTY: 'EMPTY', LoadState.SLOT_UNKNOWN: 'UNKNOWN',
+                  LoadState.SLOT_LOST: 'LOST'}
+        object_states = ', '.join(f'{oid}: 적재함 자리 {i} {states.get(load.slot_states[i], "?") if load and i < len(load.slot_states) else "판정 없음"}'
+                                  for i, oid in sorted(carrying.items())) or '적재함에 등록된 물품 없음'
+        queued = [t['id'] for t in self.tasks.values() if t['state'] == GroupTask.STATE_QUEUED
+                  and (t['source'] == hold['station_id'] or (team_id and t['source'] == self.site.team(team_id)['dock']))]
+        event = self.book.failure_event(
+            hold, cause, time.time(), task_ids=[t['id'] for t in tasks], object_ids=[t['object'] for t in tasks],
+            corridor_ids=corridors, object_states=object_states,
+            attempts=', '.join(f'{t["id"]}: {t["budget"]}' for t in tasks if t['budget']) + f' / 재판정 {hold["recheck_count"]}회',
+            follow_up=(f'막힘: {", ".join(queued)}(격리된 로봇·입고 지점을 쓴다)' if queued else '막힌 대기 작업 없음'),
+            post_action='실제 물체 위치·적재·팔 상태를 확인하고 원인을 고친 뒤 다시 띄워 재등록한다(자동 해제 없음)',
+            detail=f'{hold["detail"]} — {hold["note"]}')
+        for task in tasks:
+            self.set_task(task, state=GroupTask.STATE_FAILED, message=f'{hold["detail"]} ({event["failure_event_id"]})')
+        if team_id and hold['robot_ids']:
+            self.stopped[team_id] = hold['detail']
+        self.record('failure_event', **{k: v for k, v in event.items() if k != 'time'})
+        self.get_logger().error(f'[실패 사건 {event["failure_event_id"]}] {cause}: {event["detail"]} — 사후 검토가 필요하다')
+        self.failure_pub.publish(self.failure_msg(event))
+        self.publish_holds()
+
+    def wait_clear(self, robot):
+        """이 로봇을 막은 보류가 풀릴 때까지 기다린다. 풀렸으면 True, 격리됐으면(보류가 실패로 끝남) False."""
+        while rclpy.ok() and robot in self.halted:
+            if robot in self.book.isolated()[0]:
+                return False
+            time.sleep(0.5)
+        return rclpy.ok()
+
+    def failure_msg(self, e):
+        return FailureEvent(failure_event_id=e['failure_event_id'], stamp=self.get_clock().now().to_msg(),
+                            classification=e['classification'], cause_code=e['cause_code'], hold_id=e['hold_id'],
+                            team_id=e['team_id'], task_ids=e['task_ids'], robot_ids=e['robot_ids'], object_ids=e['object_ids'],
+                            station_id=e['station_id'], corridor_ids=e['corridor_ids'], attempts=e['attempts'],
+                            object_states=e['object_states'], stop_state=e['stop_state'], follow_up=e['follow_up'],
+                            post_action=e['post_action'], detail=e['detail'])
+
+    def publish_holds(self):
+        stamp = self.get_clock().now().to_msg()
+        with self.lock:
+            holds = list(self.book.holds.values())[-100:]
+            events = list(self.book.failures)[-100:]
+        self.hold_pub.publish(HoldStatusList(stamp=stamp, holds=[HoldStatus(
+            hold_id=h['hold_id'], state=h['state'], reason_code=h['reason_code'], source=h['source'], team_id=h['team_id'],
+            robot_ids=h['robot_ids'], task_ids=h['task_ids'], object_ids=h['object_ids'], station_id=h['station_id'],
+            detail=h['detail'] + (f' — {h["note"]}' if h['note'] else ''), stop_state=h['stop_state'],
+            recheck_count=h['recheck_count'], recheck_limit=h['recheck_limit'], failure_event_id=h['failure_event_id'])
+            for h in holds]))
+        self.history_pub.publish(FailureEventList(stamp=stamp, events=[self.failure_msg(e) for e in events]))
+        self.mode_pub.publish(OperationMode(stamp=stamp, agent_mode=self.agent_mode_name,
+                                            system_state=OperationMode.SYSTEM_SAFE_STOP if self.safe_stop
+                                            else OperationMode.SYSTEM_NORMAL, safe_stop_reason=self.safe_stop))
+
+    # ── 운영자·시험 하네스의 요청 ─────────────────────────────────────────
+    def on_safe_stop(self, request, response):
+        """전체 정지: 모든 로봇의 다음 단계를 막고 구동 게이트에 잠금(safe_stop)을 건다. 수락은 정지 완료가 아니다."""
+        reason = request.reason.strip() or '운영자 요청'
+        with self.lock:
+            first = not self.safe_stop
+            self.safe_stop = self.safe_stop or f'{reason}({request.request_id or "요청 ID 없음"})'
+        if first:
+            robots = [r for team_id in self.team_ids for r in self.team_robots(team_id)]
+            self.record('safe_stop', phase='enter', request_id=request.request_id, reason=reason, robots=robots)
+            self.get_logger().error(f'[전체 정지] {reason}: 새 작업을 시작하지 않고 모든 로봇을 세운다')
+            self.hold_team('', 'SAFE_STOP', f'전체 정지: {reason}', source='SAFE_STOP', auto=False, robots=robots)
+            for robot in robots:
+                if self.gate_lock[robot].service_is_ready():
+                    self.gate_lock[robot].call_async(SetDriveLock.Request(holder='safe_stop', locked=True))
+                else:
+                    self.record('safe_stop', phase='gate_unreachable', robot=robot)
+                    self.get_logger().error(f'[전체 정지] {robot}의 구동 게이트에 잠금을 걸지 못했다(서비스 없음)')
+        response.accepted = True
+        response.message = '전체 정지 진입을 받았다(정지 완료가 아니다. /fleet/holds의 정지 확인을 본다)' if first else \
+            f'이미 전체 정지 중이다: {self.safe_stop}'
+        return response
+
+    def on_hold_request(self, request, response):
+        if request.team_id not in self.team_ids:
+            response.accepted, response.message = False, f'팀 {request.team_id!r}가 없다'
+            return response
+        reason = request.reason.strip() or '운영자 보류'
+        existing = self.book.find_active(reason_code='OPERATOR_HOLD', team_id=request.team_id)
+        hold = self.hold_team(request.team_id, 'OPERATOR_HOLD', reason, source='OPERATOR', auto=False,
+                              time_limit=self.operator_hold_limit)
+        response.accepted, response.hold_id = True, hold['hold_id']
+        response.message = (f'이미 운영자 보류 중이다({hold["hold_id"]})' if existing
+                            else '보류를 걸었다. 진행 중 팔 동작은 끝까지 하고, 주행은 세운다')
+        return response
+
+    def on_resume_review(self, request, response):
+        with self.lock:
+            response.accepted, response.message = self.book.request_review(request.hold_id)
+        self.record('resume_review', hold_id=request.hold_id, accepted=response.accepted, message=response.message)
+        return response
+
+    def on_cancel(self, request, response):
+        with self.lock:
+            task = self.tasks.get(request.task_id)
+            if task is None:
+                response.accepted, response.message = False, f'작업 {request.task_id!r}가 없다'
+            elif task['state'] != GroupTask.STATE_QUEUED:
+                response.accepted = False
+                response.message = (f'{STATE_NAMES.get(task["state"], "?")} 작업은 취소하지 않는다(물체가 어디 있는지 확정할 수 없다). '
+                                    '실행 중이면 보류(/fleet/holds/request)로 멈춘다')
+            else:
+                response.accepted, response.message = True, '대기 작업을 취소했다'
+        self.record('cancel', task_id=request.task_id, accepted=response.accepted, reason=request.reason, message=response.message)
+        if response.accepted:
+            self.set_task(task, state=GroupTask.STATE_CANCELED, message=f'취소: {request.reason or "운영자 요청"}')
+        return response
+
+    def publishers_problem(self, key, robot, topic):
+        endpoints = [(e.node_namespace, e.node_name) for e in self.get_publishers_info_by_topic(topic)]
+        problems = input_guard.unexpected_publishers(self.sources, key, robot, endpoints)
+        if problems:
+            return f'정해 두지 않은 발행자 {", ".join(problems)}'
+        # 이름을 아직 모르는 발행자: 디스커버리 직후에는 정상이다. 계속 남아 있을 때만 문제로 본다
+        if input_guard.unknown_publishers(endpoints):
+            since = self.unknown_since.setdefault((key, robot), time.monotonic())
+            if time.monotonic() - since > input_guard.UNKNOWN_HOLD:
+                return f'이름을 알 수 없는 발행자가 {input_guard.UNKNOWN_HOLD:.0f}초 넘게 남아 있다'
+        else:
+            self.unknown_since.pop((key, robot), None)
+        return ''
+
+    def check_sources(self):
+        """1초마다 입력 토픽의 발행자를 본다. 메시지 하나하나의 발신자는 알 수 없어 토픽 단위로 본다."""
+        checks = [('receipts', '', '/inbound/receipts')]
+        for team_id in self.team_ids:
+            team = self.site.team(team_id)
+            for robot in (team['manipulator'], team['transport']):
+                checks += [('amcl_pose', robot, f'/{robot}/amcl_pose'), ('battery_state', robot, f'/{robot}/battery_state'),
+                           ('battery_low', robot, f'/{robot}/battery_low'),
+                           ('actuation_state', robot, f'/{robot}/actuation_state')]
+            checks.append(('load_state', team['transport'], f'/{team["transport"]}/load_state'))
+        for key, robot, topic in checks:
+            if (key, robot) not in self.distrusted:
+                problem = self.publishers_problem(key, robot, topic)
+                if problem:
+                    self.distrust(key, robot, problem)
+
     def on_pose(self, robot, msg):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        if robot in self.pose_bad:
+            return                                    # 믿지 않는 위치는 쓰지 않는다(통로를 비었다고 보지 않게 된다)
+        now = (p.x, p.y, time.monotonic())
+        jump = input_guard.pose_jump(self.pose_seen.get(robot), now)
+        self.pose_seen[robot] = now
+        if jump:
+            self.distrust('amcl_pose', robot, jump)
+            return
         self.poses[robot] = (p.x, p.y)
         self.yaws[robot] = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
@@ -259,9 +618,24 @@ class TaskManager(Node):
 
     # ── 입고 사건 → 작업 등록 ────────────────────────────────────────────
     def on_receipt(self, msg):
+        # 받은 때의 발행자도 본다(1초 감시 사이에 나타났다 사라지는 발행자). 그래도 메시지의 발신자를 아는 것은 아니다
+        problem = '' if ('receipts', '') in self.distrusted else self.publishers_problem('receipts', '', '/inbound/receipts')
+        if problem:
+            self.distrust('receipts', '', problem)
         with self.lock:
             if msg.receipt_event_id in self.receipts:
                 return                                # 같은 사건을 다시 받았다: 새 작업을 만들지 않는다
+            if ('receipts', '') in self.distrusted:
+                reason = f'입고 등록을 멈췄다({self.distrusted[("receipts", "")]})'
+            else:
+                live = {t['object'] for t in self.tasks.values()
+                        if t['state'] not in (GroupTask.STATE_FAILED, GroupTask.STATE_CANCELED, GroupTask.STATE_COMPLETED)}
+                reason = input_guard.receipt_problem(msg.receipt_event_id, msg.object_id, live | set(self.inventory.values()))
+            if reason:
+                self.record('receipt_rejected', receipt=msg.receipt_event_id, object=msg.object_id, station=msg.station_id,
+                            reason=reason)
+                self.get_logger().error(f'입고 사건 {msg.receipt_event_id!r}({msg.object_id!r})를 받지 않는다: {reason}')
+                return
             self.receipts.add(msg.receipt_event_id)
             team_id = self.site.team_of_station(msg.station_id)
             task = dict(id=f'task-{len(self.order) + 1:04d}', receipt=msg.receipt_event_id, object=msg.object_id,
@@ -276,15 +650,23 @@ class TaskManager(Node):
             self.set_task(task)
 
     def next_queued(self, team_id, wait):
-        """이 팀의 입고 지점에서 가장 먼저 등록된 대기 작업. wait초(None이면 끝없이) 기다려도 없으면 None."""
+        """이 팀의 입고 지점에서 가장 먼저 등록된 대기 작업. wait초(None이면 끝없이) 기다려도 없으면 None.
+        후속 작업 승인(설계 9.5절): 전체 정지 중이거나, 입고 지점·물품이 실패 사건으로 격리됐으면 내주지 않는다."""
         station = self.site.team(team_id)['dock']
         end = None if wait is None else time.time() + wait
         while rclpy.ok():
             with self.lock:
                 for task_id in self.order:
                     t = self.tasks[task_id]
-                    if t['state'] == GroupTask.STATE_QUEUED and t['source'] == station:
-                        return t
+                    if t['state'] != GroupTask.STATE_QUEUED or t['source'] != station:
+                        continue
+                    block = hb.follow_up_block(self.book, (), station, t['object'], self.safe_stop)
+                    if block:
+                        if t['message'] != f'시작 보류: {block}':
+                            self.set_task(t, message=f'시작 보류: {block}')
+                            self.record('follow_up_blocked', task_id=t['id'], reason=block)
+                        continue
+                    return t
             if end is not None and time.time() > end:
                 return None
             time.sleep(0.5)
@@ -354,6 +736,8 @@ class TaskManager(Node):
     def outside(self, robot, cid):
         """위치 추정으로 볼 때 로봇이 통로 밖에 있는가(통로 끝에서 0.6 m 넘게 벗어났는가)."""
         pose, c = self.poses.get(robot), self.site.corridors[cid]
+        if robot in self.pose_bad:
+            return False                              # 위치를 믿지 않으면 밖에 나왔다고 확정하지 않는다(통로를 비우지 않는다)
         return pose is not None and (pose[0] < c['x_min'] - 0.6 or pose[0] > c['x_max'] + 0.6)
 
     def in_band(self, robot, cid):
@@ -440,9 +824,20 @@ class TaskManager(Node):
         """운송 로봇(A)이 내는 적재 판정을 본다. 이동 중에 실은 물품이 사라졌거나(LOST) 판정 불가(UNKNOWN)가
         이어지면 팀의 주행을 세운다(설계 9.1절: 적재 UNKNOWN/LOST → 그룹 보류). 인계 중의 변화는 확인 절차가 다룬다."""
         team = self.site.team(team_id)
+        if msg.robot_id == team['transport']:
+            self.last_load[team_id] = msg            # 보류의 재판정이 읽는다(세운 동안에도)
         if self.in_handover.get(team_id) or team['transport'] in self.halted:
             self.load_unknown_since.pop(team_id, None)
             return
+        # 인계 밖에서는 실행기가 등록한 물품이 작업 관리가 실었다고 확인한 것과 같아야 한다(싣기·내리기 확인은 인계 중에만 한다)
+        if time.monotonic() - self.handover_end.get(team_id, -1e9) > HANDOVER_GRACE:
+            with self.lock:
+                carrying = dict(self.carrying.get(team_id, {}))
+            mismatch = input_guard.load_mismatch(msg.robot_id, team['transport'], list(msg.slot_object_ids),
+                                                 list(msg.slot_states), carrying)
+            if mismatch:
+                self.distrust('load_state', team['transport'], mismatch)
+                return
         carried = [(i, oid, s) for i, (oid, s) in enumerate(zip(msg.slot_object_ids, msg.slot_states)) if oid]
         lost = [f'{oid}(자리 {i})' for i, oid, s in carried if s == LoadState.SLOT_LOST]
         unknown = [f'{oid}(자리 {i})' for i, oid, s in carried if s == LoadState.SLOT_UNKNOWN]
@@ -456,10 +851,12 @@ class TaskManager(Node):
         else:
             self.load_unknown_since.pop(team_id, None)
         if reason:
-            for robot in (team['manipulator'], team['transport']):
-                self.halted[robot] = reason
             self.record('load_alarm', team=team_id, robot=team['transport'], reason=reason)
             self.get_logger().error(f'[{team_id}] {reason} — 팀의 주행을 세운다')
+            if lost:                                  # 사라진 물품을 되찾는 검증된 절차는 없다
+                self.hold_team(team_id, 'LOAD_LOST', reason, terminal_cause='RECOVERY_UNSUPPORTED')
+            else:                                     # 판정이 STOWED로 돌아오면 풀고 이어 간다(재판정 6회, 약 30초)
+                self.hold_team(team_id, 'LOAD_UNKNOWN', reason, recheck_limit=6)
 
     # ── 로봇에게 지시하기 ────────────────────────────────────────────────
     def call(self, client, goal, timeout, keep=None):
@@ -487,13 +884,16 @@ class TaskManager(Node):
 
     def navigate(self, robot, pose, attempts=3, keep=None, timeout=300.0):
         """Nav2로 pose = (x, y, yaw)까지 간다. 중단되면 몇 번 다시 보낸다.
-        keep을 주면 주행 중 계속 확인해, False가 되는 순간 주행을 취소하고 False를 돌려준다(다시 보내지 않는다)."""
+        keep을 주면 주행 중 계속 확인해, False가 되는 순간 주행을 취소하고 False를 돌려준다(다시 보내지 않는다).
+        보류가 이 로봇을 막으면 주행을 취소해 세우고, 보류가 풀리면 같은 목표를 다시 보낸다(시도로 세지 않는다).
+        보류가 실패로 끝나 격리되면 False."""
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = 'map'             # 시각은 0으로 둔다(= 가장 최근 변환 사용)
         goal.pose.pose.position.x, goal.pose.pose.position.y = float(pose[0]), float(pose[1])
         goal.pose.pose.orientation.z, goal.pose.pose.orientation.w = math.sin(pose[2] / 2), math.cos(pose[2] / 2)
-        for attempt in range(attempts):
-            if robot in self.halted:
+        attempt = 0
+        while attempt < attempts:
+            if not self.wait_clear(robot):
                 return False
             predicted = self.predict_leg(robot, pose)
             started = self.get_clock().now()
@@ -505,10 +905,18 @@ class TaskManager(Node):
                             actual_s=round((self.get_clock().now() - started).nanoseconds / 1e9, 2),
                             predicted_s=round(predicted[0], 2), predicted_by=predicted[1], path_length=round(predicted[2], 2))
             if response == 'stopped':
+                if robot in self.halted:
+                    self.record('nav_held', robot=robot, goal=[round(float(v), 2) for v in pose], reason=self.halted[robot])
+                    continue                          # 보류로 세웠다: 풀리기를 기다려 같은 목표를 다시 보낸다
                 return False
             if ok:
                 return True
-            self.get_logger().warn(f'{robot}: ({pose[0]:.2f}, {pose[1]:.2f})로의 주행이 끝나지 못했다 ({attempt + 1}/{attempts})')
+            if robot in self.halted:                  # 보류로 세우는 사이에 주행이 실패로 끝났다: 시도로 세지 않고 다시 기다린다
+                self.record('nav_held', robot=robot, goal=[round(float(v), 2) for v in pose], reason=self.halted[robot],
+                            response='없음' if response is None else f'상태 {response.status}')
+                continue
+            attempt += 1
+            self.get_logger().warn(f'{robot}: ({pose[0]:.2f}, {pose[1]:.2f})로의 주행이 끝나지 못했다 ({attempt}/{attempts})')
             time.sleep(3.0)
         return False
 
@@ -520,11 +928,22 @@ class TaskManager(Node):
         goal.target_pose.pose.orientation.z, goal.target_pose.pose.orientation.w = math.sin(target[2] / 2), math.cos(target[2] / 2)
         goal.reference_edge = [Point(x=float(edge[0][0]), y=float(edge[0][1])), Point(x=float(edge[1][0]), y=float(edge[1][1]))]
         goal.position_tolerance_m = tolerance
-        if robot in self.halted:
-            return False
-        response = self.call(self.dock[robot], goal, 180.0, lambda: robot not in self.halted)
-        return (response is not None and response != 'stopped' and response.status == GoalStatus.STATUS_SUCCEEDED
-                and response.result.status == DockAtPose.Result.STATUS_SUCCEEDED)
+        while True:
+            if not self.wait_clear(robot):
+                return False
+            response = self.call(self.dock[robot], goal, 180.0, lambda: robot not in self.halted)
+            if response == 'stopped' and robot in self.halted:
+                self.record('dock_held', robot=robot, location=goal.location_id, reason=self.halted[robot])
+                continue                              # 보류로 세웠다: 풀리면 지금 자리에서 다시 정차한다
+            ok = (response is not None and response != 'stopped' and response.status == GoalStatus.STATUS_SUCCEEDED
+                  and response.result.status == DockAtPose.Result.STATUS_SUCCEEDED)
+            if not ok:
+                self.record('dock_failed', robot=robot, location=goal.location_id, halted=robot in self.halted,
+                            response='없음' if response is None else response if isinstance(response, str)
+                            else f'상태 {response.status}: {response.result.message}')
+                if robot in self.halted and response is not None and response != 'stopped':
+                    continue                          # 보류로 세우는 사이에 정차가 실패로 끝났다: 풀리면 다시 한다
+            return ok
 
     def arrive(self, robot, park, edge):
         """접근 시작점까지 주행한 뒤 정밀 정차한다. 정차에 실패하면 접근 시작점으로 돌아가 다시 한다."""
@@ -561,8 +980,18 @@ class TaskManager(Node):
             p = goal.container_pose.pose
             p.position.x, p.position.y, p.position.z = map(float, container[:3])
             p.orientation.z, p.orientation.w = math.sin(container[3] / 2), math.cos(container[3] / 2)
-        response = self.call(self.local[robot], goal, 260.0)
         unknown = dict(ok=False, answered=False, error=0, phase='', holding=ManipulateObject.Result.HOLDING_UNKNOWN)
+        # 보류는 다음 조작의 시작을 막는다(진행 중인 조작은 끊지 않는다: 보류는 끝나기를 기다렸다가 HELD가 된다)
+        if not self.wait_clear(robot):
+            return dict(unknown, message=f'격리됐다: {self.halted.get(robot, "")}')
+        with self.lock:
+            if robot in self.halted:                  # 기다림이 끝난 사이에 다시 막혔다
+                return self.manipulate(robot, task, operation, target, container, perception, approach, preference)
+            self.arm_busy[robot] = True
+        try:
+            response = self.call(self.local[robot], goal, 260.0)
+        finally:
+            self.arm_busy[robot] = False
         if response is None or response == 'stopped':
             return dict(unknown, message='로봇의 실행기가 응답하지 않았다')
         r = response.result
@@ -599,6 +1028,7 @@ class TaskManager(Node):
                 self.get_logger().error(f'[{team_id}] {robot}: 인계 잠금 {"설정" if begin else "해제"} 실패 — {message}')
                 return False
         if not begin:
+            self.handover_end[team_id] = time.monotonic()
             self.in_handover[team_id] = False
         return True
 
@@ -608,6 +1038,13 @@ class TaskManager(Node):
                                       slot_index=slot, expected_load_state=state)
         self.record('load_confirm', robot=robot, task_id=task['id'], slot=slot,
                     expected='STOWED' if state == LoadState.SLOT_STOWED else 'EMPTY', ok=ok, message=message)
+        if ok:                                        # 실행기도 같은 때 등록·해제한다: 인계 밖의 적재 대조에 쓴다
+            with self.lock:
+                carrying = self.carrying.setdefault(task['team'], {})
+                if state == LoadState.SLOT_STOWED:
+                    carrying[slot] = task['object']
+                else:
+                    carrying.pop(slot, None)
         return ok, f'적재 확인 실패: {message}'
 
     def stow(self, robot, task):
@@ -764,6 +1201,9 @@ class TaskManager(Node):
             first = self.next_queued(team_id, None)
             if first is None:
                 return
+            # 보류가 막고 있으면 풀리기를 기다린다. 실패 사건으로 격리됐으면 새 회차를 시작하지 않는다
+            if not (self.wait_clear(m) and self.wait_clear(t)):
+                return self.stop_team(team_id, [], self.halted.get(t) or self.halted.get(m))
             # 대기 위치(충전 자리)에 있을 때만 전원을 본다. 저전력이면 충전부터 한다
             if not docked and not self.ensure_charged(team_id, first):
                 return self.stop_team(team_id, [], '충전하지 못했다')
@@ -884,11 +1324,22 @@ class TaskManager(Node):
                         self.set_task(task, message='입고 지점 보류 중')
                 self.stopped[team_id] = hold
                 self.record('station_hold', team=team_id, station=station, reason=hold)
+                # 작업대에 남은 물체를 치우는 검증된 절차가 없다: 입고 지점을 격리하는 실패 사건으로 끝낸다(로봇은 막지 않는다)
+                self.hold_team(team_id, 'STATION_BLOCKED', hold, robots=[], station=station,
+                               terminal_cause='RECOVERY_UNSUPPORTED')
                 self.get_logger().error(f'[{team_id}] {hold}. 로봇은 대기 위치로 돌아왔다. 사람이 확인해야 한다')
                 return
 
     def stop_team(self, team_id, tasks=(), message='앞 단계가 실패해 중단했다'):
-        """팀을 멈춘다. 진행 중이던 작업은 FAILED로 두고, 예약은 풀지 않는다(물체가 어디 있는지 확정할 수 없다)."""
+        """팀을 멈춘다. 진행 중이던 작업은 FAILED로 두고, 예약은 풀지 않는다(물체가 어디 있는지 확정할 수 없다).
+        자동 복구가 끝난 것이므로 보류(복구 없음)를 만들어 두 로봇의 실제 정지를 확인하고 실패 사건으로 격리한다.
+        이미 다른 사유(적재 이상, 믿지 않는 입력)로 격리됐으면 그 사건을 따른다."""
+        robots = self.team_robots(team_id)
+        if not set(robots) & self.book.isolated()[0]:
+            hold = self.hold_team(team_id, 'RECOVERY_EXHAUSTED', message, terminal_cause='RECOVERY_UNSUPPORTED')
+            end = time.monotonic() + hb.BOUNDARY_TIMEOUT + 3 * hb.RECHECK_INTERVAL + 10.0
+            while rclpy.ok() and hold['state'] in hb.ACTIVE and time.monotonic() < end:
+                time.sleep(0.5)
         message = self.halted.get(self.site.team(team_id)['transport'], message)     # 적재 이상으로 세운 것이면 그 사유
         for task in tasks:
             self.set_task(task, state=GroupTask.STATE_FAILED, message=message)
