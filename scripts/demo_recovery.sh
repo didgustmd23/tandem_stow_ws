@@ -42,6 +42,7 @@ for d in box_detector tray_detector; do
     -p use_sim_time:=true > log/$d.log 2>&1 &
 done
 : > log/ops_ledger.jsonl
+rm -f log/ops_ledger_state.json   # 시연은 빈 상태에서 시작한다(작업 관리는 상태 파일이 있으면 되살린다)
 ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true > log/task_manager.log 2>&1 &
 ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 echo "[시연] 시나리오 '$SCENARIO'. 관제 화면: http://localhost:8765/"

@@ -130,8 +130,9 @@ def run_case(name, mode='ADVISORY', agent=None, boxes=2, wait=12.0, direct=None,
     feed는 기다리는 동안 0.5초마다 부르는 함수(probe) — 로봇이 없어 대신 내는 관측,
     direct_proposals는 (probe) -> [(robot_id, 제안)] — Agent를 거치지 않고 직접 내는 제안."""
     path = os.path.join(WS, 'log', f'agent_check_{name}.jsonl')
-    if os.path.exists(path):
-        os.remove(path)
+    for stale in (path, path[:-len('.jsonl')] + '_state.json'):   # 기록과 상태 파일(되살리지 않게)
+        if os.path.exists(stale):
+            os.remove(stale)
     probe = Probe()
     processes = [start('ros2', 'run', 'ts_operations', 'task_manager', '--ros-args', '-p', f'agent_mode:={mode}',
                        '-p', f'ledger:={path}',

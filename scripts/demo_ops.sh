@@ -25,6 +25,7 @@ for d in box_detector tray_detector; do
     -p use_sim_time:=true > log/$d.log 2>&1 &
 done
 : > log/ops_ledger.jsonl
+rm -f log/ops_ledger_state.json   # 시연은 빈 상태에서 시작한다(작업 관리는 상태 파일이 있으면 되살린다)
 # TS_AGENT_MODE=ADVISORY 를 주면 중앙 Agent(모의 LLM)가 계획을 내고 작업 관리가 검증·기록한다. 실제 운송은 그대로 규칙이 정한다
 AGENT_MODE=${TS_AGENT_MODE:-OFF}
 # 학습된 이동시간 예측 모델이 있으면 주행 구간마다 예측과 실제 시간을 기록한다(참고값, 운영에는 쓰지 않는다). 끄려면 TS_ETA=0
