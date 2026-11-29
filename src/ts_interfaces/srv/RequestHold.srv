@@ -1,0 +1,9 @@
+# 운영자·시험 하네스의 보류 요청. 서버: 작업 관리, /fleet/holds/request. 그 팀의 다음 단계를 막는다(진행 중 팔 동작은
+# 끊지 않는다. 주행은 세운다). 직접 재개 명령은 없다: RequestResumeReview로 재검토를 요청한다.
+# 설계 계약에는 없는 이름이다(Agent의 REQUEST_HOLD가 ASSISTED에서 하는 일을 시험하려고 둔다).
+string team_id
+string reason
+---
+bool accepted
+string hold_id
+string message
