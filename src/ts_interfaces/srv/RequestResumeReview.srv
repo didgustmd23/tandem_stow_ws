@@ -1,0 +1,6 @@
+# 보류의 재검토 요청(설계 REQUEST_RESUME_REVIEW). 서버: 작업 관리, /fleet/holds/resume_review.
+# 재개 명령이 아니다. 작업 관리가 재개 조건(실제 정지, 다른 보류 없음, 적재·입력 일관성)을 확인해 맞을 때만 그 보류를 푼다.
+string hold_id
+---
+bool accepted                    # 재검토를 받았다(풀렸다는 뜻이 아니다)
+string message

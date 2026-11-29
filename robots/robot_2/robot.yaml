@@ -23,6 +23,12 @@ platform:
   extras:
     urdf:
       path: /home/yhs/tandem_stow_ws/robots/robot_2/tray.urdf.xacro
+    # 바퀴로 가는 길은 구동 게이트 하나뿐이어야 한다. robot_1/robot.yaml의 같은 항목 참고
+    ros_parameters:
+      twist_mux:
+        topics.joy.topic: cmd_vel
+        topics.interactive_marker.topic: cmd_vel
+        topics.rc.topic: cmd_vel
 sensors:
   # 주기·해상도를 낮게 둔 이유: WSL의 GPU 경로에서는 카메라 한 장을 그리는 비용이 커서,
   # 기본값(30 Hz)으로 6대를 켜면 시뮬레이션이 실시간의 6%로 떨어진다.

@@ -1,0 +1,7 @@
+# 작업 취소. 서버: 작업 관리, /fleet/tasks/cancel. 아직 시작하지 않은 작업(QUEUED)만 바로 취소한다.
+# 실행 중인 작업은 취소하지 않는다(물체가 어디 있는지 확정할 수 없다): 보류(RequestHold)로 멈춘다.
+string task_id
+string reason
+---
+bool accepted
+string message

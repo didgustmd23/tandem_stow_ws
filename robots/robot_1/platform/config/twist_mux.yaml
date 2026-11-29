@@ -2,13 +2,13 @@ robot_1:
   twist_mux:
     ros__parameters:
       use_stamped: True
-      topics.joy.topic: 'joy_teleop/cmd_vel'
+      topics.joy.topic: 'cmd_vel'
       topics.joy.timeout: 0.5
       topics.joy.priority: 10
-      topics.interactive_marker.topic: 'twist_marker_server/cmd_vel'
+      topics.interactive_marker.topic: 'cmd_vel'
       topics.interactive_marker.timeout: 0.5
       topics.interactive_marker.priority: 8
-      topics.rc.topic: 'rc_teleop/cmd_vel'
+      topics.rc.topic: 'cmd_vel'
       topics.rc.timeout: 0.5
       topics.rc.priority: 12
       topics.external.topic: 'cmd_vel'

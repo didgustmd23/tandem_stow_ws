@@ -77,6 +77,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | 변수 | 내용 | 기본 |
 |---|---|---|
 | `MESA_D3D12_DEFAULT_ADAPTER_NAME` | 렌더링 어댑터 (`NVIDIA` 또는 `AMD`) | `NVIDIA` |
+| `TS_ALLOW_FAULT_INJECTION` | `true`면 구동 게이트가 시험용 고장 주입(`inject_*`)을 받는다. `demo_anomaly.sh`가 켠다. 운용에서는 끈다 | `false` |
 | `RMW_IMPLEMENTATION` | ROS 통신 계층. Fast DDS에서는 프로세스 사이의 연결이 가끔 맺어지지 않아 바꿨다([progress.md](docs/progress.md)의 알려진 문제) | `rmw_cyclonedds_cpp` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
 | `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |

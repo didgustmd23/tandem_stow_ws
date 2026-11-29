@@ -233,6 +233,12 @@ for name, need in (('gain', 0.5), ('delay', 0.0)):
 detected = [k for k in ('delay', 'gain', 'slip') if summary.get(k, {}).get('alarm') and summary[k].get('measured') is not False]
 unmeasured = [k for k in ('delay', 'gain', 'slip') if summary.get(k, {}).get('measured') is False]
 print(f'[결과] 경보가 울린 고장: {", ".join(detected) or "없음"} / 주입 3종' + (f' (측정 못 함: {", ".join(unmeasured)})' if unmeasured else ''))
-print('종합:', '통과' if ok else '실패')
-rclpy.shutdown()
-sys.exit(0 if ok else 1)
+print('종합:', '통과' if ok else '실패', flush=True)
+# 다른 스레드가 rclpy.spin(C++ 대기) 중일 때 인터프리터가 끝나면 프로세스가 중단돼(terminate called without an active
+# exception) 판정과 다른 종료 코드가 나갔다(통신 계층을 Cyclone DDS로 바꾼 뒤 처음 돌렸을 때). 판정은 이미 출력했으므로
+# 정리를 시도한 뒤 종료 코드를 확실히 남기고 끝낸다
+try:
+    rclpy.shutdown()
+except Exception:
+    pass
+os._exit(0 if ok else 1)

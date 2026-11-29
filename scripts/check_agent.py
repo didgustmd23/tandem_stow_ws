@@ -134,7 +134,9 @@ def run_case(name, mode='ADVISORY', agent=None, boxes=2, wait=12.0, direct=None,
         os.remove(path)
     probe = Probe()
     processes = [start('ros2', 'run', 'ts_operations', 'task_manager', '--ros-args', '-p', f'agent_mode:={mode}',
-                       '-p', f'ledger:={path}')]
+                       '-p', f'ledger:={path}',
+                       # 이 점검이 입고 지점과 robot_2의 전원 노드를 대신한다: 발행해도 되는 노드에 자기 이름을 더한다
+                       '-p', 'extra_input_sources:=receipts=/agent_check,battery_state=/agent_check,battery_low=/agent_check')]
     if agent is not None:
         args = [x for k, v in agent.items() for x in ('-p', f'{k}:={v}')]
         processes.append(start('ros2', 'run', 'ts_agent', 'central_agent', '--ros-args', *args))

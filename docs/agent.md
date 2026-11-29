@@ -541,7 +541,7 @@ TS_OLLAMA_URL=http://<Windows 쪽 주소>:11434 ros2 run ts_agent central_agent 
 | 항목 | 설계 | 지금 |
 |---|---|---|
 | 추론 모델 | 미정(외부 API 또는 로컬 서버) | 모의 LLM(기본)과 Ollama의 로컬 LLM. 로컬 LLM은 시뮬레이션 없이 상황 24개로만 쟀다. 노드에 붙여 운송 시나리오에서 돌려 보지 않았다 |
-| 발신자 인증 | SROS2 권한 + 필드 대조 | 토픽과 `sender_agent_id` 대조뿐. 실제 인증이 아니다 |
+| 발신자 인증 | SROS2 권한 + 필드 대조 | 토픽과 `sender_agent_id` 대조뿐. 실제 인증이 아니다. 구현 방안: [auth-design.md](auth-design.md) |
 | ASSISTED | 검증된 계획을 D가 반영 | 없음. 계획은 어떤 경우에도 실행에 쓰이지 않는다 |
 | 실행 직전 재검증 | 전송 전과 단계 실행 직전에 다시 검증 | 없음(실행에 쓰지 않으므로) |
 | 로봇별 Agent | 조작·운송 로봇 Agent의 제안(`AgentProposal`) | 첫 단계: 후보 선호와 보류 요청을 받아 검증·기록한다. 실행에 반영하지 않는다([로봇별 Agent](#로봇별-agent)) |

@@ -24,6 +24,15 @@ platform:
   extras:
     urdf:
       path: /home/yhs/tandem_stow_ws/robots/robot_1/grip_sensor.urdf.xacro
+    # 바퀴로 가는 길은 구동 게이트(ts_executor/drive_gate) 하나뿐이어야 한다(docs/auth-design.md 9.2·9.4절).
+    # Clearpath 기본값은 원격 조종 입력(joy·rc·interactive marker)을 게이트 출력(cmd_vel)보다 높은 우선순위로 받아,
+    # 그 토픽에 쓰면 인계 잠금을 건너뛰어 바퀴가 돌았다(시뮬레이션에서 확인). 모든 입력을 게이트 출력에 묶는다.
+    # 원격 조종은 게이트의 입력(cmd_vel_request)으로 보낸다. 잠금(e_stop 등)은 그대로 둔다
+    ros_parameters:
+      twist_mux:
+        topics.joy.topic: cmd_vel
+        topics.interactive_marker.topic: cmd_vel
+        topics.rc.topic: cmd_vel
 manipulators:
   arms:
     - model: universal_robots

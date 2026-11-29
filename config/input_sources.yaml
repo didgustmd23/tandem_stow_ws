@@ -1,0 +1,14 @@
+# 작업 관리(task_manager)가 받는 입력 토픽마다 발행해도 되는 노드(이름공간을 포함한 전체 이름).
+# {robot}은 로봇 이름(robot_1 등)으로 바뀐다. 그 밖의 발행자가 보이거나 같은 이름이 둘이면 그 입력을 믿지 않는다:
+# 로봇 입력이면 그 팀의 주행을 세우고, 입고면 입고 등록을 멈춘다(다시 띄울 때까지).
+# 발신자 인증이 아니다(이름은 속일 수 있다). docs/auth-design.md 9.4·9.6절.
+#
+# 이 값은 시뮬레이션 기준이다. 실제 로봇에서는 바꾼다:
+#   battery_state  차체 드라이버가 내는 노드(시뮬레이션은 ts_power의 battery_sim)
+#   receipts       입고 지점의 실제 감지 장치
+receipts: [/inbound_scanner]
+load_state: ['/{robot}/task_executor']
+amcl_pose: ['/{robot}/amcl']
+battery_state: ['/{robot}/battery_sim']
+battery_low: ['/{robot}/battery_monitor']
+actuation_state: ['/{robot}/drive_gate']
