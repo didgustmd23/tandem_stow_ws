@@ -9,8 +9,6 @@
 
 FAILED_ISOLATED의 영향 범위(로봇, 입고 지점, 물체)는 격리된 채 남는다. 다시 띄울 때까지 자동으로 풀리지 않는다(사후 조치 절차는 아직 없다).
 """
-import itertools
-
 PENDING, HELD, RECHECK, RELEASED, FAILED = 1, 2, 3, 4, 5        # ts_interfaces/HoldStatus의 STATE_*와 같다
 STOP_UNKNOWN, STOP_CONFIRMED, STOP_NOT_CONFIRMED = 0, 1, 2
 ACTIVE = (PENDING, HELD, RECHECK)
@@ -24,17 +22,18 @@ class HoldBook:
         self.holds = {}                               # hold_id -> 보류(dict). 끝난 것도 남긴다
         self.failures = []                            # 실패 사건(dict), 오래된 것부터
         self.prefix = prefix
-        self._hold_seq, self._fail_seq = itertools.count(1), itertools.count(1)
+        self.next_hold, self.next_fail = 1, 1
 
     def create(self, reason_code, source, now, team_id='', robots=(), tasks=(), objects=(), station='', detail='',
                recheck_limit=0, time_limit=0.0, terminal_cause='', auto=True):
         """보류를 만든다. terminal_cause를 주면 복구가 없는 사유다: 안전 경계를 확인한 뒤 첫 재판정에서 그 원인으로 실패 종료한다.
         auto가 False면(운영자 보류) 재검토 요청이 와야 재판정한다."""
-        hold = dict(hold_id=f'hold-{self.prefix}{next(self._hold_seq):04d}', state=PENDING, reason_code=reason_code,
+        hold = dict(hold_id=f'hold-{self.prefix}{self.next_hold:04d}', state=PENDING, reason_code=reason_code,
                     source=source, team_id=team_id, robot_ids=list(robots), task_ids=list(tasks), object_ids=list(objects),
                     station_id=station, detail=detail, stop_state=STOP_UNKNOWN, recheck_count=0,
                     recheck_limit=recheck_limit, time_limit=time_limit, terminal_cause=terminal_cause, auto=auto,
                     created=now, updated=now, last_check=now, review_requested=False, failure_event_id='', note='')
+        self.next_hold += 1
         self.holds[hold['hold_id']] = hold
         return hold
 
@@ -139,7 +138,7 @@ class HoldBook:
 
     def failure_event(self, hold, cause, now, **fields):
         """실패 종료한 보류의 사건(POST_REVIEW_REQUIRED). fields: task_ids, attempts, object_states, follow_up 등."""
-        event = dict(failure_event_id=f'fail-{self.prefix}{next(self._fail_seq):04d}', time=now,
+        event = dict(failure_event_id=f'fail-{self.prefix}{self.next_fail:04d}', time=now,
                      classification='POST_REVIEW_REQUIRED', cause_code=cause, hold_id=hold['hold_id'], team_id=hold['team_id'],
                      task_ids=list(fields.get('task_ids', hold['task_ids'])), robot_ids=list(hold['robot_ids']),
                      object_ids=list(fields.get('object_ids', hold['object_ids'])), station_id=hold['station_id'],
@@ -147,9 +146,27 @@ class HoldBook:
                      object_states=fields.get('object_states', ''), stop_state=hold['stop_state'],
                      follow_up=fields.get('follow_up', ''), post_action=fields.get('post_action', ''),
                      detail=fields.get('detail', hold['detail']))
+        self.next_fail += 1
         hold['failure_event_id'] = event['failure_event_id']
         self.failures.append(event)
         return event
+
+    def to_dict(self):
+        return dict(holds=self.holds, failures=self.failures, next_hold=self.next_hold, next_fail=self.next_fail)
+
+    @classmethod
+    def from_dict(cls, data, now, prefix=''):
+        """원장에서 되살린다. 진행 중이던 보류는 실제 정지를 다시 확인하도록 HOLD_PENDING으로 돌린다(시각은 단조 시계라
+        재시작 뒤에는 의미가 없어 지금으로 맞춘다). 끝난 보류와 격리는 그대로 둔다(자동으로 풀지 않는다)."""
+        book = cls(prefix)
+        book.next_hold, book.next_fail = int(data.get('next_hold', 1)), int(data.get('next_fail', 1))
+        book.failures = list(data.get('failures', []))
+        for hold_id, hold in data.get('holds', {}).items():
+            hold = dict(hold, created=now, updated=now, last_check=now)
+            if hold['state'] in ACTIVE:
+                hold.update(state=PENDING, stop_state=STOP_UNKNOWN, review_requested=False, note='재시작 뒤 다시 확인한다')
+            book.holds[hold_id] = hold
+        return book
 
 
 def follow_up_block(book, robots, station, obj, safe_stop=''):

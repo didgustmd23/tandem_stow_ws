@@ -72,6 +72,7 @@ from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList,
 from ts_interfaces.srv import CancelTask, RequestHold, RequestResumeReview, RequestSafeStop, SetDriveLock
 from ts_operations import holds as hb
 from ts_operations import input_guard
+from ts_operations import ledger_store
 from ts_operations.agent_desk import AgentDesk
 from ts_operations.site import SHELF_APPROACH, Site
 
@@ -87,6 +88,10 @@ LIMITS = {'reobserve': 3, 'grasp': 2, 'motion': 2, 'place': 2, 'dock': 2, 'rerou
 KIND_NAMES = {'reobserve': '재관측', 'grasp': '집기 재시도', 'motion': '동작 재시도', 'place': '놓기 재시도'}
 HOLDING_NAMES = {ManipulateObject.Result.HOLDING_YES: '물고 있음', ManipulateObject.Result.HOLDING_NO: '물고 있지 않음',
                  ManipulateObject.Result.HOLDING_UNKNOWN: '알 수 없음'}
+OPERATION_NAMES = {ManipulateObject.Goal.OPERATION_PICK: 'PICK', ManipulateObject.Goal.OPERATION_PLACE: 'PLACE',
+                   ManipulateObject.Goal.OPERATION_STOW: 'STOW', ManipulateObject.Goal.OPERATION_OBSERVE: 'OBSERVE'}
+LOCAL_KIND_NAMES = {ExecuteLocalTask.Goal.KIND_LOCK: 'LOCK', ExecuteLocalTask.Goal.KIND_UNLOCK: 'UNLOCK',
+                    ExecuteLocalTask.Goal.KIND_CONFIRM_LOAD: 'CONFIRM_LOAD', ExecuteLocalTask.Goal.KIND_MANIPULATE: 'MANIPULATE'}
 CORRIDOR_NAMES = {CorridorState.STATE_FREE: 'FREE', CorridorState.STATE_RESERVED: 'RESERVED',
                   CorridorState.STATE_OCCUPIED: 'OCCUPIED', CorridorState.STATE_BLOCKED_UNKNOWN: 'BLOCKED_UNKNOWN'}
 
@@ -123,6 +128,13 @@ class TaskManager(Node):
         self.poses = {}                               # 로봇 -> (x, y): 위치 추정
         self.grant_count = 0
         os.makedirs(os.path.dirname(self.ledger_path), exist_ok=True)
+        # 상태 파일(영속 원장). 기본은 기록 파일 옆의 <이름>_state.json
+        self.state_path = self.declare_parameter('state_file', os.path.splitext(self.ledger_path)[0] + '_state.json').value
+        self.persist_ready = False                    # 되살리기 전에는 쓰지 않는다(빈 상태로 덮어쓰지 않게)
+        self.execs = ledger_store.Executions()
+        self.object_budget = {}                       # 물품 ID -> {예산 종류: 쓴 횟수}. 새 작업 ID로 다시 와도 이어 쓴다
+        self.trip_count, self.trip_root = 0, {}       # 회차 번호 / 팀 -> 지금 회차의 최상위 실행 ID
+        self.restore_corridors = []                   # 되살린 뒤 실제 이탈을 확인해야 하는 통로
         self.ledger = open(self.ledger_path, 'a', buffering=1)
         self.record('start', teams=list(self.team_ids))
 
@@ -225,9 +237,17 @@ class TaskManager(Node):
         self.create_timer(1.0, self.publish_holds, callback_group=self.group)
         # 시작할 때 읽은 매개변수를 실행 중에 바꾸지 못하게 한다(새로 선언하는 것은 받는다)
         self.add_on_set_parameters_callback(self.on_set_parameters)
-        for team_id in self.team_ids:
-            threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
-        self.get_logger().info(f'작업 관리 시작: 팀 {list(self.team_ids)}, 기록 {self.ledger_path}')
+        # 영속 원장(설계 7.9절, ledger_store.py): 상태 파일이 있으면 되살리고, 실제 상태와 대조한 뒤에 팀을 움직인다
+        saved = None
+        if self.declare_parameter('restore', True).value:
+            saved = ledger_store.load(self.state_path)          # 읽을 수 없으면 뜨지 않는다(추측해서 되살리지 않는다)
+        if saved:
+            self.restore_state(saved)
+        self.persist_ready = True
+        self.persist()
+        threading.Thread(target=self.startup, args=(saved is not None,), daemon=True).start()
+        self.get_logger().info(f'작업 관리 시작: 팀 {list(self.team_ids)}, 기록 {self.ledger_path}, 상태 {self.state_path}'
+                               + (' (되살림)' if saved else ''))
 
     def on_set_parameters(self, params):
         declared = [p.name for p in params if self.has_parameter(p.name)]
@@ -578,8 +598,144 @@ class TaskManager(Node):
 
     # ── 기록과 상태 발행 ─────────────────────────────────────────────────
     def record(self, kind, **fields):
-        """상태 전이 하나를 기록 파일에 남긴다(한 줄에 JSON 하나)."""
+        """상태 전이 하나를 기록 파일에 남기고(한 줄에 JSON 하나), 상태 파일(영속 원장)을 새로 쓴다.
+        상태가 바뀌는 곳은 모두 기록을 남기므로, 기록한 뒤에 보내는 명령은 원장에 남은 뒤에 나간다."""
         self.ledger.write(json.dumps(dict(wall_time=round(time.time(), 3), kind=kind, **fields), ensure_ascii=False) + '\n')
+        self.persist()
+
+    # ── 영속 원장(ledger_store.py, 설계 7.9절) ────────────────────────────
+    def snapshot(self):
+        with self.lock:
+            tasks = {tid: {k: v for k, v in t.items() if k != 'budget'} for tid, t in self.tasks.items()}
+            return dict(
+                saved_wall=time.time(), tasks=tasks, order=list(self.order), receipts=sorted(self.receipts),
+                corridors=self.corridors, grant_count=self.grant_count, inventory=self.inventory, reserved=self.reserved,
+                carrying={team: {str(i): o for i, o in slots.items()} for team, slots in self.carrying.items()},
+                transfer_count=self.transfer_count, trip_count=self.trip_count, trip_root=self.trip_root,
+                in_handover=self.in_handover, stopped=self.stopped, safe_stop=self.safe_stop,
+                distrusted=[[k, r, why] for (k, r), why in self.distrusted.items()],
+                object_budget=self.object_budget, holds=self.book.to_dict(), executions=self.execs.to_dict())
+
+    def persist(self):
+        """상태 파일을 새로 쓴다. 쓰지 못하면 오류를 남긴다(운영은 계속하지만 재시작 뒤에는 되살릴 수 없다)."""
+        if not self.persist_ready:
+            return
+        try:
+            with self.lock:
+                ledger_store.save(self.state_path, self.snapshot())
+        except Exception as e:
+            self.get_logger().error(f'상태 파일을 쓰지 못했다({e})', throttle_duration_sec=10.0)
+
+    def restore_state(self, s):
+        """상태 파일에서 되살린다. 실제 상태와의 대조는 startup()이 한다. 진행 중이던 보류는 정지를 다시 확인한다."""
+        now = time.monotonic()
+        with self.lock:
+            self.object_budget = {o: dict(b) for o, b in s.get('object_budget', {}).items()}
+            for tid in s['order']:
+                t = dict(s['tasks'][tid])
+                t['budget'] = self.object_budget.setdefault(t['object'], {})
+                self.tasks[tid] = t
+            self.order, self.receipts = list(s['order']), set(s['receipts'])
+            for cid, c in s['corridors'].items():
+                if cid in self.corridors:
+                    self.corridors[cid] = dict(c)
+                    if c['state'] in (CorridorState.STATE_RESERVED, CorridorState.STATE_OCCUPIED):
+                        self.restore_corridors.append(cid)
+            self.grant_count, self.transfer_count, self.trip_count = s['grant_count'], s['transfer_count'], s['trip_count']
+            self.trip_root = dict(s.get('trip_root', {}))
+            self.inventory, self.reserved = dict(s['inventory']), dict(s['reserved'])
+            self.carrying = {team: {int(i): o for i, o in slots.items()} for team, slots in s['carrying'].items()}
+            self.in_handover, self.stopped, self.safe_stop = dict(s['in_handover']), dict(s['stopped']), s['safe_stop']
+            self.distrusted = {(k, r): why for k, r, why in s.get('distrusted', [])}
+            self.book = hb.HoldBook.from_dict(s['holds'], now)
+            self.execs = ledger_store.Executions(s['executions']['records'], s['executions']['attempts'])
+            self.refresh_halted()
+        self.record('restore', phase='loaded', tasks=len(self.tasks), holds=len(self.book.active()),
+                    isolated=sorted(self.book.isolated()[0]), open_executions=len(self.execs.open()),
+                    corridors_to_check=self.restore_corridors, saved_wall=s.get('saved_wall'))
+
+    def home_side(self, robot):
+        """위치 추정으로 볼 때 로봇이 입고 쪽(모든 통로의 서쪽 끝보다 0.6 m 넘게 서쪽)에 있는가. 모르면 None."""
+        pose = self.poses.get(robot)
+        if pose is None or robot in self.pose_bad:
+            return None
+        return pose[0] < min(c['x_min'] for c in self.site.corridors.values()) - 0.6
+
+    def startup(self, restored):
+        """되살렸으면 실제 상태와 대조한 뒤에, 아니면 바로 팀을 움직인다. 대조가 끝나기 전에는 새 작업을 시작하지 않는다.
+        - 점유·예약 통로: 그 로봇이 통로 밖에 있는 것이 위치 추정으로 확인되면 FREE, 아니면 BLOCKED_UNKNOWN(관측 없이 비우지 않는다)
+        - 팀이 일을 하던 중이었으면(실은 물품, 인계 중, 결과를 모르는 실행, 실행을 하나라도 보낸 작업, 입고 쪽 밖의 로봇)
+          결과를 확정할 수 없다: 다시 보내지 않고 보류한 뒤 실패 사건으로 격리한다
+        - 실행을 하나도 보내지 않은 배정 작업은 대기로 되돌리고 예약을 푼다"""
+        if restored:
+            robots = [r for team_id in self.team_ids for r in self.team_robots(team_id)]
+            # 상태 파일만으로 일하던 중이 분명하면(실은 물품, 인계 중, 결과를 모르는 실행) 위치를 기다리기 전에 먼저 세운다
+            for team_id in self.team_ids:
+                team_robots = self.team_robots(team_id)
+                with self.lock:
+                    busy = (self.carrying.get(team_id) or self.in_handover.get(team_id)
+                            or any(r['robot'] in team_robots for r in self.execs.open()))
+                if busy:
+                    self.lock_gates(team_robots, 'restart')
+            end = time.monotonic() + 15.0
+            while rclpy.ok() and time.monotonic() < end and not all(r in self.poses for r in robots):
+                time.sleep(0.5)
+            for cid in self.restore_corridors:
+                c = self.corridors[cid]
+                seen_out = c['owner'] and self.outside(c['owner'], cid)
+                self.set_corridor(cid, CorridorState.STATE_FREE if seen_out else CorridorState.STATE_BLOCKED_UNKNOWN,
+                                  '' if seen_out else c['owner'], '' if seen_out else c['grant'])
+            for team_id in self.team_ids:
+                self.reconcile_team(team_id)
+            if self.safe_stop:                        # 구동 게이트가 다시 떴을 수 있다: 잠금을 다시 건다
+                for robot in robots:
+                    if self.gate_lock[robot].wait_for_service(timeout_sec=5.0):
+                        self.gate_lock[robot].call_async(SetDriveLock.Request(holder='safe_stop', locked=True))
+            self.record('restore', phase='reconciled', holds=[h['hold_id'] for h in self.book.active()],
+                        corridors={cid: CORRIDOR_NAMES[c['state']] for cid, c in self.corridors.items()})
+            self.publish_holds()
+        for team_id in self.team_ids:
+            threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
+
+    def lock_gates(self, robots, holder):
+        """구동 게이트에 잠금을 건다(이미 걸려 있으면 그대로). 서비스가 없으면 기록을 남긴다."""
+        for robot in robots:
+            if self.gate_lock[robot].wait_for_service(timeout_sec=5.0):
+                self.gate_lock[robot].call_async(SetDriveLock.Request(holder=holder, locked=True))
+            else:
+                self.record('restore', phase='gate_unreachable', robot=robot, holder=holder)
+
+    def reconcile_team(self, team_id):
+        team = self.site.team(team_id)
+        robots = self.team_robots(team_id)
+        with self.lock:
+            open_tasks = self.open_tasks(team_id)
+            roots = {t['root'] for t in open_tasks if t.get('root')} | ({self.trip_root[team_id]} if team_id in self.trip_root else set())
+            open_execs = [r for r in self.execs.open() if r['robot'] in robots or r['root'] in roots]
+            touched = {r['root'] for r in self.execs.records.values()}
+            started = [t for t in open_tasks if t.get('root') in touched]
+            carrying = dict(self.carrying.get(team_id, {}))
+            handover = bool(self.in_handover.get(team_id))
+        busy, why = ledger_store.in_flight(team, carrying, handover, open_execs, {r: self.home_side(r) for r in robots})
+        if started:
+            busy, why = True, why + [f'실행을 보낸 작업 {[t["id"] for t in started]}']
+        if not open_tasks and not carrying and not handover and not open_execs:
+            busy = False                              # 하던 일이 없다: 위치만 보고 실패로 만들지 않는다(다음 회차가 위치를 확인한다)
+        for rec in open_execs:
+            self.execs.finish(rec['execution_id'], 'UNCERTAIN', '재시작: 결과를 확정할 수 없다', time.time())
+        if busy:
+            self.record('restore', phase='in_flight', team=team_id, reasons=why)
+            # 죽기 전에 보낸 주행 목표는 Nav2가 계속 따라간다(취소할 손잡이가 없다): 구동 게이트를 잠가 바로 세운다.
+            # 실패로 끝나도 이 잠금은 풀지 않는다(물리 잠금은 사후 조치로 푼다)
+            self.lock_gates(robots, 'restart')
+            self.hold_team(team_id, 'RESTART_UNCERTAIN', f'재시작 전에 하던 일의 결과를 확정할 수 없다: {"; ".join(why)}',
+                           terminal_cause='RECOVERY_UNSUPPORTED')
+            return
+        for task in open_tasks:                       # 실행을 하나도 보내지 않았다: 대기로 되돌린다
+            with self.lock:
+                self.reserved.pop(task['destination'], None)
+                task.update(team='', destination='')
+            self.set_task(task, state=GroupTask.STATE_QUEUED, step='', message='재시작: 시작 전이라 대기로 되돌렸다')
 
     def publish(self):
         with self.lock:
@@ -640,7 +796,8 @@ class TaskManager(Node):
             team_id = self.site.team_of_station(msg.station_id)
             task = dict(id=f'task-{len(self.order) + 1:04d}', receipt=msg.receipt_event_id, object=msg.object_id,
                         source=msg.station_id, destination='', team='', generation=0, state=GroupTask.STATE_QUEUED,
-                        step='', message='', budget={})
+                        step='', message='', root='', budget=self.object_budget.setdefault(msg.object_id, {}))
+            # 같은 물품이 새 작업 ID로 다시 와도 이미 쓴 추가 시도 예산을 이어 쓴다(설계 9.5절: 새 task_id로 초기화하지 않는다)
             self.tasks[task['id']] = task
             self.order.append(task['id'])
             self.record('receipt', receipt=msg.receipt_event_id, object=msg.object_id, station=msg.station_id, task_id=task['id'])
@@ -859,28 +1016,65 @@ class TaskManager(Node):
                 self.hold_team(team_id, 'LOAD_UNKNOWN', reason, recheck_limit=6)
 
     # ── 로봇에게 지시하기 ────────────────────────────────────────────────
-    def call(self, client, goal, timeout, keep=None):
+    def call(self, client, goal, timeout, keep=None, execution=None):
         """액션 Goal을 보내고 끝날 때까지 기다린다. 결과(상태·결과 메시지를 가진 응답) 또는 None.
-        keep을 주면 기다리는 동안 0.5초마다 불러 보고, False를 돌려주면 Goal을 취소하고 'stopped'를 돌려준다."""
+        keep을 주면 기다리는 동안 0.5초마다 불러 보고, False를 돌려주면 Goal을 취소하고 'stopped'를 돌려준다.
+        execution = (최상위 실행 ID, 단계 키, 동작, 로봇, 작업 ID)를 주면 새 물리 시도로 하위 실행 ID를 만들어
+        보내기 전에 원장에 남기고(SENT), goal UUID와 결과를 이어 적는다."""
         if not client.wait_for_server(timeout_sec=30.0):
             return None
+        rec = None
+        if execution is not None:
+            with self.lock:
+                rec = self.execs.begin(*execution, wall=time.time())
+            if hasattr(goal, 'execution_id'):
+                goal.execution_id = rec['execution_id']
+            self.record('exec', execution_id=rec['execution_id'], state='SENT', root=rec['root'], step_key=rec['step_key'],
+                        operation=rec['operation'], attempt=rec['attempt'], robot=rec['robot'], task_id=rec['task_id'])
+
+        def end(state, result):
+            if rec is not None:
+                with self.lock:
+                    self.execs.finish(rec['execution_id'], state, result, time.time())
+                self.record('exec', execution_id=rec['execution_id'], state=state, result=result)
+
         accepted, done, box = threading.Event(), threading.Event(), {}
         future = client.send_goal_async(goal)
         future.add_done_callback(lambda f: (box.__setitem__('handle', f.result()), accepted.set()))
-        if not accepted.wait(20.0) or box['handle'] is None or not box['handle'].accepted:
+        if not accepted.wait(20.0):
+            end('UNCERTAIN', '수락 응답이 오지 않았다')      # 받아들여졌는지 모른다: 보내지 않았다고 확정하지 않는다
             return None
+        if box['handle'] is None or not box['handle'].accepted:
+            end('NOT_SENT', '거절됐다')
+            return None
+        if rec is not None:
+            with self.lock:
+                self.execs.accepted(rec['execution_id'], box['handle'].goal_id.uuid.tobytes().hex()
+                                    if hasattr(box['handle'].goal_id.uuid, 'tobytes') else bytes(box['handle'].goal_id.uuid).hex())
+            self.persist()
         result = box['handle'].get_result_async()
         result.add_done_callback(lambda f: (box.__setitem__('result', f.result()), done.set()))
-        end = time.time() + timeout
+        deadline = time.time() + timeout
         while not done.wait(0.5):
             if keep is not None and not keep():
                 box['handle'].cancel_goal_async()
-                done.wait(10.0)
+                finished = done.wait(10.0)
+                end('DONE' if finished else 'UNCERTAIN',
+                    f'취소: 상태 {box["result"].status}' if finished else '취소했지만 끝난 것을 확인하지 못했다')
                 return 'stopped'
-            if time.time() > end:
+            if time.time() > deadline:
                 box['handle'].cancel_goal_async()
+                end('UNCERTAIN', f'{timeout:.0f}초 안에 끝나지 않아 취소했다')
                 return None
+        status = box['result'].status
+        message = getattr(box['result'].result, 'message', '')
+        end('DONE', f'상태 {status}' + (f': {message}' if message else ''))
         return box['result']
+
+    def exec_of(self, robot, task=None, step_key='', operation=''):
+        """하위 실행의 식별: 작업에 딸린 것은 그 작업의 최상위 실행 ID, 아니면 그 팀의 지금 회차."""
+        root = (task or {}).get('root') or self.trip_root.get(self.robot_team(robot) or '', f'trip-none-{robot}')
+        return (root, step_key, operation, robot, (task or {}).get('id', ''))
 
     def navigate(self, robot, pose, attempts=3, keep=None, timeout=300.0):
         """Nav2로 pose = (x, y, yaw)까지 간다. 중단되면 몇 번 다시 보낸다.
@@ -897,7 +1091,8 @@ class TaskManager(Node):
                 return False
             predicted = self.predict_leg(robot, pose)
             started = self.get_clock().now()
-            response = self.call(self.nav[robot], goal, timeout, lambda: robot not in self.halted and (keep is None or keep()))
+            response = self.call(self.nav[robot], goal, timeout, lambda: robot not in self.halted and (keep is None or keep()),
+                                 execution=self.exec_of(robot, step_key=f'NAV/{robot}/{pose[0]:.2f},{pose[1]:.2f}', operation='NAVIGATE'))
             ok = response is not None and response != 'stopped' and response.status == GoalStatus.STATUS_SUCCEEDED
             if predicted is not None:
                 # 걸린 시간은 시뮬레이션 시각으로 잰다(모델을 그렇게 학습했다)
@@ -931,7 +1126,8 @@ class TaskManager(Node):
         while True:
             if not self.wait_clear(robot):
                 return False
-            response = self.call(self.dock[robot], goal, 180.0, lambda: robot not in self.halted)
+            response = self.call(self.dock[robot], goal, 180.0, lambda: robot not in self.halted,
+                                 execution=self.exec_of(robot, step_key=f'DOCK/{goal.location_id}', operation='DOCK'))
             if response == 'stopped' and robot in self.halted:
                 self.record('dock_held', robot=robot, location=goal.location_id, reason=self.halted[robot])
                 continue                              # 보류로 세웠다: 풀리면 지금 자리에서 다시 정차한다
@@ -989,7 +1185,9 @@ class TaskManager(Node):
                 return self.manipulate(robot, task, operation, target, container, perception, approach, preference)
             self.arm_busy[robot] = True
         try:
-            response = self.call(self.local[robot], goal, 260.0)
+            op = OPERATION_NAMES.get(operation, str(operation))
+            response = self.call(self.local[robot], goal, 260.0,
+                                 execution=self.exec_of(robot, task, f'{task["step"] or "OPS"}/{op}', op))
         finally:
             self.arm_busy[robot] = False
         if response is None or response == 'stopped':
@@ -1005,7 +1203,10 @@ class TaskManager(Node):
 
     def local_task(self, robot, kind, task_id='ops', **fields):
         """조작이 아닌 로컬 작업(잠금·해제·적재 확인)을 로봇의 실행기에 맡긴다. 결과: (성공, 설명)."""
-        response = self.call(self.local[robot], ExecuteLocalTask.Goal(task_id=task_id, kind=kind, **fields), 30.0)
+        name = LOCAL_KIND_NAMES.get(kind, str(kind))
+        task = self.tasks.get(task_id)
+        response = self.call(self.local[robot], ExecuteLocalTask.Goal(task_id=task_id, kind=kind, **fields), 30.0,
+                             execution=self.exec_of(robot, task, f'{(task or {}).get("step") or "TRIP"}/{name}/{fields.get("slot_index", "")}', name))
         if response is None or response == 'stopped':
             return False, '로봇의 실행기가 응답하지 않았다'
         r = response.result
@@ -1030,6 +1231,7 @@ class TaskManager(Node):
         if not begin:
             self.handover_end[team_id] = time.monotonic()
             self.in_handover[team_id] = False
+            self.persist()
         return True
 
     def confirm_load(self, robot, task, slot, state):
@@ -1045,6 +1247,7 @@ class TaskManager(Node):
                     carrying[slot] = task['object']
                 else:
                     carrying.pop(slot, None)
+            self.persist()
         return ok, f'적재 확인 실패: {message}'
 
     def stow(self, robot, task):
@@ -1201,6 +1404,10 @@ class TaskManager(Node):
             first = self.next_queued(team_id, None)
             if first is None:
                 return
+            with self.lock:                           # 회차의 최상위 실행 ID: 작업에 딸리지 않은 주행·정차·잠금이 쓴다
+                self.trip_count += 1
+                self.trip_root[team_id] = f'trip-{team_id}-{self.trip_count:04d}'
+            self.record('trip_start', team=team_id, root=self.trip_root[team_id])
             # 보류가 막고 있으면 풀리기를 기다린다. 실패 사건으로 격리됐으면 새 회차를 시작하지 않는다
             if not (self.wait_clear(m) and self.wait_clear(t)):
                 return self.stop_team(team_id, [], self.halted.get(t) or self.halted.get(m))
@@ -1231,6 +1438,7 @@ class TaskManager(Node):
                     break
                 with self.lock:
                     task.update(team=team_id, generation=task['generation'] + 1, destination=slots[len(loaded)])
+                    task['root'] = f'root-{task["id"]}-g{task["generation"]}'   # 최상위 실행 ID(배정마다 새로)
                     self.reserved[task['destination']] = task['id']
                 self.set_task(task, state=GroupTask.STATE_ASSIGNED)
                 self.set_task(task, state=GroupTask.STATE_RUNNING, step='LOAD')
