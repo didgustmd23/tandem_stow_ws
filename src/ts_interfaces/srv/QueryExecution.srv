@@ -1,0 +1,13 @@
+# 실행 ID로 진행 상태를 묻는다(설계 9.7절 "실행 응답 유실"). 서버: 로봇의 실행기(A), /<robot>/executor/query.
+# 응답이 유실됐거나 작업 관리가 다시 떴을 때, 같은 동작을 다시 보내기 전에 실제로 어떻게 됐는지 확인한다.
+string execution_id
+---
+bool known                       # 실행기 원장에 이 실행이 있다
+string state                     # ACCEPTED / RUNNING / SUCCEEDED / FAILED / REJECTED / CANCELED / UNCERTAIN
+uint8 status                     # ExecuteLocalTask.Result.status
+uint16 error_code
+uint8 manipulation_status
+uint16 manipulation_error_code
+uint8 tool_holding
+uint8 load_state
+string message

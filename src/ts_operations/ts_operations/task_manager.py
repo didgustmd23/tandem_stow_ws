@@ -51,6 +51,8 @@ import math
 import os
 import threading
 import time
+import types
+import uuid
 
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -69,7 +71,8 @@ from std_msgs.msg import Bool
 from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, ManipulateObject
 from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList, FailureEvent, FailureEventList, GroupTask,
                                GroupTaskList, HoldStatus, HoldStatusList, LoadState, OperationMode, ReceiptEvent)
-from ts_interfaces.srv import CancelTask, RequestHold, RequestResumeReview, RequestSafeStop, SetDriveLock
+from ts_interfaces.srv import (CancelTask, CheckAssignment, QueryExecution, RequestHold, RequestResumeReview, RequestSafeStop,
+                               SetDriveLock)
 from ts_operations import holds as hb
 from ts_operations import input_guard
 from ts_operations import ledger_store
@@ -83,6 +86,7 @@ STATE_NAMES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSI
 # 추가 시도 예산(작업 하나당, 설계 9.2절의 초깃값). 처음 시도는 세지 않는다.
 CHARGE_TARGET = 90.0                         # 저전력이면 이 잔량(%)까지 충전하고 다음 회차를 시작한다
 LOAD_UNKNOWN_HOLD = 3.0                      # 운송 중 적재 판정 불가가 이만큼 이어지면 팀을 세운다(벽시계 초)
+TERMINAL_EXEC = ('SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELED', 'UNCERTAIN')   # 실행기 원장의 끝난 상태
 HANDOVER_GRACE = 2.0                         # 인계 잠금을 푼 뒤 이만큼은 적재 대조를 하지 않는다(그 전에 보낸 판정이 늦게 올 수 있다)
 LIMITS = {'reobserve': 3, 'grasp': 2, 'motion': 2, 'place': 2, 'dock': 2, 'reroute': 2}
 KIND_NAMES = {'reobserve': '재관측', 'grasp': '집기 재시도', 'motion': '동작 재시도', 'place': '놓기 재시도'}
@@ -175,6 +179,12 @@ class TaskManager(Node):
         # 전원: 로봇 -> 잔량(%), 저전력 여부, 충전 액션. 배터리 노드(ts_power)가 떠 있지 않으면 값이 없고, 그러면 전원을 따지지 않는다
         self.battery, self.battery_low, self.charger = {}, {}, {}
         self.gate_lock = {}                           # 로봇 -> 구동 게이트의 잠금 서비스(전체 정지 때만 쓴다)
+        self.query_clients = {}                       # 로봇 -> 실행기의 실행 조회 서비스(응답 유실·재시작 때)
+        # 배정 유효성(설계 7.11절): 실행기가 물리 동작 전과 실행 중에 묻는다. 권한의 길이(H, 초)
+        self.assignment_validity = float(self.declare_parameter('assignment_validity', 3.0).value)
+        self.d_session = uuid.uuid4().hex[:12]
+        # 시험용 주입: 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(응답 유실 시험 E-04). 운용에서는 0
+        self.lost_responses_left = int(self.declare_parameter('inject_lost_responses', 0).value)
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for team_id in self.team_ids:
             team = self.site.team(team_id)
@@ -200,6 +210,8 @@ class TaskManager(Node):
                                          lambda m, r=robot: self.actuation.__setitem__(r, (m, time.monotonic())), 10,
                                          callback_group=self.group)
                 self.gate_lock[robot] = self.create_client(SetDriveLock, f'/{robot}/set_drive_lock', callback_group=self.group)
+                self.query_clients[robot] = self.create_client(QueryExecution, f'/{robot}/executor/query',
+                                                               callback_group=self.group)
             self.partner[team['manipulator']], self.partner[team['transport']] = team['transport'], team['manipulator']
             self.create_subscription(LoadState, f'/{team["transport"]}/load_state',
                                      lambda m, tid=team_id: self.on_load(tid, m), 10, callback_group=self.group)
@@ -231,6 +243,7 @@ class TaskManager(Node):
         self.create_service(RequestHold, '/fleet/holds/request', self.on_hold_request, callback_group=self.group)
         self.create_service(RequestResumeReview, '/fleet/holds/resume_review', self.on_resume_review, callback_group=self.group)
         self.create_service(CancelTask, '/fleet/tasks/cancel', self.on_cancel, callback_group=self.group)
+        self.create_service(CheckAssignment, '/fleet/assignment_check', self.on_assignment_check, callback_group=self.group)
         self.create_timer(1.0, self.publish, callback_group=self.group)
         self.create_timer(1.0, self.check_sources, callback_group=self.group)
         self.create_timer(1.0, self.review_holds, callback_group=self.group)
@@ -491,6 +504,37 @@ class TaskManager(Node):
             f'이미 전체 정지 중이다: {self.safe_stop}'
         return response
 
+    def on_assignment_check(self, request, response):
+        """배정 유효성(설계 7.11절, 계약 5.3절). 그 실행이 이 작업 관리가 보내고 아직 끝나지 않은 것이고(원장에
+        열려 있음), 작업이면 배정 세대가 지금 것과 같을 때만 유효하다. 전체 정지 중이면 무효다. 권한의 기한은 실행기가
+        요청을 보낸 시각 + validity_s로 실행기가 계산한다. 재시작하면 세션이 바뀌고 이전 실행은 원장에서 UNCERTAIN이다."""
+        response.d_session_id = self.d_session
+        with self.lock:
+            rec = self.execs.records.get(request.execution_id)
+            task = self.tasks.get(request.task_id) if request.task_id else None
+            if self.safe_stop:
+                reason = 'SYSTEM_SAFE_STOP'
+            elif rec is None:
+                reason = 'EXECUTION_UNKNOWN'
+            elif rec['state'] not in ('SENT', 'ACCEPTED'):
+                reason = f'EXECUTION_CLOSED:{rec["state"]}'
+            elif rec['robot'] != request.robot_id:
+                reason = 'ROBOT_MISMATCH'
+            elif task is not None and (task['generation'] != request.assignment_generation or task['team'] == ''):
+                reason = 'ASSIGNMENT_STALE'
+            elif task is not None and task['state'] in (GroupTask.STATE_FAILED, GroupTask.STATE_CANCELED,
+                                                        GroupTask.STATE_COMPLETED):
+                reason = f'TASK_CLOSED:{STATE_NAMES[task["state"]]}'
+            else:
+                reason = ''
+        response.valid = not reason
+        response.validity_s = self.assignment_validity if response.valid else 0.0
+        response.reason = reason
+        if reason:
+            self.record('assignment_check', robot=request.robot_id, execution_id=request.execution_id, valid=False,
+                        reason=reason, a_session=request.a_session_id)
+        return response
+
     def on_hold_request(self, request, response):
         if request.team_id not in self.team_ids:
             response.accepted, response.message = False, f'팀 {request.team_id!r}가 없다'
@@ -722,7 +766,11 @@ class TaskManager(Node):
         if not open_tasks and not carrying and not handover and not open_execs:
             busy = False                              # 하던 일이 없다: 위치만 보고 실패로 만들지 않는다(다음 회차가 위치를 확인한다)
         for rec in open_execs:
-            self.execs.finish(rec['execution_id'], 'UNCERTAIN', '재시작: 결과를 확정할 수 없다', time.time())
+            # 실행기에 실제로 어떻게 됐는지 묻는다(주행·정차는 실행기가 모른다). 지금은 기록만 하고, 일하던 중이면 격리한다
+            q = self.executor_query(rec['robot'])(rec['execution_id']) if rec['operation'] not in ('NAVIGATE', 'DOCK') else None
+            known = f'실행기: {q.state} {q.message}' if q is not None and q.known else '실행기도 모른다'
+            self.execs.finish(rec['execution_id'], 'UNCERTAIN', f'재시작: 결과를 확정할 수 없다({known})', time.time())
+            self.record('restore', phase='queried', execution_id=rec['execution_id'], step_key=rec['step_key'], executor=known)
         if busy:
             self.record('restore', phase='in_flight', team=team_id, reasons=why)
             # 죽기 전에 보낸 주행 목표는 Nav2가 계속 따라간다(취소할 손잡이가 없다): 구동 게이트를 잠가 바로 세운다.
@@ -1016,7 +1064,7 @@ class TaskManager(Node):
                 self.hold_team(team_id, 'LOAD_UNKNOWN', reason, recheck_limit=6)
 
     # ── 로봇에게 지시하기 ────────────────────────────────────────────────
-    def call(self, client, goal, timeout, keep=None, execution=None):
+    def call(self, client, goal, timeout, keep=None, execution=None, query=None):
         """액션 Goal을 보내고 끝날 때까지 기다린다. 결과(상태·결과 메시지를 가진 응답) 또는 None.
         keep을 주면 기다리는 동안 0.5초마다 불러 보고, False를 돌려주면 Goal을 취소하고 'stopped'를 돌려준다.
         execution = (최상위 실행 ID, 단계 키, 동작, 로봇, 작업 ID)를 주면 새 물리 시도로 하위 실행 ID를 만들어
@@ -1040,8 +1088,18 @@ class TaskManager(Node):
 
         accepted, done, box = threading.Event(), threading.Event(), {}
         future = client.send_goal_async(goal)
-        future.add_done_callback(lambda f: (box.__setitem__('handle', f.result()), accepted.set()))
+        drop = False
+        if query is not None and self.lost_responses_left > 0:     # 시험용 주입: 이 수락 응답을 잃은 것으로 친다(E-04)
+            with self.lock:
+                drop, self.lost_responses_left = True, self.lost_responses_left - 1
+            self.record('inject', what='lost_accept_response', execution_id=rec and rec['execution_id'])
+        future.add_done_callback(lambda f: None if drop else (box.__setitem__('handle', f.result()), accepted.set()))
         if not accepted.wait(20.0):
+            if rec is not None and query is not None:
+                # 응답을 잃었다: 같은 동작을 다시 하기 전에 실행 ID로 실제로 어떻게 됐는지 묻는다(설계 9.7절)
+                found = self.recover_by_query(rec, query, goal, client, timeout, end)
+                if found is not None:
+                    return found
             end('UNCERTAIN', '수락 응답이 오지 않았다')      # 받아들여졌는지 모른다: 보내지 않았다고 확정하지 않는다
             return None
         if box['handle'] is None or not box['handle'].accepted:
@@ -1063,6 +1121,11 @@ class TaskManager(Node):
                     f'취소: 상태 {box["result"].status}' if finished else '취소했지만 끝난 것을 확인하지 못했다')
                 return 'stopped'
             if time.time() > deadline:
+                if rec is not None and query is not None:   # 결과를 잃었을 수 있다: 실행기에 먼저 묻는다
+                    q = query(rec['execution_id'])
+                    if q is not None and q.known and q.state in TERMINAL_EXEC:
+                        end('DONE', f'결과 유실 뒤 조회: {q.state}: {q.message}')
+                        return self.from_query(q)
                 box['handle'].cancel_goal_async()
                 end('UNCERTAIN', f'{timeout:.0f}초 안에 끝나지 않아 취소했다')
                 return None
@@ -1070,6 +1133,54 @@ class TaskManager(Node):
         message = getattr(box['result'].result, 'message', '')
         end('DONE', f'상태 {status}' + (f': {message}' if message else ''))
         return box['result']
+
+    @staticmethod
+    def from_query(q):
+        """실행기 원장의 결과로 액션 응답과 같은 모양을 만든다."""
+        r = ExecuteLocalTask.Result(status=q.status, error_code=q.error_code, message=q.message,
+                                    manipulation_status=q.manipulation_status,
+                                    manipulation_error_code=q.manipulation_error_code, tool_holding=q.tool_holding,
+                                    load_state=q.load_state)
+        ok = q.state == 'SUCCEEDED'
+        return types.SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED if ok else GoalStatus.STATUS_ABORTED, result=r)
+
+    def recover_by_query(self, rec, query, goal, client, timeout, end):
+        """수락 응답을 잃은 실행을 되찾는다. 실행기가 알면 끝날 때까지 결과를 묻고, 모르면(받지 못했다) 같은
+        실행 ID로 한 번 다시 보낸다(실행기가 같은 ID를 한 번만 실행하므로 중복 동작이 없다). 결과 또는 None."""
+        exec_id = rec['execution_id']
+        deadline = time.time() + timeout
+        resent = False
+        while rclpy.ok() and time.time() < deadline:
+            q = query(exec_id)
+            if q is None:
+                time.sleep(1.0)
+                continue
+            if q.known and q.state in TERMINAL_EXEC:
+                self.record('exec_recovered', execution_id=exec_id, state=q.state, message=q.message, resent=resent)
+                end('DONE', f'응답 유실 뒤 조회: {q.state}: {q.message}')
+                return self.from_query(q)
+            if not q.known and not resent:
+                resent = True
+                self.record('exec_resend', execution_id=exec_id, reason='실행기가 이 실행을 모른다: 같은 ID로 다시 보낸다')
+                retry = client.send_goal_async(goal)
+                done = threading.Event()
+                retry.add_done_callback(lambda f: done.set())
+                done.wait(20.0)
+            time.sleep(1.0)
+        return None
+
+    def executor_query(self, robot):
+        """그 로봇 실행기의 실행 조회(QueryExecution)를 부르는 함수. 응답 또는 None."""
+        client = self.query_clients.get(robot)
+
+        def ask(exec_id):
+            if client is None or not client.wait_for_service(timeout_sec=2.0):
+                return None
+            done, box = threading.Event(), {}
+            future = client.call_async(QueryExecution.Request(execution_id=exec_id))
+            future.add_done_callback(lambda f: (box.__setitem__('r', f.result()), done.set()))
+            return box.get('r') if done.wait(3.0) else None
+        return ask
 
     def exec_of(self, robot, task=None, step_key='', operation=''):
         """하위 실행의 식별: 작업에 딸린 것은 그 작업의 최상위 실행 ID, 아니면 그 팀의 지금 회차."""
@@ -1160,6 +1271,7 @@ class TaskManager(Node):
         넘기고, 실행 중에도 그 조건을 감시한다. 결과: dict(ok, answered, error, phase, holding, message).
         answered가 False면 조작 결과를 믿을 수 없는 것이다(응답 없음, 시작 거절, 실행 중 조건이 깨져 중단)."""
         goal = ExecuteLocalTask.Goal(task_id=task['id'], object_id=task['object'], kind=ExecuteLocalTask.Goal.KIND_MANIPULATE,
+                                     assignment_generation=int(task['generation']),
                                      partner_robot_id=self.partner.get(robot, ''), operation=operation,
                                      use_perception=perception or container is not None, approach_height_m=approach)
         goal.target_pose.header.frame_id = 'base_link'
@@ -1187,13 +1299,16 @@ class TaskManager(Node):
         try:
             op = OPERATION_NAMES.get(operation, str(operation))
             response = self.call(self.local[robot], goal, 260.0,
-                                 execution=self.exec_of(robot, task, f'{task["step"] or "OPS"}/{op}', op))
+                                 execution=self.exec_of(robot, task, f'{task["step"] or "OPS"}/{op}', op),
+                                 query=self.executor_query(robot))
         finally:
             self.arm_busy[robot] = False
         if response is None or response == 'stopped':
             return dict(unknown, message='로봇의 실행기가 응답하지 않았다')
         r = response.result
-        if r.manipulation_status == 0 or r.error_code == ExecuteLocalTask.Result.ERROR_INTERLOCK_TRIPPED:
+        if r.manipulation_status == 0 or r.error_code in (ExecuteLocalTask.Result.ERROR_INTERLOCK_TRIPPED,
+                                                          ExecuteLocalTask.Result.ERROR_ASSIGNMENT_INVALID,
+                                                          ExecuteLocalTask.Result.ERROR_UNCERTAIN):
             # 실행기가 조작을 시작하지 않았거나(잠금·정지·상대 상태 조건), 실행 중 조건이 깨져 중단시켰다
             self.record('interlock', robot=robot, task_id=task['id'], error=r.error_code, message=r.message)
             return dict(unknown, message=f'실행기: {r.message}')
@@ -1205,8 +1320,11 @@ class TaskManager(Node):
         """조작이 아닌 로컬 작업(잠금·해제·적재 확인)을 로봇의 실행기에 맡긴다. 결과: (성공, 설명)."""
         name = LOCAL_KIND_NAMES.get(kind, str(kind))
         task = self.tasks.get(task_id)
+        fields.setdefault('assignment_generation', int((task or {}).get('generation', 0)))
         response = self.call(self.local[robot], ExecuteLocalTask.Goal(task_id=task_id, kind=kind, **fields), 30.0,
-                             execution=self.exec_of(robot, task, f'{(task or {}).get("step") or "TRIP"}/{name}/{fields.get("slot_index", "")}', name))
+                             query=self.executor_query(robot),
+                             execution=self.exec_of(robot, task, f'{(task or {}).get("step") or "TRIP"}/{name}/'
+                                                    f'{fields.get("transfer_id", "")}{fields.get("slot_index", "")}', name))
         if response is None or response == 'stopped':
             return False, '로봇의 실행기가 응답하지 않았다'
         r = response.result

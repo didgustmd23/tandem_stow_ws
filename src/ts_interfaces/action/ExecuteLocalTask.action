@@ -11,7 +11,9 @@ uint8 KIND_CONFIRM_LOAD = 4    # 적재 확인(운송 로봇만): slot_index 자
 string task_id                 # 작업 ID(기록용)
 string object_id               # 물품 ID. CONFIRM_LOAD에서 자리에 등록하는 이름
 string transfer_id             # 인계 ID(기록용)
-string execution_id            # 작업 관리가 발급한 하위 실행 ID(설계 7.9절). 지금은 기록용(실행기는 아직 이것으로 중복을 막지 않는다)
+string execution_id            # 작업 관리가 발급한 하위 실행 ID(설계 7.9절). 실행기는 수락 전에 원장에 남기고, 같은 ID가 다시 오면
+                               # 다시 실행하지 않고 기록된 결과를 돌려준다. 비어 있으면 받지 않는다
+uint32 assignment_generation   # 작업의 배정 세대(작업에 딸리지 않은 잠금·해제는 0). 배정 유효성 확인에 쓴다
 uint8 kind
 # MANIPULATE에서 쓴다: 함께 인계 중인 상대 로봇. 비워 두지 않으면 상대의 구동 잠금·실제 정지·상태 최신성도 조건에 넣는다.
 string partner_robot_id
@@ -50,6 +52,9 @@ uint16 ERROR_MANIPULATION = 8        # 조작 서버가 실패를 보고했다. 
 uint16 ERROR_LOAD_MISMATCH = 9       # 적재함의 그 자리가 기대한 상태가 아니다
 uint16 ERROR_ARM_NOT_STOWED = 10     # 팔이 접힌 것이 확인되지 않아 잠금을 풀지 않았다
 uint16 ERROR_UNAVAILABLE = 11        # 필요한 하위 기능(구동 게이트·조작 서버)이 응답하지 않았다
+uint16 ERROR_ASSIGNMENT_INVALID = 12 # 작업 관리가 이 실행의 배정을 유효하다고 확인하지 않았다(시작 전) 또는 실행 중 권한을 잃어 중단시켰다
+uint16 ERROR_DUPLICATE_REQUEST = 13  # 같은 execution_id가 실행 중이거나, 같은 ID에 다른 인자가 왔다
+uint16 ERROR_UNCERTAIN = 14          # 결과를 확정할 수 없다(실행기가 실행 도중 다시 떴다 등). 물리 동작이 있었을 수 있다
 
 uint8 status
 uint16 error_code

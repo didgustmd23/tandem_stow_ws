@@ -37,6 +37,7 @@ def setup(context):
         'observe_height': float(arg('observe_height')),
         'inject_grasp_failures': int(arg('inject_grasp_failures')),
         'verify_holding': arg('verify_holding').lower() == 'true',
+        'require_lease': arg('require_lease').lower() == 'true',
     }
     return [Node(
         package='ts_manipulation', executable='manipulate_object_server', name='manipulation_server',
@@ -55,5 +56,7 @@ def generate_launch_description():
         DeclareLaunchArgument('inject_grasp_failures', default_value='0'),
         # 집은 뒤 집게 카메라로 보유를 확인할지. false는 기준값을 잴 때만 쓴다
         DeclareLaunchArgument('verify_holding', default_value='true'),
+        # 실행기의 lease 없이는 팔을 움직이지 않는다. false는 시험 하네스가 이 서버를 직접 부를 때만(TS_REQUIRE_LEASE=false)
+        DeclareLaunchArgument('require_lease', default_value='true'),
         OpaqueFunction(function=setup),
     ])

@@ -16,6 +16,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# 이 시연은 조작 서버를 실행기 없이 직접 부른다(시험 하네스): lease 확인을 끈다(운용에서는 켠다)
+export TS_REQUIRE_LEASE=false
 source "$(dirname "$0")/pick_setup.sh" "${MODE[@]}" --no-feed 1 || exit 1
 trap 'echo; echo "[수집] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
 ros2 run ts_perception box_detector --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static \
