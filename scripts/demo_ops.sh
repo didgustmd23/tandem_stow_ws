@@ -37,7 +37,10 @@ SIM_APPLY=()
 [ "${TS_SIM_APPLY_CANDIDATES:-0}" = 1 ] && SIM_APPLY=(-p sim_apply_candidates:=true)
 # TS_SIM_APPLY_CANDIDATES=observe: 비교 시험의 대조군. 관측 단계와 의견 선택은 같게 하고 집기에는 싣지 않는다
 [ "${TS_SIM_APPLY_CANDIDATES:-0}" = observe ] && SIM_APPLY=(-p sim_apply_candidates:=true -p sim_observe_only:=true)
+# TS_INJECT_LOST_RESPONSES=N: 시험용. 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(응답 유실 E-04).
+# 실행 ID로 실행기에 결과를 묻고 이어 가야 한다(같은 동작을 두 번 하지 않는다)
 ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
+  -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" \
   > log/task_manager.log 2>&1 &
 if [ "$AGENT_MODE" != OFF ]; then
   ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \

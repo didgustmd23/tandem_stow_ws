@@ -10,6 +10,8 @@ uint8 OPERATION_OBSERVE = 4  # 관측만: PICK + 인식과 같은 관측 자세�
                              # 부른다(설계 7.13절: 의견은 Goal을 보낼 때 이미 도착한 것만 싣는다). use_perception = true 여야 한다
 
 string task_id               # 작업 ID(기록용, 서버는 해석하지 않는다)
+string execution_id            # 실행기가 넘긴 하위 실행 ID. 조작 서버는 같은 ID가 실행 중이면 거절하고, 끝났으면 다시 움직이지 않고
+                               # 기록된 결과를 돌려준다. lease도 이 ID로 받는다(require_lease가 켜져 있으면 비어 있는 Goal은 받지 않는다)
 string object_id             # 물품 ID(기록용)
 uint8 operation
 # 물체 중심 위치. frame_id는 로봇 차체 기준(base_link)이어야 하며 다른 좌표계는 거절한다. 자세(orientation)는 아직 쓰지 않는다.
@@ -48,6 +50,8 @@ uint16 ERROR_MOTION = 4          # 팔 경로 계획 또는 실행 실패
 uint16 ERROR_GRIPPER = 5
 uint16 ERROR_NO_DETECTION = 6    # 제한 시간 안에 인식 결과가 없었다
 uint16 ERROR_GRASP_FAILED = 7    # 집고 들어 올렸는데 집게에 물체가 없다(헛집기·놓침), 또는 보유 여부를 확인하지 못했다
+uint16 ERROR_LEASE = 8           # lease를 받지 못했거나(시작 전), 만료·철회돼 다음 단계를 시작하지 않고 멈췄다
+uint16 ERROR_DUPLICATE_REQUEST = 9   # 같은 execution_id가 실행 중이거나, 같은 ID에 다른 인자가 왔다
 
 # 공구(집게)가 지금 물체를 물고 있는가. 서버가 집게 위치로 확인한 사실만 담는다.
 uint8 HOLDING_UNKNOWN = 1        # 확인하지 못했다. 받는 쪽은 이 값을 "비었다"로 해석하면 안 된다

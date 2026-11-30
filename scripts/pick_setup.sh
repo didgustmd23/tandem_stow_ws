@@ -105,15 +105,18 @@ else
 fi
 # 실행 계층(A)의 로컬 작업 실행기: 작업 관리(D)는 조작 서버를 직접 부르지 않고 이것을 거친다.
 # (최종 구동 게이트는 sim_fleet.sh가 로봇마다 띄운다.)
-ros2 launch ts_executor executor.launch.py namespace:=robot_1 role:=manipulator > log/executor_robot_1.log 2>&1 &
-ros2 launch ts_executor executor.launch.py namespace:=robot_2 role:=transport > log/executor_robot_2.log 2>&1 &
+# 실행기는 물리 동작 전에 작업 관리에 배정 유효성을 묻는다(TS_REQUIRE_ASSIGNMENT=false는 작업 관리 없이 실행기를
+# 직접 부르는 시험 하네스만). 실행 원장은 시연마다 새로 시작한다(같은 실행 ID를 다시 하지 않게 남는 기록이다)
+rm -f log/executor_robot_1_ledger.json log/executor_robot_2_ledger.json
+ros2 launch ts_executor executor.launch.py namespace:=robot_1 role:=manipulator require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > log/executor_robot_1.log 2>&1 &
+ros2 launch ts_executor executor.launch.py namespace:=robot_2 role:=transport require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > log/executor_robot_2.log 2>&1 &
 sleep 3
 ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/robot_1/" use_sim_time:=true > log/moveit_robot_1.log 2>&1 &
 # 조작 액션 서버(/robot_1/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.
 # 환경 변수 TS_INJECT_GRASP_FAILURES=N 을 주면 처음 N번의 집기를 헛집기로 만든다(복구 시험용 고장 주입).
 ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/robot_1/" \
   inject_grasp_failures:="${TS_INJECT_GRASP_FAILURES:-0}" verify_holding:="${TS_VERIFY_HOLDING:-true}" \
-  gripper_grasp:="${TS_GRIPPER_GRASP:-0.26}" > log/manipulation_robot_1.log 2>&1 &
+  gripper_grasp:="${TS_GRIPPER_GRASP:-0.26}" require_lease:="${TS_REQUIRE_LEASE:-true}" > log/manipulation_robot_1.log 2>&1 &
 # 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.
 ros2 run ts_perception hand_monitor --ros-args -r __ns:=/robot_1 -p use_sim_time:=true > log/hand_monitor.log 2>&1 &
 # 상자 유입 장치(목적지 배치와 --no-feed 에서는 띄우지 않는다)

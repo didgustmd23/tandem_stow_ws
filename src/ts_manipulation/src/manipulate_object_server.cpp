@@ -19,7 +19,12 @@
 // 물러난 뒤 GRASP_FAILED로 끝낸다. 결과의 tool_holding은 확인된 사실만 담고, 확인하지 못하면 UNKNOWN이다.
 //
 // 현재 범위의 한계:
-//   - 설계 7.5절의 배정·예산·lease·후보 선호도는 아직 없다. Goal을 받으면 바로 실행한다.
+//   - 설계 7.5절의 배정·예산은 아직 없다.
+//   - lease(설계 7.11절, 계약 5.2절): require_lease가 켜져 있으면(기본) 첫 물리 동작 전에 실행기에서 lease를 받고
+//     0.5초마다 갱신한다. 기한은 요청을 보낸 시각 + lease_s다. 만료되거나 철회(executor/lease/revoke)되면 진행 중인 팔
+//     동작을 멈추고(move_group stop) 다음 단계를 시작하지 않는다. 집게는 풀지 않는다. 결과는 ERROR_LEASE.
+//     계약의 명령별 확인(CheckCommandLease)은 없다: 팔·집게 명령을 이 서버가 직접 내므로 단계마다 스스로 lease를 본다
+//   - 같은 execution_id: 실행 중이면 거절하고, 끝났으면 다시 움직이지 않고 기록된 결과를 돌려준다(이 프로세스가 떠 있는 동안)
 //   - 작업대·적재함을 MoveIt 계획 장면에 넣지 않았다. 자유 이동 구간은 물체 위 approach_height에서만 한다.
 //   - 보유 판정은 손바닥 앞에 물체가 있는지만 본다. 비뚤게 물린 것이나 다른 물체를 문 것은 구분하지 못한다.
 
@@ -32,6 +37,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,10 +57,34 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/buffer.h>
 #include <ts_interfaces/action/manipulate_object.hpp>
+#include <ts_interfaces/msg/execution_lease_revoke.hpp>
+#include <ts_interfaces/srv/execution_lease.hpp>
 
 using GripperCommand = control_msgs::action::GripperCommand;
 using ManipulateObject = ts_interfaces::action::ManipulateObject;
 using GoalHandle = rclcpp_action::ServerGoalHandle<ManipulateObject>;
+using ExecutionLease = ts_interfaces::srv::ExecutionLease;
+using ExecutionLeaseRevoke = ts_interfaces::msg::ExecutionLeaseRevoke;
+
+namespace
+{
+double steadySeconds()
+{
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+template<typename UUID>
+std::string hexOf(const UUID & uuid)
+{
+  char buf[3];
+  std::string s;
+  for (auto b : uuid) {
+    snprintf(buf, sizeof(buf), "%02x", static_cast<unsigned>(b));
+    s += buf;
+  }
+  return s;
+}
+}  // namespace
 using moveit::planning_interface::MoveGroupInterface;
 
 class ManipulationServer
@@ -106,6 +137,15 @@ public:
     velocity_scale_ = param<double>("velocity_scale", 0.3);
     // 집기 후보 aligned: 상자가 집게 방향에서 이보다 덜 돌아가 있으면 고정 방향(fixed)과 같은 집기로 본다
     align_min_yaw_ = param<double>("align_min_yaw_deg", 5.0) * M_PI / 180.0;
+    // lease(위 설명). false는 시험 하네스가 실행기 없이 이 서버를 직접 부를 때만(TS_REQUIRE_LEASE=false)
+    require_lease_ = param<bool>("require_lease", true);
+    lease_renew_period_ = param<double>("lease_renew_period", 0.5);
+    {
+      std::mt19937_64 gen(std::random_device{}());
+      std::ostringstream s;
+      s << std::hex << gen();
+      c_session_ = s.str();
+    }
 
     // 집게를 닫는 위치를 물체의 폭에 맞춘다. 고정 위치(gripper_grasp)는 폭 약 9.7 cm까지만 맞는다: 그보다 큰 상자는
     // 집게가 목표까지 못 닫은 채 과하게 누르는 상태가 되어, 들어 올린 뒤 초당 1~3 mm씩 미끄러지다 떨어졌다(잰 값:
@@ -190,6 +230,9 @@ public:
     arm_->setPlanningTime(5.0);
     arm_->setNumPlanningAttempts(5);
 
+    lease_client_ = node_->create_client<ExecutionLease>("executor/lease");
+    revoke_sub_ = node_->create_subscription<ExecutionLeaseRevoke>(
+      "executor/lease/revoke", rclcpp::QoS(10).reliable(), [this](ExecutionLeaseRevoke::ConstSharedPtr m) {onRevoke(*m);});
     gripper_ = rclcpp_action::create_client<GripperCommand>(node_, gripper_action_);
     while (rclcpp::ok() && !gripper_->wait_for_action_server(std::chrono::seconds(10))) {
       RCLCPP_WARN(log_, "집게 액션 서버를 기다린다: %s", gripper_action_.c_str());
@@ -220,13 +263,141 @@ public:
         }
         worker_ = std::thread([this, handle] {execute(handle);});
       });
-    RCLCPP_INFO(log_, "조작 액션 서버 준비됨: %s/manipulate_object (계획 그룹 %s)",
-      node_->get_namespace(), group_.c_str());
+    RCLCPP_INFO(log_, "조작 액션 서버 준비됨: %s/manipulate_object (계획 그룹 %s, lease %s)",
+      node_->get_namespace(), group_.c_str(), require_lease_ ? "필요" : "끔(시험 하네스)");
     return true;
   }
 
 private:
   enum class Outcome {kDone, kFailed, kCanceled};
+
+  // ── 실행 ID와 lease ──────────────────────────────────────────────────
+  static std::string digestOf(const ManipulateObject::Goal & g)
+  {
+    std::ostringstream s;
+    const auto & p = g.target_pose.pose.position;
+    s << static_cast<int>(g.operation) << '|' << g.task_id << '|' << g.object_id << '|' << g.use_perception << '|' <<
+      p.x << ',' << p.y << ',' << p.z << '|' << g.container_pose.header.frame_id << '|' << g.approach_height_m;
+    return s.str();
+  }
+
+  void finishExecution(const ManipulateObject::Goal & goal, const ManipulateObject::Result & result)
+  {
+    if (goal.execution_id.empty()) {return;}
+    std::lock_guard<std::mutex> lock(exec_mutex_);
+    if (done_.size() > 2000) {done_.clear();}
+    done_[goal.execution_id] = {digestOf(goal), result};
+    running_exec_.clear();
+  }
+
+  // 실행기에 lease를 요청한다. 기한은 요청을 보낸 시각 + lease_s(응답 받은 시각으로 늘리지 않는다)
+  bool requestLease(uint8_t kind, std::string & why)
+  {
+    if (!lease_client_->service_is_ready()) {
+      why = "실행기의 lease 서비스가 없다";
+      return false;
+    }
+    auto req = std::make_shared<ExecutionLease::Request>();
+    {
+      std::lock_guard<std::mutex> lock(lease_mutex_);
+      req->request_id = c_session_ + "-" + std::to_string(++lease_seq_);
+      req->kind = kind;
+      req->execution_id = lease_exec_;
+      req->goal_id = lease_goal_;
+      req->c_session_id = c_session_;
+      req->lease_generation = lease_gen_;
+    }
+    const double t_c = steadySeconds();
+    auto future = lease_client_->async_send_request(req);
+    if (future.wait_for(std::chrono::milliseconds(400)) != std::future_status::ready) {
+      lease_client_->remove_pending_request(future);
+      why = "실행기가 lease 요청에 응답하지 않았다";
+      return false;                       // 무응답: 기한까지만 실행한다(늘리지 않는다)
+    }
+    auto res = future.get();
+    std::lock_guard<std::mutex> lock(lease_mutex_);
+    if (!res->granted) {
+      lease_lost_ = true;
+      lease_why_ = "lease 거절: " + res->reason;
+      why = lease_why_;
+      return false;
+    }
+    if (kind == ExecutionLease::Request::KIND_RENEW && res->lease_generation != lease_gen_) {
+      lease_lost_ = true;
+      lease_why_ = "lease 세대가 다르다";
+      why = lease_why_;
+      return false;
+    }
+    lease_gen_ = res->lease_generation;
+    lease_deadline_ = std::max(lease_deadline_, t_c + res->lease_s);
+    return true;
+  }
+
+  bool acquireLease(const std::string & exec, const std::string & goal_id, std::string & why)
+  {
+    {
+      std::lock_guard<std::mutex> lock(lease_mutex_);
+      lease_exec_ = exec;
+      lease_goal_ = goal_id;
+      lease_gen_ = 0;
+      lease_deadline_ = 0.0;
+      lease_lost_ = false;
+      lease_why_.clear();
+      lease_active_ = true;
+    }
+    // 실행기가 Goal을 보낸 직후라 lease 서비스가 아직 안 보일 수 있다: 잠깐 기다린다
+    lease_client_->wait_for_service(std::chrono::seconds(2));
+    return requestLease(ExecutionLease::Request::KIND_FIRST, why);
+  }
+
+  bool leaseValid(std::string & why)
+  {
+    std::lock_guard<std::mutex> lock(lease_mutex_);
+    if (lease_lost_) {
+      why = lease_why_;
+      return false;
+    }
+    if (steadySeconds() > lease_deadline_) {
+      why = "lease 기한이 지났다(LEASE_EXPIRED)";
+      return false;
+    }
+    return true;
+  }
+
+  // 실행 중 갱신. lease를 잃으면 진행 중인 팔 동작을 멈춘다(다음 단계는 실행 루프가 막는다)
+  void renewLoop()
+  {
+    bool stopped = false;
+    while (rclcpp::ok()) {
+      {
+        std::lock_guard<std::mutex> lock(lease_mutex_);
+        if (!lease_active_) {return;}
+      }
+      std::string why;
+      if (!stopped) {
+        requestLease(ExecutionLease::Request::KIND_RENEW, why);
+        if (!leaseValid(why)) {
+          RCLCPP_ERROR(log_, "lease를 잃었다(%s) — 팔 동작을 멈춘다(집게는 그대로)", why.c_str());
+          if (arm_) {arm_->stop();}
+          stopped = true;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::duration<double>(lease_renew_period_));
+    }
+  }
+
+  void onRevoke(const ExecutionLeaseRevoke & m)
+  {
+    std::lock_guard<std::mutex> lock(lease_mutex_);
+    if (!lease_active_ || m.execution_id != lease_exec_ || m.goal_id != lease_goal_ || m.lease_generation != lease_gen_) {
+      RCLCPP_WARN(log_, "지금 것이 아닌 lease 철회를 무시한다(%s, 세대 %u)", m.execution_id.c_str(), m.lease_generation);
+      return;
+    }
+    lease_lost_ = true;
+    lease_why_ = "lease 철회(LEASE_REVOKED): " + m.reason;
+    RCLCPP_ERROR(log_, "%s — 팔 동작을 멈춘다(집게는 그대로)", lease_why_.c_str());
+    if (arm_) {arm_->stop();}
+  }
 
   struct Step
   {
@@ -288,6 +459,22 @@ private:
         return rclcpp_action::GoalResponse::REJECT;
       }
     }
+    if (require_lease_ && goal.execution_id.empty()) {
+      RCLCPP_ERROR(log_, "Goal 거절: execution_id가 없다(lease를 받을 수 없다)");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (!goal.execution_id.empty()) {
+      std::lock_guard<std::mutex> lock(exec_mutex_);
+      auto it = done_.find(goal.execution_id);
+      if (it != done_.end() && it->second.first != digestOf(goal)) {
+        RCLCPP_ERROR(log_, "Goal 거절: 같은 execution_id(%s)에 다른 인자가 왔다", goal.execution_id.c_str());
+        return rclcpp_action::GoalResponse::REJECT;
+      }
+      if (goal.execution_id == running_exec_) {
+        RCLCPP_ERROR(log_, "Goal 거절: 같은 execution_id(%s)가 실행 중이다", goal.execution_id.c_str());
+        return rclcpp_action::GoalResponse::REJECT;
+      }
+    }
     if (busy_.exchange(true)) {
       RCLCPP_ERROR(log_, "Goal 거절: 다른 Goal을 수행 중이다");
       return rclcpp_action::GoalResponse::REJECT;
@@ -307,6 +494,45 @@ private:
       operation_name, goal->task_id.c_str(), goal->object_id.c_str(), t.x, t.y, t.z,
       !goal->use_perception ? "" :
       !goal->container_pose.header.frame_id.empty() ? " — 카메라로 용기를 보고 위치 보정" : " — 카메라 인식으로 위치 결정");
+    // 이미 끝난 실행이면 다시 움직이지 않고 기록된 결과를 돌려준다
+    if (!goal->execution_id.empty()) {
+      std::unique_lock<std::mutex> lock(exec_mutex_);
+      auto it = done_.find(goal->execution_id);
+      if (it != done_.end()) {
+        auto stored = std::make_shared<ManipulateObject::Result>(it->second.second);
+        lock.unlock();
+        stored->message = "[기록된 결과] " + stored->message;
+        RCLCPP_WARN(log_, "같은 실행(%s)이 다시 왔다: 움직이지 않고 기록된 결과를 돌려준다", goal->execution_id.c_str());
+        busy_ = false;
+        if (stored->status == ManipulateObject::Result::STATUS_SUCCEEDED) {
+          handle->succeed(stored);
+        } else if (stored->status == ManipulateObject::Result::STATUS_CANCELED) {
+          handle->canceled(stored);
+        } else {
+          handle->abort(stored);
+        }
+        return;
+      }
+      running_exec_ = goal->execution_id;
+    }
+    // lease: 첫 물리 동작 전에 받는다. 받지 못하면 움직이지 않는다
+    std::string lease_why;
+    if (require_lease_ && !acquireLease(goal->execution_id, hexOf(handle->get_goal_id()), lease_why)) {
+      auto rejected = std::make_shared<ManipulateObject::Result>();
+      rejected->status = ManipulateObject::Result::STATUS_REJECTED;
+      rejected->error_code = ManipulateObject::Result::ERROR_LEASE;
+      rejected->message = "lease를 받지 못해 시작하지 않았다: " + lease_why;
+      rejected->tool_holding = holding_;
+      RCLCPP_ERROR(log_, "%s", rejected->message.c_str());
+      finishExecution(*goal, *rejected);
+      busy_ = false;
+      handle->abort(rejected);
+      return;
+    }
+    std::thread renewer;
+    if (require_lease_) {
+      renewer = std::thread([this] {renewLoop();});
+    }
 
     // 물체 중심. PICK + 인식이면 DETECT 단계가 인식된 위치로 바꾼다(뒤 단계는 실행 시점의 값을 쓴다).
     std::vector<double> object = {t.x, t.y, t.z};
@@ -437,6 +663,15 @@ private:
     Outcome outcome = Outcome::kDone;
     auto feedback = std::make_shared<ManipulateObject::Feedback>();
     for (size_t i = 0; i < steps.size(); ++i) {
+      if (require_lease_ && !leaseValid(lease_why)) {
+        outcome = Outcome::kFailed;
+        result->status = ManipulateObject::Result::STATUS_FAILED;
+        result->error_code = ManipulateObject::Result::ERROR_LEASE;
+        result->message = std::string(steps[i].what) + " 단계 앞에서 멈췄다: " + lease_why;
+        result->failed_phase = steps[i].phase;
+        RCLCPP_ERROR(log_, "[단계 %zu/%zu] %s 앞에서 멈춘다 — %s", i + 1, steps.size(), steps[i].what, lease_why.c_str());
+        break;
+      }
       if (handle->is_canceling()) {
         outcome = Outcome::kCanceled;
         result->status = ManipulateObject::Result::STATUS_CANCELED;
@@ -453,6 +688,10 @@ private:
         result->error_code = steps[i].error;
         result->message = std::string(steps[i].what) + " 단계 실패";
         result->failed_phase = steps[i].phase;
+        if (require_lease_ && !leaseValid(lease_why)) {     // lease를 잃어 동작을 멈춘 것이다
+          result->error_code = ManipulateObject::Result::ERROR_LEASE;
+          result->message = std::string(steps[i].what) + " 단계 도중 멈췄다: " + lease_why;
+        }
         RCLCPP_ERROR(log_, "[단계 %zu/%zu] %s 실패 — 중단", i + 1, steps.size(), steps[i].what);
         break;
       }
@@ -497,6 +736,14 @@ private:
       result->container_pose = *measured_container;
     }
 
+    if (renewer.joinable()) {
+      {
+        std::lock_guard<std::mutex> lock(lease_mutex_);
+        lease_active_ = false;
+      }
+      renewer.join();
+    }
+    finishExecution(*goal, *result);
     // busy_를 먼저 풀어야 결과를 받은 쪽이 곧바로 보낸 다음 Goal이 거절되지 않는다
     busy_ = false;
     if (outcome == Outcome::kDone) {
@@ -1048,6 +1295,20 @@ private:
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
   rclcpp::Logger log_;
   std::shared_ptr<MoveGroupInterface> arm_;
+  // 실행 ID와 lease
+  bool require_lease_{true};
+  double lease_renew_period_{0.5};
+  std::string c_session_;
+  std::mutex exec_mutex_, lease_mutex_;
+  std::map<std::string, std::pair<std::string, ManipulateObject::Result>> done_;   // 실행 ID -> (인자 요약, 결과)
+  std::string running_exec_;
+  std::string lease_exec_, lease_goal_, lease_why_;
+  uint32_t lease_gen_{0};
+  uint64_t lease_seq_{0};
+  double lease_deadline_{0.0};
+  bool lease_lost_{false}, lease_active_{false};
+  rclcpp::Client<ExecutionLease>::SharedPtr lease_client_;
+  rclcpp::Subscription<ExecutionLeaseRevoke>::SharedPtr revoke_sub_;
   rclcpp_action::Client<GripperCommand>::SharedPtr gripper_;
   rclcpp_action::Server<ManipulateObject>::SharedPtr server_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr detection_sub_;

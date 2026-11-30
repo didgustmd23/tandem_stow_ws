@@ -3,6 +3,8 @@
 # 주행은 하지 않는다(두 로봇을 입고 도크 정차 자세에 놓고 시작한다). 약 6분.
 # 사용: scripts/demo_executor.sh [--headless]
 # 끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
+# 이 시연은 작업 관리 없이 실행기를 직접 부른다(시험 하네스): 배정 확인과 lease 확인을 끈다(운용에서는 켠다)
+export TS_REQUIRE_ASSIGNMENT=false TS_REQUIRE_LEASE=false
 source "$(dirname "$0")/pick_setup.sh" "$@" 2 || exit 1
 trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
 for d in box_detector tray_detector; do

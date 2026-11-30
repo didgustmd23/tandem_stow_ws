@@ -15,6 +15,8 @@ for a in "$@"; do
   esac
 done
 [ "$COUNT" -gt 3 ] && { echo "적재함과 선반의 자리가 3곳씩이라 상자 수는 3 이하여야 한다"; exit 1; }
+# 이 시연은 조작 서버를 실행기 없이 직접 부른다(시험 하네스): lease 확인을 끈다(운용에서는 켠다)
+export TS_REQUIRE_LEASE=false
 source "$(dirname "$0")/pick_setup.sh" "${ARGS[@]}" --dest 0 || exit 1
 trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
 ros2 run ts_perception tray_detector --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static \
