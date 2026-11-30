@@ -2,7 +2,8 @@
 
 브라우저는 ROS 토픽을 직접 받을 수 없다. 이 노드가 필요한 토픽을 구독해 두었다가 HTTP로 내준다.
   GET /            관제 화면(dashboard/index.html)
-  GET /api/state   지금 상태(JSON): 작업, 통로, 로봇 위치, 최근 기록
+  GET /api/state   지금 상태(JSON): 작업, 통로, 로봇 위치, 최근 기록, Agent(추론·수신 상태와 계획·제안·결정 기록),
+                   보류·실패 사건·운영 모드
   GET /api/layout  현장 배치(JSON): 통로, 도크, 선반 자리 등(worlds/<world>.layout.yaml)
   GET /api/scene   창고 형상(JSON): 가제보에 보이는 상자 전부(worlds/<world>.scene.json)
 읽기만 한다. 화면에서 로봇이나 작업을 조작하는 경로는 없다.
@@ -27,11 +28,20 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState
 
-from ts_interfaces.msg import CorridorState, CorridorStateList, GroupTask, GroupTaskList
+from ts_interfaces.msg import (AgentReasoningState, AgentReceiveState, CorridorState, CorridorStateList, FailureEventList,
+                               GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode)
 
 TASK_STATES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSIGNED', GroupTask.STATE_RUNNING: 'RUNNING',
                GroupTask.STATE_COMPLETED: 'COMPLETED', GroupTask.STATE_FAILED: 'FAILED', GroupTask.STATE_CANCELED: 'CANCELED',
                GroupTask.STATE_RETRY_PENDING: 'RETRY_PENDING'}
+REASONING_STATES = {AgentReasoningState.DISABLED: 'DISABLED', AgentReasoningState.IDLE: 'IDLE',
+                    AgentReasoningState.REASONING: 'REASONING', AgentReasoningState.VALIDATING: 'VALIDATING',
+                    AgentReasoningState.ACCEPTED: 'ACCEPTED', AgentReasoningState.REJECTED: 'REJECTED',
+                    AgentReasoningState.FALLBACK: 'FALLBACK'}
+RECEIVE_STATES = {AgentReceiveState.UNKNOWN: 'UNKNOWN', AgentReceiveState.ACTIVE: 'ACTIVE',
+                  AgentReceiveState.QUARANTINED: 'QUARANTINED', AgentReceiveState.RECOVERY_SHADOW: 'RECOVERY_SHADOW'}
+HOLD_STATES = {HoldStatus.STATE_HOLD_PENDING: 'HOLD_PENDING', HoldStatus.STATE_HELD: 'HELD', HoldStatus.STATE_RECHECK: 'RECHECK',
+               HoldStatus.STATE_RELEASED: 'RELEASED', HoldStatus.STATE_FAILED_ISOLATED: 'FAILED_ISOLATED'}
 CORRIDOR_STATES = {CorridorState.STATE_FREE: 'FREE', CorridorState.STATE_RESERVED: 'RESERVED',
                    CorridorState.STATE_OCCUPIED: 'OCCUPIED', CorridorState.STATE_BLOCKED_UNKNOWN: 'BLOCKED_UNKNOWN'}
 
@@ -57,6 +67,18 @@ class DashboardBridge(Node):
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(GroupTaskList, '/fleet/tasks', self.on_tasks, latched)
         self.create_subscription(CorridorStateList, '/fleet/corridors', self.on_corridors, latched)
+        # Agent: 추론 상태(Agent마다)와 작업 관리의 수신 상태. 계획·제안·결정은 기록 파일에서 읽는다(지난 것도 보이게)
+        self.agents, self.receive = {}, {}
+        robots = [r for team in self.layout['teams'].values() for r in (team['manipulator'], team['transport'])]
+        agent_ids = ['agent_central'] + [f'agent_{r}' for r in robots]
+        for agent_id in agent_ids:
+            self.create_subscription(AgentReasoningState, f'/fleet/agent/{agent_id}/reasoning_state', self.on_reasoning, latched)
+        self.create_subscription(AgentReceiveState, '/fleet/agent/receive_state', self.on_receive, latched)
+        # 보류·실패 사건·운영 모드(작업 관리)
+        self.holds, self.failures, self.mode = [], [], None
+        self.create_subscription(HoldStatusList, '/fleet/holds', self.on_holds, latched)
+        self.create_subscription(FailureEventList, '/fleet/failures/history', self.on_failures, latched)
+        self.create_subscription(OperationMode, '/fleet/mode', self.on_mode, latched)
         for team_id, team in self.layout['teams'].items():
             for role, robot in (('manipulator', team['manipulator']), ('transport', team['transport'])):
                 self.robots[robot] = dict(team=team_id, role=role, home=team['home'][robot], amcl=None, odom_at_amcl=None, odom=None,
@@ -83,6 +105,35 @@ class DashboardBridge(Node):
         with self.lock:
             self.corridors = [dict(id=c.corridor_id, state=CORRIDOR_STATES.get(c.state, '?'), owner=c.owner_robot_id,
                                    grant=c.active_grant_id, revision=c.corridor_revision) for c in msg.corridors]
+
+    def on_reasoning(self, msg):
+        with self.lock:
+            self.agents[msg.sender_agent_id] = dict(state=REASONING_STATES.get(msg.state, '?'), model=msg.model_id,
+                                                    latency=round(msg.last_latency_s, 2), plans_sent=msg.plans_sent,
+                                                    discarded=msg.outputs_discarded, last_error=msg.last_error)
+
+    def on_receive(self, msg):
+        with self.lock:
+            self.receive[msg.sender_agent_id] = dict(state=RECEIVE_STATES.get(msg.state, '?'), generation=msg.agent_receive_generation,
+                                                     violations=msg.violations, reason=msg.reason_code)
+
+    def on_holds(self, msg):
+        with self.lock:
+            self.holds = [dict(id=h.hold_id, state=HOLD_STATES.get(h.state, '?'), reason=h.reason_code, source=h.source,
+                               team=h.team_id, robots=list(h.robot_ids), tasks=list(h.task_ids), station=h.station_id,
+                               detail=h.detail, stop=['UNKNOWN', 'CONFIRMED', 'NOT_CONFIRMED'][min(h.stop_state, 2)],
+                               recheck=h.recheck_count, limit=h.recheck_limit, failure=h.failure_event_id) for h in msg.holds]
+
+    def on_failures(self, msg):
+        with self.lock:
+            self.failures = [dict(id=e.failure_event_id, cause=e.cause_code, hold=e.hold_id, team=e.team_id, tasks=list(e.task_ids),
+                                  robots=list(e.robot_ids), station=e.station_id, objects=e.object_states, follow_up=e.follow_up,
+                                  post_action=e.post_action, detail=e.detail) for e in msg.events]
+
+    def on_mode(self, msg):
+        with self.lock:
+            self.mode = dict(agent_mode=msg.agent_mode, safe_stop=msg.system_state == OperationMode.SYSTEM_SAFE_STOP,
+                             reason=msg.safe_stop_reason)
 
     def on_odom(self, robot, msg):
         p = msg.pose.pose
@@ -124,15 +175,21 @@ class DashboardBridge(Node):
                 robots.append(dict(id=robot_id, team=r['team'], role=r['role'], x=round(x, 3), y=round(y, 3),
                                    yaw=round(yaw, 4), localized=pose is not None, battery=r['battery'], charging=r['charging']))
             tasks, corridors = list(self.tasks), list(self.corridors)
-        events = []
-        try:                                   # 기록 파일의 마지막 80줄
+            agents = [dict(id=a, **self.agents.get(a, {}), receive=self.receive.get(a)) for a in sorted(set(self.agents) | set(self.receive))]
+            holds, failures, mode = list(self.holds), list(self.failures), self.mode
+        events, agent_log = [], []
+        try:                                   # 기록 파일: 마지막 80줄, Agent 기록은 전부에서 마지막 60건
             with open(self.ledger_path) as f:
-                for line in f.readlines()[-80:]:
-                    events.append(json.loads(line))
+                lines = f.readlines()
+            for line in lines:
+                if '"kind": "agent_' in line or '"kind": "candidate_preference"' in line or '"kind": "grasp_result"' in line:
+                    agent_log.append(json.loads(line))
+            events = [json.loads(line) for line in lines[-80:]]
         except (OSError, ValueError):
             pass
         return dict(sim_time=round(self.get_clock().now().nanoseconds / 1e9, 1), tasks=tasks, corridors=corridors,
-                    robots=robots, events=events)
+                    robots=robots, events=events, agents=agents, agent_log=agent_log[-60:], holds=holds, failures=failures,
+                    mode=mode)
 
     # ── HTTP ────────────────────────────────────────────────────────────
     def handler(self):

@@ -312,6 +312,33 @@ const pill = (t, c) => `<span class="pill p-${c}">${esc(t)}</span>`;
 const TASK_PILL = {QUEUED: ["대기", "mute"], ASSIGNED: ["배정", "info"], RUNNING: ["진행", "warn"], RETRY_PENDING: ["재시도", "bad"], COMPLETED: ["완료", "ok"], FAILED: ["실패", "bad"], CANCELED: ["취소", "mute"]};
 const RETRY_KO = {reobserve: "재관측", grasp: "집기", motion: "팔 동작", place: "놓기", dock: "정차", reroute: "통로 변경"};
 const STEP_KO = {LOAD: "싣는 중", LOADED: "실림", TRANSPORT: "운송 중", UNLOAD: "내려놓는 중", DONE: "선반에 놓임"};
+// Agent: 제안 종류·결정·상태의 한글 이름과 색
+const ACTION_KO = {PREFER_CANDIDATE: "집기 후보 선호", REQUEST_HOLD: "보류 요청", NO_ACTION: "조치 없음", REQUEST_RESUME_REVIEW: "재검토 요청"};
+const DECISION_PILL = {RECORDED_ONLY: ["기록만", "info"], ACCEPTED: ["반영", "ok"], REJECTED: ["거절", "bad"]};
+const REASONING_PILL = {IDLE: ["대기", "mute"], REASONING: ["추론 중", "warn"], VALIDATING: ["검증 대기", "warn"], ACCEPTED: ["수락됨", "ok"],
+  REJECTED: ["거절됨", "bad"], FALLBACK: ["출력 버림", "bad"], DISABLED: ["꺼짐", "mute"]};
+const RECEIVE_PILL = {ACTIVE: ["수신 중", "ok"], QUARANTINED: ["격리", "bad"], RECOVERY_SHADOW: ["복귀 시험", "warn"], UNKNOWN: ["알 수 없음", "mute"]};
+const REASON_KO = {BEST_PROBABILITY: "성공 확률이 가장 높다", GRASP_UNLIKELY: "모든 후보의 성공 확률이 낮다", BATTERY_LOW: "저전력",
+  LOAD_UNCONFIRMED: "적재 미확인", NOTHING_TO_DO: "할 일 없음", MODE_RECORD_ONLY: "ADVISORY: 기록만", OK: "통과"};
+const HOLD_PILL = {HOLD_PENDING: ["정지 확인 중", "warn"], HELD: ["보류", "warn"], RECHECK: ["재판정", "warn"], RELEASED: ["풀림", "ok"], FAILED_ISOLATED: ["실패·격리", "bad"]};
+const agentName = id => id === "agent_central" ? "중앙 Agent" : id.replace("agent_", "") + " Agent";
+const agentIcon = id => id === "agent_central" ? "C" : id.replace("agent_robot_", "R");
+function agentText(e) {
+  const k = e.kind;
+  if (k === "agent_plan") return `중앙 계획 ${e.plan_id}: ${(e.tasks || []).map(t => t + " → " + ((e.destinations || {})[t] || "?")).join(", ")}${e.same_as_rule === false ? " (규칙과 다름)" : e.same_as_rule ? " (규칙과 같음)" : ""} — ${e.explanation || ""}`;
+  if (k === "agent_proposal") {
+    const prob = e.probabilities ? " · 확률 " + Object.entries(e.probabilities).map(([c, p]) => c + " " + Number(p).toFixed(2)).join(", ") : "";
+    const cand = e.candidate_id ? ` 후보 ${e.candidate_id}${e.same_as_default === false ? "(기본과 다름)" : ""}` : "";
+    return `${ACTION_KO[e.action] || e.action} ${e.task_id || ""}${cand} — ${REASON_KO[e.proposal_reason] || e.proposal_reason || ""}${e.explanation ? ": " + e.explanation : ""}${prob}${e.hold_id ? " · 접수 " + e.hold_id : ""}`;
+  }
+  if (k === "agent_advice_outcome") return `계획 결과 ${e.task_id}: 권고 ${e.advised} / 실제 ${e.actual} (${e.match ? "일치" : "다름"})`;
+  if (k === "agent_quarantined") return `격리: ${e.reason || e.reason_code || ""}${e.detail ? " — " + e.detail : ""}`;
+  if (k === "agent_session") return `세션 시작 ${e.session}${e.previous ? " (이전 " + e.previous + ")" : ""}`;
+  if (k === "agent_mode") return `운영 모드 ${e.mode} (${(e.agents || []).join(", ")})`;
+  if (k === "candidate_preference") return `[시험용] 후보 선호 반영 판단 ${e.task_id || ""}: ${e.result || e.status || ""} ${e.candidate_id || ""}`;
+  if (k === "grasp_result") return `[시험용] 집기 결과 ${e.task_id}: ${e.ok ? "성공" : "실패"} (요청 ${e.requested || "-"}, 사용 ${e.used || "-"})`;
+  return k;
+}
 const mmss = s => { const m = Math.floor(s / 60); return String(m).padStart(2, "0") + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
 
 function renderUI() {
@@ -322,7 +349,9 @@ function renderUI() {
   const T = state.tasks, count = s => T.filter(t => t.state === s).length;
   const slots = Object.values(layout.teams).reduce((n, team) => n + team.slots.length * SHELF_LATERAL.length, 0);
   const failed = count("FAILED"), blocked = state.corridors.filter(c => c.state === "BLOCKED_UNKNOWN").length;
-  $("#sys").textContent = failed || blocked ? "확인 필요" : "정상 운영"; $("#sysDot").style.background = failed || blocked ? "var(--bad)" : "var(--ok)";
+  const safeStop = state.mode && state.mode.safe_stop, activeHolds = (state.holds || []).filter(h => ["HOLD_PENDING", "HELD", "RECHECK"].includes(h.state)).length;
+  $("#sys").textContent = safeStop ? "전체 정지" : failed || blocked ? "확인 필요" : activeHolds ? `보류 ${activeHolds}건` : "정상 운영";
+  $("#sysDot").style.background = safeStop || failed || blocked ? "var(--bad)" : activeHolds ? "var(--warn)" : "var(--ok)";
   $("#clock").textContent = "시뮬레이션 " + mmss(state.sim_time);
   $("#kpis").innerHTML = [["대기", count("QUEUED"), "입고됐고 아직 싣지 않음"], ["진행", count("ASSIGNED") + count("RUNNING"), "배정 · 싣기 · 운송 · 내려놓기"],
     ["완료", count("COMPLETED"), "선반에 놓인 것이 확인됨"], ["실패", failed, failed ? "사람이 확인해야 한다" : "없음"], ["선반 재고", count("COMPLETED"), `자리 ${slots}곳 중`]]
@@ -339,7 +368,8 @@ function renderUI() {
   renderList();
 }
 function renderList() {
-  const T = state.tasks, tabs = [["tasks", "작업", T.length], ["robots", "로봇", state.robots.filter(r => r.localized).length], ["stock", "선반", T.filter(t => t.state === "COMPLETED").length], ["log", "기록", state.events.length]];
+  const T = state.tasks, tabs = [["tasks", "작업", T.length], ["robots", "로봇", state.robots.filter(r => r.localized).length], ["stock", "선반", T.filter(t => t.state === "COMPLETED").length], ["agent", "Agent", (state.agent_log || []).filter(e => e.kind === "agent_plan" || e.kind === "agent_proposal").length],
+    ["holds", "보류", (state.holds || []).filter(h => ["HOLD_PENDING", "HELD", "RECHECK"].includes(h.state)).length], ["log", "기록", state.events.length]];
   $("#tabs").innerHTML = tabs.map(([k, n, c]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${n}<span>${c}</span></button>`).join("");
   let rows = "";
   if (tab === "tasks") rows = T.slice().reverse().map(t => { const [label, cls] = TASK_PILL[t.state] || [t.state, "mute"];
@@ -352,6 +382,26 @@ function renderList() {
   else if (tab === "stock") { const all = []; for (const team of Object.values(layout.teams)) for (const rack of team.slots) for (let i = 0; i < SHELF_LATERAL.length; i++) all.push(`${rack}/L2/${i}`);
     rows = all.map(id => { const done = T.find(t => t.destination === id && t.state === "COMPLETED"), res = T.find(t => t.destination === id && t.state !== "COMPLETED");
       return `<div class="row"><div class="t"><b>${esc(id)}</b><small>${done ? esc(done.object) + " · " + esc(done.id) : res ? "예약: " + esc(res.id) + " (" + esc(res.object) + ")" : "비어 있음"}</small></div>${pill(done ? "재고" : res ? (res.state === "FAILED" ? "예약 유지(실패)" : "예약") : "빈 자리", done ? "ok" : res ? (res.state === "FAILED" ? "bad" : "warn") : "mute")}</div>`; }).join(""); }
+  else if (tab === "agent") {
+    const mode = state.mode ? state.mode.agent_mode : "";
+    const head = `<div class="row"><div class="t"><b>운영 모드 ${esc(mode || "알 수 없음")}</b><small>${mode === "ADVISORY" ? "Agent의 계획·제안은 검증하고 기록만 한다. 실행은 규칙대로" : mode === "OFF" ? "Agent 창구가 꺼져 있다" : ""}</small></div></div>`;
+    const agents = (state.agents || []).map(a => { const [rl, rc] = REASONING_PILL[a.state] || [a.state || "상태 없음", "mute"], rv = a.receive || {}, [vl, vc] = RECEIVE_PILL[rv.state] || ["수신 상태 없음", "mute"];
+      return `<div class="row"><span class="ico" style="background:${a.id === "agent_central" ? "#6b5bd6" : "#4b8f8c"}">${esc(agentIcon(a.id))}</span>
+        <div class="t"><b>${esc(agentName(a.id))}</b><small>${esc(a.model || "모델 정보 없음")}${a.latency != null ? " · 추론 " + a.latency + "초" : ""}${a.plans_sent != null ? " · 낸 것 " + a.plans_sent + "건" : ""}${a.discarded ? " · 버린 출력 " + a.discarded + "건" : ""}${rv.violations ? " · 위반 " + rv.violations + "건" : ""}${a.last_error ? " · " + esc(a.last_error) : ""}</small></div>
+        ${pill(rl, rc)}${pill(vl, vc)}</div>`; }).join("");
+    const log = (state.agent_log || []).slice().reverse().map(e => { const t = new Date(e.wall_time * 1000).toLocaleTimeString("ko-KR", {hour12: false});
+      const [dl, dc] = DECISION_PILL[e.decision] || [e.kind === "agent_quarantined" ? "격리" : "", e.kind === "agent_quarantined" ? "bad" : "mute"];
+      const why = e.decision === "REJECTED" ? ` · 거절 사유 ${e.reason}${e.detail ? " (" + e.detail + ")" : ""}` : "";
+      return `<div class="row"><span class="n">${t}</span><div class="t"><b style="font-size:11px">${esc(agentName(e.agent || "agent_central"))}</b><small style="color:var(--ink);white-space:normal">${esc(agentText(e) + why)}</small></div>${dl ? pill(dl, dc) : ""}</div>`; }).join("");
+    rows = head + (agents || `<div class="empty">Agent 상태를 받지 못했다(Agent가 떠 있지 않다)</div>`) + `<div class="row"><div class="t"><b>계획 · 제안 · 결정</b><small>최근 것이 위. 작업 관리의 기록 파일에서 읽는다</small></div></div>` + (log || `<div class="empty">아직 없다</div>`);
+  }
+  else if (tab === "holds") {
+    const H = (state.holds || []).slice().reverse().map(h => { const [hl, hc] = HOLD_PILL[h.state] || [h.state, "mute"];
+      return `<div class="row"><div class="t"><b>${esc(h.id)} · ${esc(h.reason)}</b><small style="white-space:normal">${esc(h.detail)} · 로봇 ${esc(h.robots.join(", ") || "-")}${h.station ? " · 입고 지점 " + esc(h.station) : ""} · 정지 ${h.stop === "CONFIRMED" ? "확인" : h.stop === "NOT_CONFIRMED" ? "미확인" : "-"} · 재판정 ${h.recheck}${h.limit ? "/" + h.limit : ""}${h.failure ? " · 사건 " + esc(h.failure) : ""}</small></div>${pill(hl, hc)}</div>`; }).join("");
+    const F = (state.failures || []).slice().reverse().map(f => `<div class="row"><div class="t"><b>${esc(f.id)} · ${esc(f.cause)}</b><small style="white-space:normal">${esc(f.detail)} · 작업 ${esc(f.tasks.join(", ") || "-")} · 물체 ${esc(f.objects)} · 후속 ${esc(f.follow_up)} · 사후 조치: ${esc(f.post_action)}</small></div>${pill("사후 검토", "bad")}</div>`).join("");
+    rows = (state.mode && state.mode.safe_stop ? `<div class="row"><div class="t"><b>전체 정지 중</b><small>${esc(state.mode.reason)}</small></div>${pill("SAFE_STOP", "bad")}</div>` : "")
+      + (H || `<div class="empty">보류 없음</div>`) + (F ? `<div class="row"><div class="t"><b>실패 사건(사후 검토 알림)</b></div></div>` + F : "");
+  }
   else rows = state.events.slice().reverse().map(e => { const t = new Date(e.wall_time * 1000).toLocaleTimeString("ko-KR", {hour12: false});
     const text = e.kind === "task" ? `${e.task_id} ${e.object} → ${e.state} ${e.step || ""}${e.message ? " — " + e.message : ""}` : e.kind === "corridor" ? `통로 ${e.corridor} → ${e.state}${e.owner ? " (" + e.owner + ", " + e.grant + ")" : ""}`
       : e.kind === "receipt" ? `입고 사건 ${e.receipt} (${e.object}, ${e.station}) → ${e.task_id} 등록` : e.kind === "inventory" ? `재고 갱신: ${e.slot} ← ${e.object}` : e.kind === "trip_done" ? `회차 끝 (${e.returned_to === "home" ? "대기 위치로 복귀" : "입고 도크로 복귀"})`

@@ -35,6 +35,111 @@ colcon build
 
 모든 스크립트는 `scripts/env.sh`를 불러 ROS 환경, 빌드 결과(`install/`), 전용 도메인(`ROS_DOMAIN_ID=77`), Gazebo 파티션(`tandem_stow`), 통신 계층(Cyclone DDS, `config/cyclonedds.xml`)을 설정합니다. 그래서 다른 ROS 실행과 섞이지 않습니다.
 
+## 실행 절차 (처음부터 진행 현황 확인까지)
+
+Windows의 PowerShell이나 터미널에서 WSL 안으로 들어가 실행합니다.
+
+**1. WSL로 들어가 작업 폴더로 이동**
+
+```powershell
+wsl -d ubuntu-24.04
+```
+
+```bash
+cd ~/tandem_stow_ws
+```
+
+**2. 빌드** (처음 한 번, 또는 소스를 바꾼 뒤)
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build
+```
+
+**3. 운송 시연 실행** (상자 2개, 중앙 Agent와 로봇별 Agent 포함)
+
+```bash
+TS_AGENT_MODE=ADVISORY scripts/demo_ops.sh --headless 2
+```
+
+시뮬레이션이 뜨는 데 2~3분, 운송이 끝나기까지 약 10분 걸립니다. 진행 상황이 이 창에 한 줄씩 나오고, 끝나면 `종합: 통과` 또는 `종합: 실패`로 판정한 뒤 시뮬레이션을 스스로 끕니다.
+
+**4. 관제 화면 보기**
+
+시연이 도는 동안 Windows 브라우저에서 http://localhost:8765/ 를 엽니다. 창고 3D 화면과 작업 진행 단계, 통로 상태가 보이고, 오른쪽 아래 목록에 탭이 있습니다.
+
+| 탭 | 내용 |
+|---|---|
+| 작업 | 작업마다 상태와 단계 |
+| 로봇 | 위치, 배터리, 지금 하는 일 |
+| 선반 | 목적지 자리마다 재고·예약 |
+| Agent | 운영 모드, Agent별 추론 상태(모델, 추론 시간, 낸 것)와 작업 관리의 수신 상태(수신 중·격리), 중앙 계획과 로봇별 제안(무엇을 왜 냈는지, 후보별 성공 확률)과 작업 관리의 판정(기록만·거절·반영) |
+| 보류 | 보류의 상태(정지 확인 중·보류·재판정·풀림·실패·격리)와 실패 사건(사후 검토 알림), 전체 정지 여부 |
+| 기록 | 작업 관리 기록 파일의 최근 80줄 |
+
+화면은 읽기 전용입니다. 위의 머리에는 운영 상태(정상 운영, 보류 N건, 확인 필요, 전체 정지)가 나옵니다.
+
+**5. 명령으로 상태 보기** (시연이 도는 동안, 새 WSL 창에서)
+
+새 창에서는 먼저 환경을 불러옵니다.
+
+```bash
+cd ~/tandem_stow_ws && source scripts/env.sh
+```
+
+| 보고 싶은 것 | 명령 |
+|---|---|
+| 작업 목록과 상태 | `ros2 topic echo --once /fleet/tasks` |
+| 통로 상태 | `ros2 topic echo --once /fleet/corridors` |
+| 보류(HOLD_PENDING·HELD·RECHECK·RELEASED·FAILED_ISOLATED) | `ros2 topic echo --once /fleet/holds` |
+| 실패 사건(사후 검토 알림) | `ros2 topic echo --once /fleet/failures/history` |
+| 운영 모드와 전체 정지 여부 | `ros2 topic echo --once /fleet/mode` |
+| 로봇의 구동 상태(정지 확인, 잠금 주체) | `ros2 topic echo --once /robot_2/actuation_state` |
+| 운송 로봇 적재함 | `ros2 topic echo --once /robot_2/load_state` |
+| 작업 기록(사건 이력) | `tail -f log/ops_ledger.jsonl` |
+| 작업 관리의 영속 상태(재시작 때 되살리는 파일) | `python3 -m json.tool log/ops_ledger_state.json \| less` |
+| 작업 관리 로그 | `tail -f log/task_manager.log` |
+
+**6. 운영자 요청 해 보기** (선택, 시연이 도는 동안)
+
+```bash
+# 팀 보류: 주행을 세운다(진행 중인 팔 동작은 끝까지 한다)
+ros2 service call /fleet/holds/request ts_interfaces/srv/RequestHold "{team_id: team_1, reason: 확인}"
+# 재검토 요청: 실제 정지·적재 일치를 확인한 뒤에만 풀린다(hold_id는 위 응답에 나온다)
+ros2 service call /fleet/holds/resume_review ts_interfaces/srv/RequestResumeReview "{hold_id: hold-0001}"
+# 대기 작업 취소(실행 중인 작업은 거절한다)
+ros2 service call /fleet/tasks/cancel ts_interfaces/srv/CancelTask "{task_id: task-0002, reason: 확인}"
+# 전체 정지: 다시 띄울 때까지 풀리지 않는다
+ros2 service call /fleet/safe_stop/request ts_interfaces/srv/RequestSafeStop "{request_id: op-1, reason: 확인}"
+```
+
+**7. 시뮬레이션 없이 확인할 수 있는 것**
+
+```bash
+source scripts/env.sh
+for d in src/*/test; do python3 -m pytest -q "$d"; done   # 단위 시험
+scripts/demo_agent.sh                                     # Agent 통합 점검 21가지 (약 7분)
+```
+
+**8. 기능별 시연** (각 10분 안팎)
+
+```bash
+scripts/demo_recovery.sh --headless load-lost   # 운송 중 적재 이탈 → 보류 → 실패 사건으로 격리
+scripts/demo_recovery.sh --headless exhaust     # 복구 예산 소진 → 입고 지점 격리
+scripts/demo_recovery.sh --headless retry       # 헛집기·막힌 통로에서 복구
+scripts/demo_anomaly.sh --headless              # 제어 이상 탐지 (약 16분)
+```
+
+**9. 정리**
+
+시연은 끝나면 시뮬레이션을 스스로 끕니다. 중간에 멈췄거나 `TS_KEEP_SIM=1`로 띄워 두었다면 직접 정리합니다.
+
+```bash
+scripts/sim_stop.sh
+```
+
+작업 관리는 `log/ops_ledger_state.json`이 있으면 이전 상태를 되살립니다. 시연 스크립트는 시작할 때 이 파일을 지우지만, 작업 관리를 직접 띄울 때 처음 상태로 시작하려면 이 파일을 지우거나 `-p restore:=false`를 줍니다.
+
 ## 실행
 
 전체 흐름을 보려면 작업 관리 시연을 실행합니다.
@@ -125,7 +230,8 @@ src/
   ts_docking        정밀 정차 액션 서버: 라이다로 작업대 앞면을 보고 목표 자세에 정차 (C++)
   ts_manipulation   (C) 조작 액션 서버: MoveIt으로 UR5e·집게 제어 (C++)
   ts_perception     깊이 영상에서 상자·적재함 위치 찾기, 집게 상태 감시, 컬러 영상에서 상자·로봇·사람 인식 (Python, YOLO11n ONNX)
-  ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 관제 화면 중계 (Python)
+  ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 보류·실패 사건·격리,
+                    입력 상식 검사, 실행 원장과 재시작 복원, 관제 화면 중계 (Python)
   ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
   ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
   ts_eta_ml         이동시간 예측: 주행 구간의 예상 소요 시간, 참고값 (Python, 선형식 + XGBoost)
@@ -133,7 +239,7 @@ src/
   ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값. 집기 후보 묶음 게시 (Python, XGBoost)
   ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출. 로봇별 Agent: 자기 로봇의 집기 후보 선호·보류 요청을 제안 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF
-config/             Nav2 설정 (nav2_a200.yaml)
+config/             Nav2 설정(nav2_a200.yaml), 통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml)
 maps/               점유 지도 (pgm/yaml)
 worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성
 dashboard/          관제 화면 (index.html)
@@ -168,8 +274,9 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 
 - Gazebo 서버의 메모리가 실행 내내 늡니다. WSL의 GPU 렌더링 경로에서 생기는 문제라 줄이기만 했고 없애지 못했습니다.
 - 제어 이상 탐지는 NVIDIA 어댑터에서만 평가 기준을 통과합니다. 바퀴 미끄러짐은 탐지가 느립니다(약 18초).
-- 보류된 입고 지점, `BLOCKED_UNKNOWN` 통로, 적재 이탈로 걸린 보호 잠금은 자동으로 풀리지 않습니다(사람이 확인하고 해제하는 절차가 아직 없음).
-- 작업 기록 파일은 쓰기만 하며, 재시작하면 이전 상태를 이어받지 않습니다.
+- 실패 사건으로 격리된 로봇·입고 지점·물품, `BLOCKED_UNKNOWN` 통로, 전체 정지, 적재 이탈·재시작으로 걸린 구동 잠금은 자동으로 풀리지 않습니다(사람이 확인하고 해제하는 절차가 아직 없음). 지금은 상태 파일을 지우고 다시 띄워야 풀립니다.
+- 작업 관리는 재시작하면 상태 파일로 되살아나지만, 일하던 중이었던 팀은 이어 가지 않고 격리합니다([docs/ledger.md](docs/ledger.md)). 실행기·조작 서버는 아직 실행 ID로 중복을 막지 않습니다.
+- 운영자 서비스(보류·재검토·취소·전체 정지)와 구동 잠금 서비스는 같은 ROS 도메인의 누구나 부를 수 있습니다(보안 2단계, [docs/auth-design.md](docs/auth-design.md)).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
 - 시뮬레이션 전용입니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
 
