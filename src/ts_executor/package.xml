@@ -14,6 +14,7 @@
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>ts_interfaces</depend>
+  <depend>rosgraph_msgs</depend>
   <depend>nlohmann-json-dev</depend>
 
   <exec_depend>launch</exec_depend>

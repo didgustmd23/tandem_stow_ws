@@ -29,10 +29,18 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--page);color:var(--ink);font:13px/1.45 var(--sans)}
-.camdock{position:fixed;right:14px;top:104px;width:300px;max-height:calc(100vh - 420px);overflow:auto;display:flex;flex-direction:column;gap:8px;z-index:4}
+/* 카메라 창: 왼쪽·아래 가장자리를 끌어 크기를 바꾼다(--camw 카드 폭, --camh 목록 높이, 브라우저에 기억). 두 번 누르면 기본 크기 */
+.camdock{position:fixed;right:14px;top:104px;width:var(--camw,315px);display:flex;flex-direction:column;gap:8px;z-index:4}
+.camdock.wide{width:calc(var(--camw,315px) * 2)}
+#camCards{display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-height:var(--camh,calc(100vh - 470px));overflow:auto}
+.camgrip{position:absolute;left:-6px;top:0;bottom:0;width:10px;cursor:ew-resize;border-radius:5px;z-index:1}
+.camgrip.b{left:0;right:0;top:auto;bottom:-6px;width:auto;height:10px;cursor:ns-resize}
+.camgrip.c{left:-6px;top:auto;bottom:-6px;width:16px;height:16px;cursor:nesw-resize;z-index:2}
+.camgrip:hover,.camgrip.on{background:color-mix(in srgb,var(--acc) 35%,transparent)}
+.camhead b,.camhead button{white-space:nowrap}
 .camhead{display:flex;align-items:center;gap:6px;padding:7px 10px;font-size:12.5px}
 .camhead select,.camctl button,.camhead button{border:1px solid var(--line);border-radius:7px;background:var(--soft);color:var(--ink);font:inherit;font-size:11.5px;padding:3px 6px}
-.camcard{padding:8px;font-size:12px}.camcard.big{width:600px;align-self:flex-end}
+.camcard{padding:8px;font-size:12px;width:100%;flex:none}.camdock.wide .camcard:not(.big){width:var(--camw,315px)}
 .camtop{display:flex;align-items:center;gap:6px;margin-bottom:6px}.camtop i{width:9px;height:9px;border-radius:3px;flex:none}
 .camtop em{font-style:normal;color:var(--mute);margin-left:auto;font-family:var(--mono);font-size:11px}
 .camimg{position:relative;border-radius:8px;overflow:hidden;background:#000;min-height:60px}
@@ -142,7 +150,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 <div class="camdock" id="camdock">
   <div class="card camhead"><b>카메라</b><select id="camAdd" title="카메라 추가"><option value="">+ 추가</option></select>
     <span style="flex:1"></span><button id="camFold" title="카메라 창 접기·펴기">접기</button></div>
-  <div id="camCards" style="display:flex;flex-direction:column;gap:8px"></div>
+  <div id="camCards"></div>
+  <div class="camgrip" data-g="w" title="끌어서 폭 조절 · 두 번 누르면 기본 크기"></div><div class="camgrip b" data-g="h" title="끌어서 높이 조절 · 두 번 누르면 기본 크기"></div><div class="camgrip c" data-g="wh" title="끌어서 크기 조절 · 두 번 누르면 기본 크기"></div>
 </div>
 <div class="cpop" id="cpop">
   <h4 id="cpTitle">통로</h4>
@@ -159,6 +168,7 @@ button{font:inherit;color:inherit;cursor:pointer}
   <button data-a="home" title="처음 시점(전체 보기)">⌂</button><hr>
   <button class="f" data-f="robot_1" title="robot_1(조작 로봇)을 따라간다. 다시 누르면 해제">R1</button><button class="f" data-f="robot_2" title="robot_2(운송 로봇)을 따라간다. 다시 누르면 해제">R2</button><hr>
   <button class="v on" data-v="iso">3D</button><button class="v" data-v="side">측면</button><button class="v" data-v="top">상단</button><button class="v" data-v="plan">평면</button><hr>
+  <button class="v" id="lidarBtn" title="라이다 점 켜기·끄기. 끄면 중계 노드가 라이다를 구독하지 않고 보내지도 않는다">라이다</button>
   <button class="v" id="lookBtn" title="테마(화면 색·조명)와 스킨(로봇 모양)">모양</button>
 </div>
 <div class="spop card" id="spop">
@@ -504,7 +514,7 @@ async function initLook() {
 }
 
 /* ───────── 겹쳐 보기: 자취·라이다 점·경보 ───────── */
-const overlays = {trails: true, lidar: true, alarms: true};
+const overlays = {trails: true, lidar: false, alarms: true};      // 라이다는 기본 꺼짐(켜면 중계 노드가 라이다를 구독한다)
 const TRAIL_S = 120, trails = {};                // 로봇 -> {pts: [[x, y, 시각]], mesh, built}
 function ribbonGeometry(pts, hw, colors) {        // 바닥의 띠(2점 이상). colors: 점마다 [r, g, b](없으면 단색)
   const pos = [], col = [], idx = [];
@@ -583,13 +593,20 @@ function updateAlarm(rid, g, now) {
   const s = .5 + .5 * Math.sin(now * (lv === 2 ? 7 : 4));
   ring.material.color.set(lv === 2 ? 0xff3b4a : 0xffa320); ring.material.opacity = .35 + .55 * s; ring.scale.setScalar(1 + .18 * s);
 }
+function setOverlay(k, on) {
+  overlays[k] = on; pref("ts_ov_" + k, on ? "1" : "0");
+  $("#ov" + k[0].toUpperCase() + k.slice(1)).checked = on;
+  if (k === "lidar") { $("#lidarBtn").classList.toggle("on", on); if (!on) scanData = {}; }
+}
 function initOverlays() {
   for (const k of Object.keys(overlays)) {
-    const v = pref("ts_ov_" + k); if (v !== null) overlays[k] = v === "1";
+    const v = pref("ts_ov_" + k);
     const el = $("#ov" + k[0].toUpperCase() + k.slice(1));
-    el.checked = overlays[k];
-    el.addEventListener("change", () => { overlays[k] = el.checked; pref("ts_ov_" + k, el.checked ? "1" : "0"); });
+    setOverlay(k, v !== null ? v === "1" : overlays[k]);
+    el.addEventListener("change", () => setOverlay(k, el.checked));
   }
+  // 라이다 단추: 끄면 화면이 라이다를 묻지 않으므로 중계 노드도 3초 뒤 구독을 끊고 아무것도 보내지 않는다
+  $("#lidarBtn").addEventListener("click", () => setOverlay("lidar", !overlays.lidar));
   pollScan();
 }
 
@@ -631,7 +648,7 @@ function openCamera(robot, cam, kind = "color", overlay = true) {
   el.querySelector(".camctl").addEventListener("click", e => {
     const k = e.target.dataset.k; if (!k) return;
     if (k === "x") return closeCamera(key);
-    if (k === "big") { card.big = !card.big; el.classList.toggle("big", card.big); }
+    if (k === "big") { card.big = !card.big; el.classList.toggle("big", card.big); fitDock(); }
     if (k === "ov") card.overlay = !card.overlay;
     if (k === "color" || k === "depth") { if (k === "depth" && !(camOf(robot, cam) || {}).depth) return; card.kind = k; setFeed(card); }
     paintCard(card); saveCams();
@@ -656,7 +673,34 @@ function closeCamera(key) {
   card.img.src = "";                             // 연결을 끊으면 중계 노드가 몇 초 뒤 구독을 놓는다
   card.el.remove();
   if (card.cone) card.cone.parent.remove(card.cone);
-  delete camCards[key]; saveCams();
+  delete camCards[key]; saveCams(); fitDock();
+}
+/* 크게 본 카드가 있으면 창 폭을 두 배로(목록이 스크롤 상자라 카드가 창 밖으로 나가면 잘린다) */
+function fitDock() { $("#camdock").classList.toggle("wide", Object.values(camCards).some(c => c.big)); }
+function setCamSize(w, h) {
+  const dock = $("#camdock");
+  if (w) dock.style.setProperty("--camw", `${w}px`); else dock.style.removeProperty("--camw");
+  if (h) dock.style.setProperty("--camh", `${h}px`); else dock.style.removeProperty("--camh");
+}
+function initCamResize() {
+  try { const [w, h] = JSON.parse(pref("ts_cam_size") || "[]"); setCamSize(w, h); } catch (e) { /* 저장된 크기가 없다 */ }
+  const dock = $("#camdock"), list = $("#camCards");
+  dock.querySelectorAll(".camgrip").forEach(g => {
+    g.addEventListener("pointerdown", e => {
+      e.preventDefault(); g.setPointerCapture(e.pointerId); g.classList.add("on");
+      const mode = g.dataset.g, x0 = e.clientX, y0 = e.clientY, k = dock.classList.contains("wide") ? 2 : 1;
+      const w0 = dock.getBoundingClientRect().width / k, h0 = list.getBoundingClientRect().height;
+      let w = parseFloat(dock.style.getPropertyValue("--camw")) || null, h = parseFloat(dock.style.getPropertyValue("--camh")) || null;
+      const move = ev => {
+        if (mode.includes("w")) w = Math.round(Math.min(Math.max(w0 + (x0 - ev.clientX) / k, 220), (innerWidth - 60) / k));
+        if (mode.includes("h")) h = Math.round(Math.min(Math.max(h0 + ev.clientY - y0, 120), innerHeight - 170));
+        setCamSize(w, h);
+      };
+      const up = () => { g.classList.remove("on"); g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up); pref("ts_cam_size", JSON.stringify([w, h])); };
+      g.addEventListener("pointermove", move); g.addEventListener("pointerup", up);
+    });
+    g.addEventListener("dblclick", () => { setCamSize(null, null); pref("ts_cam_size", "[]"); });
+  });
 }
 // 겹쳐 그리기와 주기·지연: 카드마다 0.3초마다 묻는다
 async function pollOverlays() {
@@ -710,6 +754,7 @@ function updateCones() {
   }
 }
 function initCameras() {
+  initCamResize();
   $("#camAdd").addEventListener("change", e => { const [r, c] = e.target.value.split("/"); e.target.value = ""; if (r && c) openCamera(r, c); });
   $("#camFold").addEventListener("click", () => { const box = $("#camCards"), hide = box.style.display !== "none"; box.style.display = hide ? "none" : ""; $("#camFold").textContent = hide ? "펴기" : "접기"; });
   refreshCameras().then(() => {

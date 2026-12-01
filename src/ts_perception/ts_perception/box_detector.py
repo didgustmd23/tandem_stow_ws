@@ -2,7 +2,8 @@
 
 방법(학습 모델 없이 깊이만 사용):
   1. 카메라가 아래를 보고 있을 때, 깊이 영상에서 가장 넓게 나타나는 깊이를 받침면(작업대·적재함 바닥)으로 본다.
-  2. 받침면보다 일정 높이(기본 5~16 cm) 가까운 화소 덩어리 중 가장 큰 것을 상자 윗면으로 본다.
+  2. 받침면보다 일정 높이(기본 5~16 cm) 가까운 화소 덩어리마다 가장 흔한 깊이 ±2 cm만 남겨 윗면만 추리고,
+     상자처럼 생긴 것(긴 변/짧은 변 2.5 이하, 채움 0.6 이상) 가운데 가장 넓은 것을 상자 윗면으로 본다(select_top_mask).
   3. 덩어리 중심 화소와 깊이로 3D 점을 계산하고, 카메라 → 차체(base_link) 변환을 적용한다.
   4. 상자 중심 = 윗면 중심에서 (측정된 높이 / 2)만큼 아래.
 
@@ -59,6 +60,48 @@ def mask_shape(mask):
     # 화소 중심 사이의 거리로 잰 사각형이라 한 화소만큼 작다. 넓이는 화소 수와 맞추려고 한 화소씩 더한다
     fill = len(rows) / max((short + 1.0) * (long + 1.0), 1.0)
     return float(short + 1.0), float(long + 1.0), float(angle), float(min(fill, 1.0))
+
+
+def select_top_mask(depth, valid, plane, min_height, max_height, min_pixels, band=0.02, max_aspect=2.5, min_fill=0.6):
+    """받침면보다 min_height~max_height 솟은 화소 덩어리 가운데 상자 윗면으로 볼 것을 고른다.
+
+    덩어리마다 가장 흔한 깊이 ±band만 남겨 윗면만 추린다(높이가 다른 것—적재함 테두리, 옆 물체—를 떼어 낸다).
+    그 가운데 상자처럼 생긴 것(긴 변/짧은 변 ≤ max_aspect, 채움 비율 ≥ min_fill)을 먼저, 그다음 넓은 것을 고른다.
+    예전에는 가장 큰 덩어리를 그대로 써서, 적재함 위에서 테두리(바닥보다 6 cm 높다)까지 묶여 긴 변이 0.37 m로
+    나온 적이 있다(실제 0.10 m, 2026-12-02). 고를 것이 없으면 빈 마스크."""
+    band_mask = valid & (depth < plane - min_height) & (depth > plane - max_height)
+    if cv2 is None or not band_mask.any():
+        return band_mask
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(band_mask.astype(np.uint8), connectivity=8)
+    candidates = []
+    for i in range(1, count):
+        if stats[i, cv2.CC_STAT_AREA] < min_pixels:
+            continue
+        comp = labels == i
+        d = depth[comp]
+        edges = np.arange(d.min(), d.max() + 0.0051, 0.005)
+        if len(edges) < 2:
+            mode = float(d.min())
+        else:
+            hist, edges = np.histogram(d, bins=edges)
+            k = int(hist.argmax())
+            mode = float((edges[k] + edges[k + 1]) / 2.0)
+        top = comp & (np.abs(depth - mode) <= band)
+        n2, labels2, stats2, _ = cv2.connectedComponentsWithStats(top.astype(np.uint8), connectivity=8)
+        if n2 <= 1:
+            continue
+        j = 1 + int(stats2[1:, cv2.CC_STAT_AREA].argmax())
+        area = int(stats2[j, cv2.CC_STAT_AREA])
+        if area < min_pixels:
+            continue
+        piece = labels2 == j
+        shape = mask_shape(piece)
+        boxlike = shape is not None and shape[1] / max(shape[0], 1.0) <= max_aspect and shape[3] >= min_fill
+        candidates.append((boxlike, area, piece))
+    if not candidates:
+        return np.zeros_like(band_mask)
+    candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    return candidates[0][2]
 
 
 def fold_quarter(angle):
@@ -153,12 +196,8 @@ class BoxDetector(Node):
         k = int(hist.argmax())
         in_plane = valid & (depth >= edges[k] - 0.01) & (depth <= edges[k + 1] + 0.01)
         plane = float(np.median(depth[in_plane]))
-        mask = valid & (depth < plane - self.min_height) & (depth > plane - self.max_height)
-        if cv2 is not None and mask.any():
-            count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
-            if count > 1:
-                best = 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())
-                mask = labels == best
+        # 윗면만 추리고 상자처럼 생긴 덩어리를 고른다(적재함 테두리 등과 묶이지 않게)
+        mask = select_top_mask(depth, valid, plane, self.min_height, self.max_height, self.min_pixels)
         if mask.sum() < self.min_pixels:
             return self.skip(f'받침면({plane:.3f} m) 위에 상자로 볼 덩어리가 없음 (화소 {int(mask.sum())}개)')
 
