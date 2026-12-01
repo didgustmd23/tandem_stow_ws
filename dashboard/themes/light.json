@@ -1,0 +1,10 @@
+{
+  "label": "밝은",
+  "description": "기본. 밝은 바탕, 원래 색, 부드러운 그림자",
+  "ui": {"--bg": "#e8ecef", "--card": "#ffffff", "--line": "#e2e7eb", "--ink": "#17212b", "--mute": "#7d8a96", "--soft": "#f3f6f8",
+         "--page": "linear-gradient(#eef1f4,#dfe5ea)", "--sh": "0 2px 10px #1b2a3a14,0 0 0 1px #1b2a3a0a"},
+  "scene": {"background": null, "fog": null,
+            "hemi": {"sky": "#ffffff", "ground": "#d8d4cc", "intensity": 0.85},
+            "sun": {"color": "#ffffff", "intensity": 0.5}, "shadows": true, "toneMapping": false, "exposure": 1.0, "env": false},
+  "materials": {"kind": "lambert", "mono": null, "wire": null}
+}

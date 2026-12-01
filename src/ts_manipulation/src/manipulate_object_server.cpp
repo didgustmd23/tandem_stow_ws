@@ -134,7 +134,7 @@ public:
     gripper_holding_min_ = param<double>("gripper_holding_min", 0.05);
     gripper_holding_margin_ = param<double>("gripper_holding_margin", 0.004);
     inject_grasp_failures_ = param<int>("inject_grasp_failures", 0);   // 시험용: 처음 N번의 집기를 헛집기로 만든다
-    velocity_scale_ = param<double>("velocity_scale", 0.3);
+    velocity_scale_ = param<double>("velocity_scale", 0.3);     // 실행 파일 기본은 0.5(manipulation.launch.py)
     // 집기 후보 aligned: 상자가 집게 방향에서 이보다 덜 돌아가 있으면 고정 방향(fixed)과 같은 집기로 본다
     align_min_yaw_ = param<double>("align_min_yaw_deg", 5.0) * M_PI / 180.0;
     // lease(위 설명). false는 시험 하네스가 실행기 없이 이 서버를 직접 부를 때만(TS_REQUIRE_LEASE=false)

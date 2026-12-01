@@ -1,0 +1,88 @@
+<?xml version="1.0"?>
+<!-- 시뮬레이션 카메라: Clearpath의 카메라 정의(clearpath_sensors_description)를 쓰되 가까운 클립을 바꾼다.
+
+     왜: Clearpath의 RealSense 정의는 가까운 클립이 0.3 m로 박혀 있고(매개변수 아님), FLIR 정의는 0.5 m가 기본이며
+     생성기(robot.yaml)가 그 값을 넘겨주지 않는다. 손목 카메라는 관측·집기 때 상자가 0.1~0.4 m 앞에 있어 일부가
+     잘려 그려졌다. 실물 D435의 컬러 카메라에는 이런 제한이 없다(깊이는 약 0.1 m부터).
+     그래서 robot.yaml에서 카메라의 URDF 생성을 끄고(urdf_enabled: false, 영상 다리는 그대로) 여기서 만든다.
+     /opt/ros 아래의 시스템 파일은 고치지 않는다. 형상(링크·관절)은 Clearpath 정의를 그대로 쓴다. -->
+<robot xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <!-- RealSense: 형상은 Clearpath의 d435 정의, 가제보 센서 블록만 여기서(near를 매개변수로) -->
+  <xacro:macro name="ts_realsense" params="name parent_link *origin update_rate:=5 image_width:=320 image_height:=240 near:=0.1">
+    <xacro:include filename="$(find clearpath_sensors_description)/urdf/intel/d435.urdf.xacro"/>
+    <xacro:sensor_d435 name="${name}" parent="${parent_link}" use_nominal_extrinsics="$(arg is_sim)">
+      <xacro:insert_block name="origin"/>
+    </xacro:sensor_d435>
+    <gazebo reference="${name}_link">
+      <sensor name="${name}" type="rgbd_camera">
+        <camera>
+          <horizontal_fov>1.25</horizontal_fov>
+          <image>
+            <width>${image_width}</width>
+            <height>${image_height}</height>
+          </image>
+          <clip>
+            <near>${near}</near>
+            <far>100</far>
+          </clip>
+          <gz_frame_id>${name}_link</gz_frame_id>
+          <optical_frame_id>${name}_color_optical_frame</optical_frame_id>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>${update_rate}</update_rate>
+        <visualize>true</visualize>
+        <gz_frame_id>${name}_link</gz_frame_id>
+        <topic>$(arg namespace)/sensors/${name}</topic>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+
+  <!-- 팔에 묻힌 카메라: 바깥 몸체 없이 얇은 렌즈면만 두고 광학 중심을 링크 원점에 둔다(링크 +x를 본다).
+       자기 형상이 시야에 들어오지 않는다(렌즈 두께 1 mm < 가까운 클립). EyetoArm의 link_cam과 같은 방식이다.
+       토픽은 Clearpath FLIR 정의와 같게(<이름>/image) 두어 생성된 영상 다리를 그대로 쓴다 -->
+  <xacro:macro name="ts_embedded_camera" params="name parent_link *origin update_rate:=5 width:=720 height:=540 hfov:=1.0 near:=0.05">
+    <link name="${name}_link">
+      <visual>
+        <origin xyz="-0.0005 0 0" rpy="0 1.57079632679 0"/>
+        <geometry><cylinder radius="0.0042" length="0.001"/></geometry>
+        <material name="${name}_lens"><color rgba="0.08 0.25 0.45 1"/></material>
+      </visual>
+      <inertial>
+        <mass value="0.01"/>
+        <inertia ixx="0.000001" ixy="0" ixz="0" iyy="0.000001" iyz="0" izz="0.000001"/>
+      </inertial>
+    </link>
+    <joint name="${name}_joint" type="fixed">
+      <parent link="${parent_link}"/>
+      <child link="${name}_link"/>
+      <xacro:insert_block name="origin"/>
+    </joint>
+    <link name="${name}_color_optical_frame"/>
+    <joint name="${name}_optical_joint" type="fixed">
+      <parent link="${name}_link"/>
+      <child link="${name}_color_optical_frame"/>
+      <origin xyz="0 0 0" rpy="-1.5708 0 -1.5708"/>
+    </joint>
+    <gazebo reference="${name}_link">
+      <sensor name="${name}" type="camera">
+        <camera name="${name}">
+          <horizontal_fov>${hfov}</horizontal_fov>
+          <image>
+            <width>${width}</width>
+            <height>${height}</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>${near}</near>
+            <far>50</far>
+          </clip>
+          <gz_frame_id>${name}_color_optical_frame</gz_frame_id>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>${update_rate}</update_rate>
+        <topic>$(arg namespace)/sensors/${name}/image</topic>
+      </sensor>
+    </gazebo>
+  </xacro:macro>
+</robot>

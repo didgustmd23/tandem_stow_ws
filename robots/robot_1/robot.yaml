@@ -20,10 +20,11 @@ platform:
     - name: top_plate
       type: a200.top_plate
       model: pacs
-  # 집게의 물체 감지 센서(손바닥의 한 줄기 거리 센서). 표준 부품 목록에 없어 직접 넣었다.
+  # 덧붙이는 것: 집게의 물체 감지 센서(손바닥의 한 줄기 거리 센서, 표준 부품 목록에 없어 직접 넣었다)와
+  # 카메라 3대(가까운 클립을 정하려고 생성기 대신 여기서 만든다). extras.urdf.xacro가 둘을 묶는다
   extras:
     urdf:
-      path: /home/yhs/tandem_stow_ws/robots/robot_1/grip_sensor.urdf.xacro
+      path: /home/yhs/tandem_stow_ws/robots/robot_1/extras.urdf.xacro
     # 바퀴로 가는 길은 구동 게이트(ts_executor/drive_gate) 하나뿐이어야 한다(docs/auth-design.md 9.2·9.4절).
     # Clearpath 기본값은 원격 조종 입력(joy·rc·interactive marker)을 게이트 출력(cmd_vel)보다 높은 우선순위로 받아,
     # 그 토픽에 쓰면 인계 잠금을 건너뛰어 바퀴가 돌았다(시뮬레이션에서 확인). 모든 입력을 게이트 출력에 묶는다.
@@ -59,10 +60,13 @@ sensors:
   # 주기·해상도를 낮게 둔 이유: WSL의 GPU 경로에서는 카메라 한 장을 그리는 비용이 커서,
   # 기본값(30 Hz)으로 6대를 켜면 시뮬레이션이 실시간의 6%로 떨어진다.
   # 카메라 이름은 나열 순서대로 camera_0, camera_1, ... 이 된다. 장착 위치·방향은 개발 초깃값이다.
+  # 카메라의 형상·가제보 센서는 extras.urdf.xacro에서 만든다(urdf_enabled: false). Clearpath 정의는 가까운 클립이
+  # 0.3·0.5 m로 고정이라, 0.1~0.4 m 앞의 상자가 잘려 그려졌다. 영상 다리(launch_enabled)는 그대로 쓴다.
+  # 아래 parent·xyz·rpy는 extras.urdf.xacro와 같게 둔다(기록용)
   camera:
     # camera_0 — 차량 전면 RGB-D (Intel RealSense D435)
     - model: intel_realsense
-      urdf_enabled: true
+      urdf_enabled: false
       launch_enabled: true
       parent: front_bumper_mount
       xyz: [0.08, 0.07, 0.07]
@@ -77,19 +81,21 @@ sensors:
           enable_depth: true
           depth_module.depth_profile: 320,240,5
           pointcloud.enable: false
-    # camera_1 — 팔 상완(upper arm) RGB: 상완 바깥면에서 팔꿈치 쪽을 본다
+    # camera_1 — 팔 RGB: 상완의 팔꿈치 쪽, 관 가운데 줄의 집게 쪽 표면에 묻혀 집게를 정면으로 본다.
+    # 형상·센서는 extras.urdf.xacro의 ts_embedded_camera(몸체 없이 렌즈면만). 영상 다리는 FLIR 설정 그대로 쓴다.
+    # 예전 위치(상완 바깥에서 팔꿈치 쪽)는 접은·운반 자세에서 하늘만 찍혀 옮겼다(2026-12-02)
     - model: flir_blackfly
       ros_parameters:
         flir_blackfly:
           frame_rate: 5
-      urdf_enabled: true
+      urdf_enabled: false
       launch_enabled: true
       parent: arm_0_upper_arm_link
-      xyz: [-0.2125, 0.0, 0.26]   # 링크 표면에서 띄운다(0.20이면 렌즈가 상완 링크와 겹쳐 MoveIt이 항상 충돌로 판정)
-      rpy: [0.0, 0.0, 3.1416]
+      xyz: [-0.33, -0.0615, 0.135]
+      rpy: [1.5708, 0.0, -1.1345]
     # camera_2 — 집게 RGB-D (Intel RealSense D435): 손목 플랜지 옆에서 집게가 향하는 쪽을 본다
     - model: intel_realsense
-      urdf_enabled: true
+      urdf_enabled: false
       launch_enabled: true
       parent: arm_0_tool0
       xyz: [0.0, 0.075, 0.02]

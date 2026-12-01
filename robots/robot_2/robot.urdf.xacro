@@ -47,12 +47,6 @@
     <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.1415"/>
   </xacro:hokuyo_ust>
 
-  <!-- camera_0 -->
-  <xacro:include filename="$(find clearpath_sensors_description)/urdf/intel_realsense.urdf.xacro"/>
-  <xacro:intel_realsense name="camera_0" parent_link="front_bumper_mount" update_rate="5" image_height="240" image_width="320" model="d435">
-    <origin xyz="0.08 0.07 0.07" rpy="0.0 0.0 0.0"/>
-  </xacro:intel_realsense>
-
   <!-- imu_0 -->
   <xacro:include filename="$(find clearpath_sensors_description)/urdf/microstrain_imu.urdf.xacro"/>
   <xacro:microstrain_imu name="imu_0" parent_link="base_link" update_rate="100">
@@ -65,6 +59,6 @@
 
   <!-- Extras -->
 
-  <xacro:include filename="/home/yhs/tandem_stow_ws/robots/robot_2/tray.urdf.xacro"/>
+  <xacro:include filename="/home/yhs/tandem_stow_ws/robots/robot_2/extras.urdf.xacro"/>
 
 </robot>

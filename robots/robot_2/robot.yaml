@@ -22,7 +22,7 @@ platform:
       model: pacs
   extras:
     urdf:
-      path: /home/yhs/tandem_stow_ws/robots/robot_2/tray.urdf.xacro
+      path: /home/yhs/tandem_stow_ws/robots/robot_2/extras.urdf.xacro   # 적재함(tray.urdf.xacro)과 카메라
     # 바퀴로 가는 길은 구동 게이트 하나뿐이어야 한다. robot_1/robot.yaml의 같은 항목 참고
     ros_parameters:
       twist_mux:
@@ -34,9 +34,9 @@ sensors:
   # 기본값(30 Hz)으로 6대를 켜면 시뮬레이션이 실시간의 6%로 떨어진다.
   # 카메라 이름은 나열 순서대로 camera_0 이 된다. 장착 위치·방향은 개발 초깃값이다.
   camera:
-    # camera_0 — 차량 전면 RGB-D (Intel RealSense D435)
+    # camera_0 — 차량 전면 RGB-D (Intel RealSense D435). 형상·센서는 extras.urdf.xacro에서(가까운 클립 0.1 m)
     - model: intel_realsense
-      urdf_enabled: true
+      urdf_enabled: false
       launch_enabled: true
       parent: front_bumper_mount
       xyz: [0.08, 0.07, 0.07]

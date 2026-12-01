@@ -4,7 +4,16 @@
   GET /            관제 화면(dashboard/index.html)
   GET /api/state   지금 상태(JSON): 작업, 통로, 로봇 위치, 최근 기록, Agent(추론·수신 상태와 계획·제안·결정 기록),
                    보류·실패 사건·운영 모드, 로봇별 주행 예정 경로(Nav2)
-  GET /api/motion  움직임만(JSON, 화면이 20 Hz로 읽는다): 로봇 자세와 조작 로봇 팔·집게의 부품 자세, 보낸 시각
+  GET /api/motion  움직임만(JSON, 화면이 20 Hz로 읽는다): 로봇 자세, 조작 로봇 팔·집게의 부품 자세, 로봇마다 시각 요소가 있는
+                   모든 링크의 자세(base_footprint 기준, "실제 메시" 스킨용), 보낸 시각
+  GET /api/cameras 카메라 목록(로봇, 카메라, 장착 위치 이름, 해상도·초점거리, 깊이 영상이 있는가)
+  GET /camera/<로봇>/<카메라>/<color|depth>.mjpg  실시간 영상(MJPEG). 컬러는 카메라가 낸 JPEG를 그대로, 깊이는 색 지도로 바꿔
+                   JPEG로. 보는 사람이 있을 때만 구독하고, 없으면 5초 뒤 구독을 끊는다(시뮬레이션의 압축 부담을 줄인다)
+  GET /api/camera_overlay/<로봇>/<카메라>  영상 위에 겹쳐 그릴 인식 상자(픽셀 좌표)와 받는 주기·지연
+  GET /api/scan    로봇마다 2D 라이다 점(앞·뒤, 5 Hz로 솎음). base_footprint 기준 [x, y, z]. 1초 넘은 것은 뺀다
+  GET /api/model/<로봇>  링크별 시각 요소(robot_description을 읽어 만든다, urdf_visuals.py)
+  GET /mesh/<패키지>/<경로>  메시·텍스처 파일. 모델이 참조하는 패키지의 share 디렉터리 안에 있는 메시·이미지 파일만 내준다
+  GET /themes/<이름>.json, /api/themes  관제 화면 테마(dashboard/themes)
   GET /api/layout  현장 배치(JSON): 통로, 도크, 선반 자리 등(worlds/<world>.layout.yaml)
   GET /api/scene   창고 형상(JSON): 가제보에 보이는 상자 전부(worlds/<world>.scene.json)
 화면에서 바꿀 수 있는 것은 통로 가중치(폐쇄 포함) 하나다:
@@ -26,22 +35,29 @@
 """
 import json
 import math
+import re
 import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import rclpy
+from rclpy.serialization import deserialize_message
 import yaml
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Vector3Stamped
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import BatteryState
+from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image, LaserScan
+from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer
 
+from vision_msgs.msg import Detection2DArray
+
 from ts_interfaces.srv import SetCorridorWeight
+from ts_operations import urdf_visuals
 from ts_interfaces.msg import (AgentReasoningState, AgentReceiveState, CorridorState, CorridorStateList, FailureEventList,
                                GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode)
 
@@ -69,6 +85,14 @@ PLAN_STALE_S = 3.0          # 이보다 오래 새 계획이 없으면 주행이
 PLAN_STEP_M = 0.10          # 경로 점을 이 간격으로 솎는다
 CORRECTION_S = 0.5          # 위치 추정 보정을 나눠 반영하는 시간
 CORRECTION_MAX_M = 1.0      # 이보다 큰 보정은 재위치로 보고 바로 반영한다
+CAM_LINGER_S = 5.0                          # 마지막으로 보던 사람이 떠난 뒤 구독을 유지하는 시간
+DEPTH_RANGE = (0.2, 3.0)                    # 깊이 색 지도의 범위(m). 가까울수록 따뜻한 색
+DETECTION_MAX_AGE_S = 1.5                   # 이보다 오래된 인식 결과는 겹쳐 그리지 않는다
+SCAN_TOPICS = ('lidar2d_0', 'lidar2d_1')   # Clearpath 구성의 앞·뒤 2D 라이다
+SCAN_PERIOD_S = 0.2                         # 화면에 내는 주기(라이다는 약 8 Hz)
+SCAN_STEP = 3                               # 광선을 이만큼 건너뛰어 솎는다
+MESH_TYPES = {'.dae': 'model/vnd.collada+xml', '.stl': 'model/stl', '.obj': 'text/plain', '.glb': 'model/gltf-binary',
+              '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
 
 
 def yaw_of(q):
@@ -88,6 +112,7 @@ class DashboardBridge(Node):
         self.lock = threading.Lock()
         self.tasks, self.corridors = [], []
         self.robots = {}                       # 로봇 -> dict(team, role, home, amcl, odom_at_amcl, odom)
+        self.raw_seen = {}                     # (로봇, 메시지 크기 또는 종류) -> 마지막으로 해석한 시각
         latched = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(GroupTaskList, '/fleet/tasks', self.on_tasks, latched)
@@ -113,22 +138,42 @@ class DashboardBridge(Node):
                 self.create_subscription(PoseWithCovarianceStamped, f'/{robot}/amcl_pose',
                                          lambda m, r=robot: self.on_amcl(r, m), pose_qos)
                 self.create_subscription(Odometry, f'/{robot}/platform/odom/filtered',
-                                         lambda m, r=robot: self.on_odom(r, m), qos_profile_sensor_data)
-        # 조작 로봇의 TF(팔·집게 자세)와 모든 로봇의 주행 예정 경로
+                                         lambda d, r=robot: self.on_odom_raw(r, d), qos_profile_sensor_data, raw=True)
+        # 로봇마다 TF(팔·집게와 모든 링크의 자세)·모델(robot_description)과 주행 예정 경로
         self.tf = {}
+        self.models, self.model_links, self.mesh_pkgs, self.shares = {}, {}, set(), {}
         self.plans = {}                        # 로봇 -> (받은 벽시계 시각, [[x, y], ...])
+        self.scans = {}                        # (로봇, 라이다) -> (받은 시각, [[x, y, z], ...]) base_footprint 기준
+        # 카메라: 목록은 토픽 이름으로 찾고(5초마다), 영상은 보는 사람이 있을 때만 구독한다
+        self.cameras = {}                      # (로봇, 카메라) -> dict(label, depth, info)
+        self.parents = {}                      # 로봇 -> {자식 링크: 부모 링크}
+        self.feeds = {}                        # (로봇, 카메라, 종류) -> dict(sub, jpeg, seq, times, viewers, idle_since)
+        self.feed_cond = threading.Condition()
+        self.detections = {}                   # (로봇, 카메라) -> (받은 시각, [dict(x0, y0, x1, y1, label, score)])
+        self.box_pose, self.box_size = {}, {}  # 로봇 -> (받은 시각, 메시지)
         tf_static_qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        description_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for robot, r in self.robots.items():
             self.create_subscription(Path, f'/{robot}/plan', lambda m, rb=robot: self.on_plan(rb, m), 1)
-            if r['role'] != 'manipulator':
-                continue
+            self.create_subscription(String, f'/{robot}/robot_description', lambda m, rb=robot: self.on_description(rb, m),
+                                     description_qos)
             self.tf[robot] = Buffer()
-            self.create_subscription(TFMessage, f'/{robot}/tf', lambda m, rb=robot: self.on_tf(rb, m, False), 100)
+            self.create_subscription(PoseStamped, f'/{robot}/perception/box_pose', lambda m, rb=robot: self.on_box_pose(rb, m), 10)
+            self.create_subscription(Vector3Stamped, f'/{robot}/perception/box_size', lambda m, rb=robot: self.on_box_size(rb, m), 10)
+            self.create_subscription(Detection2DArray, f'/{robot}/perception/detections', lambda m, rb=robot: self.on_detections(rb, m), 10)
+
+            # 움직이는 TF는 해석하기 전(바이트)에 걸러 초당 20번까지만 해석한다(raw=True). 파이썬은 메시지 해석 비용이 커서
+            # 로봇 TF(초당 수백 개)를 전부 해석하면 이 노드만으로 CPU를 60% 넘게 썼다
+            self.create_subscription(TFMessage, f'/{robot}/tf', lambda d, rb=robot: self.on_tf_raw(rb, d), 100, raw=True)
             self.create_subscription(TFMessage, f'/{robot}/tf_static', lambda m, rb=robot: self.on_tf(rb, m, True), tf_static_qos)
         # 화면에서 통로 가중치를 바꾸는 창구(작업 관리 서비스로 넘긴다)
         self.control = bool(self.declare_parameter('control', True).value)
         self.weight_client = self.create_client(SetCorridorWeight, '/fleet/corridors/set_weight')
         self.request_count = 0
+        self.create_timer(1.0, self.tend_cameras)
+        self.tf_pending, self.scan_subs, self.scan_wanted_at = {}, [], 0.0
+        self.create_timer(0.05, self.flush_tf)
+        self.create_timer(1.0, self.tend_scans)
         server = ThreadingHTTPServer(('0.0.0.0', self.port), self.handler())
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.get_logger().info(f'관제 화면: http://localhost:{self.port}/')
@@ -186,13 +231,56 @@ class DashboardBridge(Node):
             self.robots[robot]['battery'] = round(msg.percentage * 100.0, 1)
             self.robots[robot]['charging'] = msg.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
 
+    def on_tf_raw(self, robot, data):
+        """보내는 노드마다 메시지 크기가 달라(관절 TF 묶음, 주행 기록 TF 하나 등) 크기별로 0.05초에 한 번만 해석한다."""
+        key, now = (robot, len(data)), time.monotonic()
+        if now - self.raw_seen.get(key, 0.0) < 0.05:
+            return
+        self.raw_seen[key] = now
+        self.on_tf(robot, deserialize_message(data, TFMessage), False)
+
+    def on_odom_raw(self, robot, data):
+        key, now = (robot, 'odom'), time.monotonic()
+        if now - self.raw_seen.get(key, 0.0) < 0.05:
+            return
+        self.raw_seen[key] = now
+        self.on_odom(robot, deserialize_message(data, Odometry))
+
     def on_tf(self, robot, msg, static):
-        buf = self.tf[robot]
+        """정적 변환은 바로 넣고, 움직이는 변환은 프레임마다 최신 것만 모아 둔다(20 Hz로 묶어 넣는다).
+        메시지마다 tf 버퍼에 넣으면 이 노드가 CPU를 70% 넘게 써서 시뮬레이션 전체가 느려졌다."""
+        if static:
+            for tr in msg.transforms:
+                self.tf[robot].set_transform_static(tr, 'dashboard')
+            return
+        pending = self.tf_pending.setdefault(robot, {})
         for tr in msg.transforms:
-            if static:
-                buf.set_transform_static(tr, 'dashboard')
-            else:
+            pending[tr.child_frame_id] = tr
+
+    def flush_tf(self):
+        for robot, pending in self.tf_pending.items():
+            if not pending:
+                continue
+            batch, self.tf_pending[robot] = pending, {}
+            buf = self.tf[robot]
+            for tr in batch.values():
                 buf.set_transform(tr, 'dashboard')
+
+    def tend_scans(self):
+        """라이다는 화면이 최근 3초 안에 /api/scan을 물었을 때만 구독한다."""
+        want = time.monotonic() - self.scan_wanted_at < 3.0
+        if want and not self.scan_subs:
+            for robot in self.robots:
+                for lidar in SCAN_TOPICS:
+                    self.scan_subs.append(self.create_subscription(
+                        LaserScan, f'/{robot}/sensors/{lidar}/scan',
+                        lambda m, rb=robot, ld=lidar: self.on_scan(rb, ld, m), qos_profile_sensor_data))
+            self.get_logger().info('라이다 구독을 시작했다(화면이 라이다 점을 본다)')
+        elif not want and self.scan_subs:
+            for s in self.scan_subs:
+                self.destroy_subscription(s)
+            self.scan_subs = []
+            self.get_logger().info('라이다 구독을 끊었다(보는 화면 없음)')
 
     def on_plan(self, robot, msg):
         points, last = [], None
@@ -206,6 +294,274 @@ class DashboardBridge(Node):
             points.append([round(end.x, 3), round(end.y, 3)])
         with self.lock:
             self.plans[robot] = (time.monotonic(), points)
+
+    def on_scan(self, robot, lidar, msg):
+        """라이다 점을 base_footprint 기준으로 바꿔 둔다(라이다의 장착 자세를 TF로, 뒤집힌 장착도 그대로)."""
+        key, now = (robot, lidar), time.monotonic()
+        if now - self.scans.get(key, (0.0, None))[0] < SCAN_PERIOD_S:
+            return
+        try:
+            tr = self.tf[robot].lookup_transform('base_footprint', msg.header.frame_id, rclpy.time.Time())
+        except Exception:
+            return
+        p, q = tr.transform.translation, tr.transform.rotation
+        # 쿼터니언으로 (lx, ly, 0)을 돌린다
+        xx, yy, zz = q.x * q.x, q.y * q.y, q.z * q.z
+        xy, xz, yz, wx, wy, wz = q.x * q.y, q.x * q.z, q.y * q.z, q.w * q.x, q.w * q.y, q.w * q.z
+        r00, r01, r10, r11, r20, r21 = 1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (xz - wy), 2 * (yz + wx)
+        pts = []
+        for i in range(0, len(msg.ranges), SCAN_STEP):
+            r = msg.ranges[i]
+            if not (msg.range_min < r < msg.range_max):          # inf·nan도 여기서 걸러진다
+                continue
+            a = msg.angle_min + i * msg.angle_increment
+            lx, ly = r * math.cos(a), r * math.sin(a)
+            pts.append([round(p.x + r00 * lx + r01 * ly, 2), round(p.y + r10 * lx + r11 * ly, 2), round(p.z + r20 * lx + r21 * ly, 2)])
+        with self.lock:
+            self.scans[key] = (now, pts)
+
+    def scan_points(self):
+        now = time.monotonic()
+        self.scan_wanted_at = now
+        out = {}
+        with self.lock:
+            for (robot, _), (at, pts) in self.scans.items():
+                if now - at <= 1.0:
+                    out.setdefault(robot, []).extend(pts)
+        return out
+
+    # ── 카메라 ────────────────────────────────────────────────────────────
+    def tend_cameras(self):
+        """1초마다: 5초에 한 번 카메라 목록을 새로 찾고, 보는 사람이 없어진 영상 구독을 끊는다."""
+        now = time.monotonic()
+        if now - getattr(self, '_cam_scan_at', 0.0) > 5.0:
+            self._cam_scan_at = now
+            names = {n for n, _ in self.get_topic_names_and_types()}
+            for n in names:
+                m = re.match(r'^/([^/]+)/sensors/(camera_\d+)/color/compressed$', n)
+                if not m or m.group(1) not in self.robots:
+                    continue
+                robot, cam = m.groups()
+                key = (robot, cam)
+                with self.lock:
+                    known = key in self.cameras
+                    label = urdf_visuals.mount_label(f'{cam}_link', self.parents.get(robot, {}))
+                    entry = self.cameras.setdefault(key, dict(label=label, depth=False, info=None))
+                    entry['label'] = label
+                    entry['depth'] = f'/{robot}/sensors/{cam}/depth/image' in names
+                if not known:                  # 보정값(해상도·초점거리)은 한 번만 받는다
+                    holder = {}
+
+                    def on_info(msg, k=key, h=holder):
+                        with self.lock:
+                            self.cameras[k]['info'] = dict(w=msg.width, h=msg.height, fx=msg.k[0], fy=msg.k[4], cx=msg.k[2], cy=msg.k[5])
+                        if 'sub' in h:
+                            self.destroy_subscription(h.pop('sub'))
+                    holder['sub'] = self.create_subscription(CameraInfo, f'/{robot}/sensors/{cam}/color/camera_info', on_info,
+                                                             qos_profile_sensor_data)
+        with self.feed_cond:
+            for key, f in list(self.feeds.items()):
+                if f['viewers'] == 0 and f['sub'] is not None and now - f['idle_since'] > CAM_LINGER_S:
+                    self.destroy_subscription(f['sub'])
+                    f['sub'] = None
+                    self.get_logger().info(f'카메라 {"/".join(key)} 구독을 끊었다(보는 사람 없음)')
+
+    def camera_list(self):
+        with self.lock:
+            return [dict(robot=r, cam=c, label=e['label'], depth=e['depth'], info=e['info'])
+                    for (r, c), e in sorted(self.cameras.items())]
+
+    def feed_attach(self, robot, cam, kind):
+        key = (robot, cam, kind)
+        with self.feed_cond:
+            f = self.feeds.setdefault(key, dict(sub=None, jpeg=None, seq=0, times=[], viewers=0, idle_since=0.0, last_encode=0.0))
+            f['viewers'] += 1
+            if f['sub'] is None:
+                if kind == 'color':
+                    f['sub'] = self.create_subscription(CompressedImage, f'/{robot}/sensors/{cam}/color/compressed',
+                                                        lambda m, k=key: self.on_frame(k, bytes(m.data)), qos_profile_sensor_data)
+                else:
+                    f['sub'] = self.create_subscription(Image, f'/{robot}/sensors/{cam}/depth/image',
+                                                        lambda m, k=key: self.on_depth(k, m), qos_profile_sensor_data)
+                self.get_logger().info(f'카메라 {robot}/{cam}/{kind} 구독을 시작했다')
+            return f
+
+    def feed_detach(self, robot, cam, kind):
+        with self.feed_cond:
+            f = self.feeds[(robot, cam, kind)]
+            f['viewers'] = max(0, f['viewers'] - 1)
+            if f['viewers'] == 0:
+                f['idle_since'] = time.monotonic()
+
+    def on_frame(self, key, jpeg):
+        now = time.monotonic()
+        with self.feed_cond:
+            f = self.feeds[key]
+            f['jpeg'], f['seq'] = jpeg, f['seq'] + 1
+            f['times'] = [x for x in f['times'] if now - x < 3.0] + [now]
+            self.feed_cond.notify_all()
+
+    def on_depth(self, key, msg):
+        """깊이 영상을 색 지도로 바꿔 JPEG로(가까울수록 따뜻한 색, 잴 수 없는 곳은 검정). 초당 5번까지만."""
+        f = self.feeds[key]
+        if time.monotonic() - f['last_encode'] < 0.2:
+            return
+        f['last_encode'] = time.monotonic()
+        try:
+            import cv2
+            import numpy as np
+            if msg.encoding == '32FC1':
+                d = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width)
+            elif msg.encoding == '16UC1':
+                d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width).astype(np.float32) / 1000.0
+            else:
+                return
+            lo, hi = DEPTH_RANGE
+            valid = np.isfinite(d) & (d > lo * 0.5)
+            u8 = (255 * (1.0 - np.clip((np.nan_to_num(d, nan=hi) - lo) / (hi - lo), 0, 1))).astype(np.uint8)
+            img = cv2.applyColorMap(u8, cv2.COLORMAP_TURBO)
+            img[~valid] = 0
+            ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        except Exception as e:                 # 깊이를 못 바꿔도 다른 기능은 그대로
+            self.get_logger().warn(f'깊이 영상을 바꾸지 못했다: {e}', throttle_duration_sec=30.0)
+            return
+        if ok:
+            self.on_frame(key, buf.tobytes())
+
+    def on_box_pose(self, robot, msg):
+        with self.lock:
+            self.box_pose[robot] = (time.monotonic(), msg)
+
+    def on_box_size(self, robot, msg):
+        with self.lock:
+            self.box_size[robot] = (time.monotonic(), msg)
+
+    def on_detections(self, robot, msg):
+        """물체 인식(YOLO) 결과: 픽셀 좌표 상자. 프레임 이름(camera_N_...)으로 어느 카메라의 것인지 정한다."""
+        cam = msg.header.frame_id.split('_color')[0].split('_depth')[0] if msg.header.frame_id else ''
+        boxes = []
+        for det in msg.detections:
+            b = det.bbox
+            hyp = det.results[0].hypothesis if det.results else None
+            boxes.append(dict(x0=b.center.position.x - b.size_x / 2, y0=b.center.position.y - b.size_y / 2,
+                              x1=b.center.position.x + b.size_x / 2, y1=b.center.position.y + b.size_y / 2,
+                              label=hyp.class_id if hyp else '물체', score=round(hyp.score, 2) if hyp else None, src='yolo'))
+        with self.lock:
+            self.detections[(robot, cam)] = (time.monotonic(), boxes)
+
+    def project_box(self, robot, cam):
+        """상자 인식(box_detector, 차체 기준 3D 자세·크기)을 이 카메라 화면의 픽셀 상자로 투영한다. 못 하면 None."""
+        with self.lock:
+            bp, bs, info = self.box_pose.get(robot), self.box_size.get(robot), (self.cameras.get((robot, cam)) or {}).get('info')
+        now = time.monotonic()
+        if not bp or not bs or not info or now - bp[0] > DETECTION_MAX_AGE_S:
+            return None
+        pose, size = bp[1], bs[1].vector
+        try:
+            tr = self.tf[robot].lookup_transform(f'{cam}_color_optical_frame', pose.header.frame_id or 'base_link', rclpy.time.Time())
+        except Exception:
+            return None
+
+        def rot(q, v):                         # 쿼터니언 q로 벡터 v를 돌린다
+            x, y, z, w = q.x, q.y, q.z, q.w
+            tx, ty, tz = 2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])
+            return (v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx)
+        o, tq, tt = pose.pose.orientation, tr.transform.rotation, tr.transform.translation
+        c = pose.pose.position
+        us, vs = [], []
+        for dx in (-0.5, 0.5):
+            for dy in (-0.5, 0.5):
+                for dz in (-0.5, 0.5):
+                    lx, ly, lz = rot(o, (dx * size.x, dy * size.y, dz * size.z))
+                    px, py, pz = rot(tq, (c.x + lx, c.y + ly, c.z + lz))
+                    px, py, pz = px + tt.x, py + tt.y, pz + tt.z
+                    if pz <= 0.02:
+                        return None            # 카메라 뒤에 있다
+                    us.append(info['fx'] * px / pz + info['cx'])
+                    vs.append(info['fy'] * py / pz + info['cy'])
+        return dict(x0=min(us), y0=min(vs), x1=max(us), y1=max(vs), label='상자', score=None, src='box')
+
+    def camera_overlay(self, robot, cam):
+        now = time.monotonic()
+        with self.lock:
+            info = (self.cameras.get((robot, cam)) or {}).get('info')
+            det = self.detections.get((robot, cam))
+        boxes = list(det[1]) if det and now - det[0] <= DETECTION_MAX_AGE_S else []
+        projected = self.project_box(robot, cam)
+        if projected:
+            boxes.append(projected)
+        stats = {}
+        with self.feed_cond:
+            for kind in ('color', 'depth'):
+                f = self.feeds.get((robot, cam, kind))
+                if f and f['times']:
+                    span = f['times'][-1] - f['times'][0]
+                    stats[kind] = dict(hz=round((len(f['times']) - 1) / span, 1) if span > 0 else None,
+                                       age=round(now - f['times'][-1], 2))
+        return dict(info=info, boxes=[{k: (round(v, 1) if isinstance(v, float) else v) for k, v in b.items()} for b in boxes], stats=stats)
+
+    def camera_frames(self, robot):
+        """카메라 광학 프레임의 자세(base_footprint 기준). 화면이 시야 원뿔을 그린다."""
+        out = {}
+        for (r, cam) in list(self.cameras):
+            if r != robot:
+                continue
+            try:
+                tr = self.tf[robot].lookup_transform('base_footprint', f'{cam}_color_optical_frame', rclpy.time.Time())
+            except Exception:
+                continue
+            p, q = tr.transform.translation, tr.transform.rotation
+            out[cam] = [round(v, 4) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w)]
+        return out
+
+    def share_of(self, pkg):
+        if pkg not in self.shares:
+            try:
+                self.shares[pkg] = get_package_share_directory(pkg)
+            except (PackageNotFoundError, ValueError):
+                self.shares[pkg] = None
+        return self.shares[pkg]
+
+    def on_description(self, robot, msg):
+        try:
+            links, files = urdf_visuals.parse(msg.data, self.share_of)
+        except Exception as e:                 # 모델을 못 읽어도 화면은 단순 스킨으로 그린다
+            self.get_logger().warn(f'{robot} 모델(robot_description)을 읽지 못했다: {e}')
+            return
+        try:
+            par = urdf_visuals.parents(msg.data)
+        except Exception:
+            par = {}
+        with self.lock:
+            self.parents[robot] = par
+            self.models[robot] = links
+            self.model_links[robot] = sorted(links)
+            self.mesh_pkgs |= {url.split('/')[2] for url in files}
+        self.get_logger().info(f'{robot} 모델: 시각 요소가 있는 링크 {len(links)}개, 메시 파일 {len(files)}개')
+
+    def mesh_file(self, url_path):
+        """/mesh/<패키지>/<경로> → 실제 파일 경로. 모델이 참조한 패키지의 share 안에 있는 메시·이미지 파일만. 아니면 None."""
+        parts = url_path.split('/', 3)
+        if len(parts) < 4 or parts[1] != 'mesh':
+            return None
+        pkg, rel = parts[2], parts[3]
+        share = self.share_of(pkg) if pkg in self.mesh_pkgs else None
+        if not share or os.path.splitext(rel)[1].lower() not in MESH_TYPES:
+            return None
+        path = os.path.realpath(os.path.join(share, rel))
+        return path if path.startswith(os.path.realpath(share) + os.sep) and os.path.isfile(path) else None
+
+    def link_poses(self, robot):
+        """시각 요소가 있는 링크마다 base_footprint 기준 자세 {링크: [x, y, z, qx, qy, qz, qw]}. 못 구한 링크는 뺀다."""
+        buf, out = self.tf[robot], {}
+        for link in self.model_links.get(robot, []):
+            try:
+                tr = buf.lookup_transform('base_footprint', link, rclpy.time.Time())
+            except Exception:
+                continue
+            p, q = tr.transform.translation, tr.transform.rotation
+            out[link] = [round(v, 4) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w)]
+        return out
 
     def arm_pose(self, robot):
         """팔·집게 부품의 자세 {프레임: [x, y, z, qx, qy, qz, qw]}. 하나라도 못 구하면 None(화면은 접은 자세로 그린다)."""
@@ -262,8 +618,10 @@ class DashboardBridge(Node):
                 pose = self.shown_pose(r)
                 x, y, yaw = pose if pose else r['home']
                 robots.append(dict(id=robot_id, x=round(x, 4), y=round(y, 4), yaw=round(yaw, 4), localized=pose is not None))
-        arms = {r: a for r in self.tf if (a := self.arm_pose(r)) is not None}
-        return dict(t=round(time.time(), 4), robots=robots, arms=arms)
+        arms = {r: a for r in self.tf if self.robots[r]['role'] == 'manipulator' and (a := self.arm_pose(r)) is not None}
+        links = {r: lp for r in self.tf if (lp := self.link_poses(r))}
+        cams = {r: cf for r in self.tf if (cf := self.camera_frames(r))}
+        return dict(t=round(time.time(), 4), robots=robots, arms=arms, links=links, cams=cams)
 
     def set_corridor_weight(self, body):
         """화면의 요청을 작업 관리 서비스로 넘기고 응답을 기다린다(HTTP 스레드에서 부른다. ROS는 주 스레드가 돌린다)."""
@@ -325,13 +683,38 @@ class DashboardBridge(Node):
             def log_message(self, *args):       # 요청마다 로그를 남기지 않는다
                 pass
 
-            def send(self, body, content_type, status=200):
+            def send(self, body, content_type, status=200, cache='no-store'):
                 self.send_response(status)
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(len(body)))
-                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Cache-Control', cache)
                 self.end_headers()
                 self.wfile.write(body)
+
+            def stream(self, robot, cam, kind):
+                """MJPEG: 새 장면이 올 때마다 JPEG 한 장씩. 연결이 끊기면 구독을 놓는다."""
+                if (robot, cam) not in bridge.cameras or (kind == 'depth' and not bridge.cameras[(robot, cam)]['depth']):
+                    return self.send(b'not found', 'text/plain', 404)
+                f = bridge.feed_attach(robot, cam, kind)
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    seen = -1
+                    while True:
+                        with bridge.feed_cond:
+                            bridge.feed_cond.wait_for(lambda: f['seq'] != seen, timeout=2.0)
+                            jpeg, seen = f['jpeg'], f['seq']
+                        if jpeg is None:
+                            continue
+                        self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpeg)).encode()
+                                         + b'\r\n\r\n' + jpeg + b'\r\n')
+                        self.wfile.flush()
+                except (OSError, BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    bridge.feed_detach(robot, cam, kind)
 
             def do_POST(self):
                 path = self.path.split('?')[0]
@@ -360,6 +743,34 @@ class DashboardBridge(Node):
                                      'application/json; charset=utf-8')
                     if path == '/api/motion':
                         return self.send(json.dumps(bridge.motion()).encode(), 'application/json')
+                    if path == '/api/cameras':
+                        return self.send(json.dumps(bridge.camera_list(), ensure_ascii=False).encode(), 'application/json; charset=utf-8')
+                    m = re.match(r'^/api/camera_overlay/([^/]+)/([^/]+)$', path)
+                    if m:
+                        return self.send(json.dumps(bridge.camera_overlay(*m.groups()), ensure_ascii=False).encode(),
+                                         'application/json; charset=utf-8')
+                    m = re.match(r'^/camera/([^/]+)/([^/]+)/(color|depth)\.mjpg$', path)
+                    if m:
+                        return self.stream(*m.groups())
+                    if path == '/api/scan':
+                        return self.send(json.dumps(bridge.scan_points()).encode(), 'application/json')
+                    if path.startswith('/api/model/'):
+                        model = bridge.models.get(path[len('/api/model/'):])
+                        if model is None:
+                            return self.send('모델을 아직 받지 못했다'.encode(), 'text/plain; charset=utf-8', 404)
+                        return self.send(json.dumps(dict(links=model)).encode(), 'application/json')
+                    if path.startswith('/mesh/'):
+                        f = bridge.mesh_file(path)
+                        if f is None:
+                            return self.send(b'not found', 'text/plain', 404)
+                        return self.send(open(f, 'rb').read(), MESH_TYPES[os.path.splitext(f)[1].lower()], cache='max-age=3600')
+                    if path == '/api/themes':
+                        names = sorted(n[:-5] for n in os.listdir(os.path.join(bridge.web_dir, 'themes')) if n.endswith('.json'))
+                        return self.send(json.dumps(names).encode(), 'application/json')
+                    if path.startswith('/themes/') and path.endswith('.json') and '/' not in path[len('/themes/'):]:
+                        f = os.path.join(bridge.web_dir, 'themes', path[len('/themes/'):])
+                        if os.path.isfile(f):
+                            return self.send(open(f, 'rb').read(), 'application/json; charset=utf-8')
                     if path == '/api/layout':
                         return self.send(json.dumps(bridge.layout, ensure_ascii=False).encode(), 'application/json; charset=utf-8')
                     if path == '/api/scene':
@@ -379,8 +790,17 @@ class DashboardBridge(Node):
 def main():
     rclpy.init()
     node = DashboardBridge()
+    # 이벤트 실행기: 기본 실행기는 메시지 하나마다 구독 수십 개를 모두 훑어 대기 목록을 다시 만든다.
+    # 이 노드는 구독이 많고(로봇마다 TF·주행 기록·라이다 등) 메시지가 초당 수백 개라 그 비용만으로 CPU를 60% 넘게 썼다
     try:
-        rclpy.spin(node)
+        from rclpy.experimental import EventsExecutor
+        executor = EventsExecutor()
+    except ImportError:                        # 이벤트 실행기가 없는 배포판: 기본 실행기
+        from rclpy.executors import SingleThreadedExecutor
+        executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    try:
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:

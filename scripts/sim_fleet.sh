@@ -63,9 +63,20 @@ else
 fi
 ros2 launch ros_gz_sim gz_sim.launch.py gz_args:="$TS_WS/worlds/$WORLD.sdf -r -v 3 $MODE" &
 PIDS+=($!)
-ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
-  --ros-args -r __node:=clock_bridge &
-PIDS+=($!)
+# 시뮬레이션 시각: 가제보는 물리 한 걸음(0.003초)마다 시각을 내 /clock이 초당 280번 안팎이다. 시뮬레이션 시각을 쓰는
+# 노드 100여 개가 그때마다 깨어나 CPU를 크게 썼다. 다리는 /clock_raw로 내고, clock_throttle이 초당 TS_CLOCK_HZ(기본 100)번까지만
+# /clock으로 낸다. TS_CLOCK_HZ=0이면 예전처럼 다리가 /clock을 바로 낸다
+if [ "${TS_CLOCK_HZ:-100}" = 0 ]; then
+  ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
+    --ros-args -r __node:=clock_bridge &
+  PIDS+=($!)
+else
+  ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
+    --ros-args -r __node:=clock_bridge -r /clock:=/clock_raw &
+  PIDS+=($!)
+  ros2 run ts_executor clock_throttle --ros-args -p rate_hz:="${TS_CLOCK_HZ:-100}" > "$TS_WS/log/clock_throttle.log" 2>&1 &
+  PIDS+=($!)
+fi
 sleep 6
 for r in "${ROBOTS[@]}"; do
   # 시작 위치는 배치 파일의 home 값. 환경 변수 TS_POSE_<robot_id>="x y yaw" 로 바꿀 수 있다
@@ -81,7 +92,8 @@ done
 # 집게의 물체 감지 센서(robots/<id>/grip_sensor.urdf.xacro)가 있는 로봇은 그 측정값을 ROS로 중계한다.
 # Clearpath 생성기는 직접 넣은 센서의 중계를 만들어 주지 않는다.
 for r in "${ROBOTS[@]}"; do
-  if grep -q "grip_sensor" "$TS_WS/robots/$r/robot.yaml"; then
+  # 파일로 판단한다(robot.yaml은 이제 extras.urdf.xacro를 가리키고, 그 안에서 grip_sensor.urdf.xacro를 불러온다)
+  if [ -f "$TS_WS/robots/$r/grip_sensor.urdf.xacro" ]; then
     ros2 run ros_gz_bridge parameter_bridge "/$r/sensors/grip_sensor/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
       --ros-args -r __node:=grip_sensor_bridge -r __ns:=/$r &
     PIDS+=($!)

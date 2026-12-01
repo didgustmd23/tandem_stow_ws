@@ -1,0 +1,10 @@
+{
+  "label": "어두운 관제실",
+  "description": "어두운 바탕, 눈부심을 줄인 조명. 오래 띄워 두는 관제 화면용",
+  "ui": {"--bg": "#11161c", "--card": "#1b232c", "--line": "#2a3440", "--ink": "#e3e9ef", "--mute": "#8796a5", "--soft": "#232d38",
+         "--page": "linear-gradient(#141b22,#0c1116)", "--sh": "0 2px 12px #00000066,0 0 0 1px #ffffff0d"},
+  "scene": {"background": "#0f141a", "fog": {"color": "#0f141a", "near": 45, "far": 140},
+            "hemi": {"sky": "#9fb2c8", "ground": "#1a2028", "intensity": 0.55},
+            "sun": {"color": "#dfe8ff", "intensity": 0.45}, "shadows": true, "toneMapping": false, "exposure": 1.0, "env": false},
+  "materials": {"kind": "lambert", "mono": null, "wire": null, "dim": 0.78}
+}

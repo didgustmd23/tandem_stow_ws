@@ -109,8 +109,9 @@ class TaskManager(Node):
         self.team_ids = self.declare_parameter('teams', ['team_1']).value
         self.ledger_path = self.declare_parameter('ledger', os.path.join(workspace, 'log', 'ops_ledger.jsonl')).value
         self.tray_capacity = self.declare_parameter('tray_capacity', 3).value
-        # 적재함에 하나 이상 실은 뒤 다음 상자를 기다리는 시간(벽시계 초). 지나면 실은 것만 가지고 출발한다
-        self.load_wait = self.declare_parameter('load_wait', 15.0).value
+        # 적재함에 하나 이상 실은 뒤 다음 상자를 기다리는 시간(벽시계 초). 지나면 실은 것만 가지고 출발한다.
+        # 운영 정책이다(모아서 실을지, 바로 떠날지). 15초에서 줄였다: 시연에서 오지 않을 상자를 매 회차 15초씩 기다렸다
+        self.load_wait = self.declare_parameter('load_wait', 5.0).value
         # Agent 운영 모드(설계 5.1절): OFF(기본, Agent 창구 없음) 또는 ADVISORY(계획을 받아 검증·기록만 한다).
         # 시작할 때 정하고 운영 중에는 올리지 않는다
         # 명령줄의 agent_mode:=OFF 는 YAML이 거짓(false)으로 읽는다. 형을 고정하면 노드가 뜨지 못하므로 받아서 OFF로 본다
@@ -963,12 +964,37 @@ class TaskManager(Node):
             time.sleep(1.0)
         return {}
 
+    def corridor_weights(self):
+        with self.lock:
+            return {cid: c['weight'] for cid, c in self.corridors.items()}
+
+    def better_corridor(self, robot, cid):
+        """지금 가중치로 다시 고르면 이 로봇에게 cid가 아닌 다른 통로를 주는가. 주면 그 통로, 아니면 ''.
+        cid는 이 로봇이 허가를 갖고 있으므로 빈 통로로 친다."""
+        pose = self.poses.get(robot)
+        if pose is None:
+            return ''
+        with self.lock:
+            free = [c for c, s in self.corridors.items() if s['state'] == CorridorState.STATE_FREE or c == cid]
+            weights = {c: s['weight'] for c, s in self.corridors.items()}
+        best = corridor_policy.choose([(robot, pose[1])], free, {c: s['y'] for c, s in self.site.corridors.items()}, weights)
+        if corridor_policy.is_closed(weights.get(cid, 0.0)):        # 받은 통로가 닫혔다: 다른 통로가 없어도 들어가지 않는다
+            return best[0][0] if best else '(쓸 수 있는 통로 없음: 열릴 때까지 기다린다)'
+        return best[0][0] if best and best[0][0] != cid else ''
+
     def outside(self, robot, cid):
         """위치 추정으로 볼 때 로봇이 통로 밖에 있는가(통로 끝에서 0.6 m 넘게 벗어났는가)."""
         pose, c = self.poses.get(robot), self.site.corridors[cid]
         if robot in self.pose_bad:
             return False                              # 위치를 믿지 않으면 밖에 나왔다고 확정하지 않는다(통로를 비우지 않는다)
         return pose is not None and (pose[0] < c['x_min'] - 0.6 or pose[0] > c['x_max'] + 0.6)
+
+    def passed(self, robot, cid, eastward):
+        """위치 추정으로 볼 때 로봇이 통로를 나가는 쪽 끝 너머로 0.6 m 넘게 빠져나왔는가(통로 띠 안에서)."""
+        pose, c = self.poses.get(robot), self.site.corridors[cid]
+        if pose is None or robot in self.pose_bad:
+            return False
+        return pose[0] > c['x_max'] + 0.6 if eastward else pose[0] < c['x_min'] - 0.6
 
     def in_band(self, robot, cid):
         """위치 추정으로 볼 때 로봇이 이 통로의 띠(통로 폭 + 0.3 m) 안에 있는가. 위치를 모르면 True로 둔다."""
@@ -982,15 +1008,33 @@ class TaskManager(Node):
         while rclpy.ok():
             entry, exit_point = self.site.corridor_points(cid, eastward)
             grant = self.corridors[cid]['grant']
-            if not self.navigate(robot, entry):
+            # 통로에 들어가기 전(입구 앞 대기 지점까지 가는 동안)에는 운영자의 가중치 변경을 따른다:
+            # 허가 뒤 가중치가 바뀌었고 지금 가중치로는 다른 통로가 낫다면 멈추고 허가를 돌려준 뒤 다시 고른다
+            weights_at_grant = self.corridor_weights()
+            redirect = lambda c=cid, w=weights_at_grant: self.corridor_weights() != w and self.better_corridor(robot, c)
+            if not self.navigate(robot, entry, keep=lambda: not redirect()):
                 if robot in self.halted:
                     return False                      # 세운 것이다: 통로 상태는 그대로 둔다
+                if redirect() and self.outside(robot, cid):
+                    better = self.better_corridor(robot, cid)
+                    self.get_logger().info(f'{robot}: 통로 {cid}에 들어가기 전에 가중치가 바뀌었다 — 허가를 돌려주고 다시 고른다({better}가 낫다)')
+                    self.record('corridor_regrant', robot=robot, corridor=cid, better=better, weights_at_grant=weights_at_grant,
+                                weights=self.corridor_weights())
+                    self.set_corridor(cid, CorridorState.STATE_FREE)
+                    granted = self.acquire([(robot, self.poses.get(robot, entry)[1])])
+                    if robot not in granted:
+                        return False
+                    cid = granted[robot]
+                    continue
                 # 통로에 들어가기 전이다. 밖에 있는 것이 확인되면 허가를 돌려준다
                 self.set_corridor(cid, CorridorState.STATE_FREE if self.outside(robot, cid) else CorridorState.STATE_BLOCKED_UNKNOWN)
                 return False
             self.set_corridor(cid, CorridorState.STATE_OCCUPIED, robot, grant)
             # 통로 구간(약 6.4 m)은 정상이면 40초 안팎이다. 150초를 넘기면 막힌 것으로 본다
-            if self.navigate(robot, exit_point, attempts=1, keep=lambda: self.in_band(robot, cid), timeout=150.0):
+            # 통과 완료 지점에 정확히 서지 않아도 된다: 나가는 쪽 끝 너머로 빠져나온 것이 위치 추정으로 확인되면 통과로 본다.
+            # (지점을 지나친 뒤 방향을 맞추지 못해 "Failed to make progress"로 1분 넘게 통로를 붙잡은 적이 있다)
+            if self.navigate(robot, exit_point, attempts=1, keep=lambda: self.in_band(robot, cid), timeout=150.0,
+                             done=lambda: self.passed(robot, cid, eastward)):
                 if self.outside(robot, cid):
                     self.set_corridor(cid, CorridorState.STATE_FREE)
                 else:                                 # 도착했다는데 위치 추정은 아직 안이다: 비었다고 확정하지 않는다
@@ -1212,9 +1256,10 @@ class TaskManager(Node):
         root = (task or {}).get('root') or self.trip_root.get(self.robot_team(robot) or '', f'trip-none-{robot}')
         return (root, step_key, operation, robot, (task or {}).get('id', ''))
 
-    def navigate(self, robot, pose, attempts=3, keep=None, timeout=300.0):
+    def navigate(self, robot, pose, attempts=3, keep=None, timeout=300.0, done=None):
         """Nav2로 pose = (x, y, yaw)까지 간다. 중단되면 몇 번 다시 보낸다.
         keep을 주면 주행 중 계속 확인해, False가 되는 순간 주행을 취소하고 False를 돌려준다(다시 보내지 않는다).
+        done을 주면 주행 중 계속 확인해, True가 되는 순간 주행을 끝내고 도착으로 본다(목표 자세에 정확히 서지 않아도 될 때).
         보류가 이 로봇을 막으면 주행을 취소해 세우고, 보류가 풀리면 같은 목표를 다시 보낸다(시도로 세지 않는다).
         보류가 실패로 끝나 격리되면 False."""
         goal = NavigateToPose.Goal()
@@ -1227,7 +1272,8 @@ class TaskManager(Node):
                 return False
             predicted = self.predict_leg(robot, pose)
             started = self.get_clock().now()
-            response = self.call(self.nav[robot], goal, timeout, lambda: robot not in self.halted and (keep is None or keep()),
+            response = self.call(self.nav[robot], goal, timeout,
+                                 lambda: robot not in self.halted and (keep is None or keep()) and not (done and done()),
                                  execution=self.exec_of(robot, step_key=f'NAV/{robot}/{pose[0]:.2f},{pose[1]:.2f}', operation='NAVIGATE'))
             ok = response is not None and response != 'stopped' and response.status == GoalStatus.STATUS_SUCCEEDED
             if predicted is not None:
@@ -1239,6 +1285,9 @@ class TaskManager(Node):
                 if robot in self.halted:
                     self.record('nav_held', robot=robot, goal=[round(float(v), 2) for v in pose], reason=self.halted[robot])
                     continue                          # 보류로 세웠다: 풀리기를 기다려 같은 목표를 다시 보낸다
+                if done and done():
+                    self.record('nav_done_early', robot=robot, goal=[round(float(v), 2) for v in pose])
+                    return True                       # 목표 자세 전에 끝낼 조건을 채웠다(예: 통로를 빠져나왔다)
                 return False
             if ok:
                 return True
@@ -1289,6 +1338,26 @@ class TaskManager(Node):
     def leave(self, robot, park, edge):
         """정차 자세에서 접근 시작점까지 곧게 후진한다."""
         return self.dock_at(robot, self.site.standoff(park), edge, tolerance=0.05)
+
+    def leave_pair(self, m, m_park, t, t_park):
+        """나란히 선 두 로봇이 각자 곧게 후진한다. 서로 옆으로 떨어져 같은 방향으로 물러나므로 길이 겹치지 않아 동시에 한다
+        (예전에는 한 대씩 해서 회차마다 10초 안팎씩 기다렸다)."""
+        return self.together(lambda: self.leave(m, *m_park), lambda: self.leave(t, *t_park))
+
+    def arrive_pair(self, m, m_park, t, t_park):
+        """두 로봇이 나란히 정차한다. 접근 시작점끼리 0.8 m 남짓으로 가까워 둘을 동시에 몰아넣지 않는다:
+        조작 로봇이 접근 시작점에 닿은 뒤, 조작 로봇이 정밀 정차하는 동안 운송 로봇이 자기 접근 시작점으로 간다.
+        운송 로봇의 정밀 정차는 조작 로봇이 선 뒤에 한다. 어느 단계든 실패하면 한 대씩 하는 원래 절차(arrive)로 돌아간다."""
+        if not self.navigate(m, self.site.standoff(m_park[0])):
+            return self.arrive(m, *m_park) and self.arrive(t, *t_park)
+        done = {}
+        self.together(lambda: done.setdefault('m', self.dock_at(m, *m_park)) or True,
+                      lambda: done.setdefault('t', self.navigate(t, self.site.standoff(t_park[0]))) or True)
+        if not done['m'] and not self.arrive(m, *m_park):
+            return False
+        if done['t'] and self.dock_at(t, *t_park):
+            return True
+        return self.arrive(t, *t_park)
 
     def manipulate(self, robot, task, operation, target=(0.0, 0.0, 0.0), container=None, perception=False, approach=0.0,
                    preference=None):
@@ -1563,7 +1632,7 @@ class TaskManager(Node):
                 continue
             if not docked:
                 self.get_logger().info(f'[{team_id}] 입고 도크로 간다')
-                if not (self.arrive(m, *source[m]) and self.arrive(t, *source[t])):
+                if not self.arrive_pair(m, source[m], t, source[t]):
                     self.set_task(first, state=GroupTask.STATE_FAILED, message='입고 도크에 정차하지 못했다')
                     return self.stop_team(team_id)
                 docked = True
@@ -1616,7 +1685,7 @@ class TaskManager(Node):
                 for task, _ in loaded:
                     self.set_task(task, step='TRANSPORT')
                 dest = {r: self.site.dest_dock(team_id, r, rack) for r in (m, t)}
-                ok = self.handover(team_id, False) and self.leave(m, *source[m]) and self.leave(t, *source[t])
+                ok = self.handover(team_id, False) and self.leave_pair(m, source[m], t, source[t])
                 docked = False
                 ok = ok and self.cross(team_id, True, lambda: self.arrive(m, *dest[m]), lambda: self.arrive(t, *dest[t]))
                 if not ok:
@@ -1646,7 +1715,7 @@ class TaskManager(Node):
                         self.reserved.pop(task['destination'], None)
                         self.record('inventory', slot=task['destination'], object=task['object'], task_id=task['id'])
                     self.set_task(task, state=GroupTask.STATE_COMPLETED, step='DONE')
-                ok = self.handover(team_id, False) and self.leave(m, *dest[m]) and self.leave(t, *dest[t])
+                ok = self.handover(team_id, False) and self.leave_pair(m, dest[m], t, dest[t])
             else:
                 ok = True
 
@@ -1660,7 +1729,7 @@ class TaskManager(Node):
             elif at_dest:
                 ok = ok and self.cross(team_id, False, *go_home)
             elif hold:                               # 아무것도 싣지 못하고 입고 도크에 서 있다
-                ok = self.handover(team_id, False) and self.leave(m, *source[m]) and self.leave(t, *source[t]) and go_home[0]() and go_home[1]()
+                ok = self.handover(team_id, False) and self.leave_pair(m, source[m], t, source[t]) and go_home[0]() and go_home[1]()
                 docked = False
             if not ok:
                 return self.stop_team(team_id, [], '복귀하지 못했다')

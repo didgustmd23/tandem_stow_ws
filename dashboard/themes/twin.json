@@ -1,0 +1,10 @@
+{
+  "label": "디지털 트윈",
+  "description": "물리 기반 재질, 환경광, 톤 매핑, 부드러운 그림자. 실제 메시 스킨과 함께 쓰면 가장 실감 난다(가장 무겁다)",
+  "ui": {"--bg": "#dde3e8", "--card": "#ffffffee", "--line": "#d5dce2", "--ink": "#14202b", "--mute": "#6f7e8c", "--soft": "#eef2f5",
+         "--page": "radial-gradient(circle at 50% 30%,#f4f6f8,#cfd7de)", "--sh": "0 4px 18px #1b2a3a22,0 0 0 1px #1b2a3a0d"},
+  "scene": {"background": "#d9e0e6", "fog": {"color": "#d9e0e6", "near": 60, "far": 170},
+            "hemi": {"sky": "#ffffff", "ground": "#b9b2a6", "intensity": 0.35},
+            "sun": {"color": "#fff4e0", "intensity": 0.9}, "shadows": true, "toneMapping": true, "exposure": 0.95, "env": true},
+  "materials": {"kind": "standard", "roughness": 0.72, "metalness": 0.05, "mono": null, "wire": null}
+}

@@ -1,0 +1,10 @@
+{
+  "label": "데이터 관제",
+  "description": "어두운 바탕에 설비를 반투명 윤곽선으로, 경로·자취를 빛나게. 자취·라이다·경보 표시와 함께 쓴다",
+  "ui": {"--bg": "#060b12", "--card": "#0d1722ee", "--line": "#1c2b3b", "--ink": "#d8e6f3", "--mute": "#7f93a8", "--soft": "#122131",
+         "--page": "radial-gradient(circle at 50% 35%,#0d1a28,#04080d)", "--sh": "0 0 0 1px #1f3a55,0 6px 22px #00000088"},
+  "scene": {"background": "#060b12", "fog": {"color": "#060b12", "near": 55, "far": 150},
+            "hemi": {"sky": "#8fb8ff", "ground": "#0a1420", "intensity": 0.9},
+            "sun": {"color": "#ffffff", "intensity": 0.25}, "shadows": false, "toneMapping": false, "exposure": 1.0, "env": false},
+  "materials": {"kind": "flat", "mono": "#10283f", "opacity": 0.22, "flatOpacity": 0.3, "flatColors": "original", "wire": "#38c8ff", "wireOpacity": 0.5, "glow": true}
+}
