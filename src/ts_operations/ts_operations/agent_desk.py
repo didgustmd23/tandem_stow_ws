@@ -201,7 +201,8 @@ class AgentDesk:
                       source_location_id=t['source'], destination_location_id=t['destination'], message=t['message'])
                  for tid, t in ((tid, n.tasks[tid]) for tid in n.order)]
         corridors = [dict(corridor_id=cid, state=c['state'], owner_robot_id=c['owner'], active_grant_id=c['grant'],
-                          corridor_revision=c['revision']) for cid, c in sorted(n.corridors.items())]
+                          corridor_revision=c['revision'], weight=float(c.get('weight', 0.0)),
+                          closed=float(c.get('weight', 0.0)) >= 100.0) for cid, c in sorted(n.corridors.items())]
         return dict(schema_version=SCHEMA_VERSION, mode=MODES[self.mode], teams=teams, robots=robots, tasks=tasks,
                     corridors=corridors, slots=slots, missing_sources=sorted(missing))
 

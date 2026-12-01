@@ -28,7 +28,7 @@ Action 필드: `ExecuteLocalTask` goal에 `assignment_generation`, 결과 코드
 - **원장.** 받은 실행 ID를 실행 전에 `log/executor_<로봇>_ledger.json`에 `ACCEPTED`로 남기고, 끝나면 결과와 인자 요약을 적는다(임시 파일 + fsync + 이름 바꾸기). 다시 뜰 때 끝나지 않은 기록은 `UNCERTAIN`으로 바꾼다. 읽을 수 없으면 뜨지 않는다.
 - **중복 요청.** 같은 ID가 다시 오면: 인자가 다르면 `ERROR_DUPLICATE_REQUEST`, 아직 실행 중이면 같은 오류, 끝났으면 다시 실행하지 않고 기록된 결과("[기록된 결과] …")를 돌려준다. 실행 ID가 없으면 거절한다.
 - **배정 확인.** 물리 동작 전에 D에 묻는다(1초 기다림). 처음 받은 D 세션 ID를 기억하고, 바뀌면(작업 관리가 다시 떴다) 무효로 본다. 권한은 묻기 시작한 시각 + `validity_s`까지다.
-- **lease 발급.** 조작 중인 실행 ID·goal과 맞을 때만 준다. 이미 준 lease를 두고 다시 FIRST가 오면(C가 다시 떴다) `LEASE_RESYNC_UNCERTAIN`으로 거절한다. 철회했거나 기한이 지난 lease는 늘리지 않는다.
+- **lease 발급.** 조작 중인 실행 ID·goal과 맞을 때만 준다. 조작 서버는 goal을 받자마자 lease를 요청하므로 실행기가 수락 응답을 받기 전에 올 수 있다. 그래서 실행기는 goal을 보내기 전에 그 실행을 진행 중으로 두고, 첫 FIRST 요청의 goal UUID를 묶은 뒤 수락 응답의 UUID와 대조한다(다르면 철회하고 취소). 처음에는 수락 응답을 받은 뒤에 진행 중으로 두어, 두 번째 내려놓기가 `NO_ACTIVE_GOAL`로 거절된 적이 있다(2026-12-01 운송 시연, 고친 뒤 재시연 통과). 이미 준 lease를 두고 다시 FIRST가 오면(C가 다시 떴다) `LEASE_RESYNC_UNCERTAIN`으로 거절한다. 철회했거나 기한이 지난 lease는 늘리지 않는다.
 - **권한을 잃으면**(무효 응답, 응답 없음으로 기한 경과, 세션 바뀜) lease를 철회하고 조작 goal을 취소한 뒤 `ERROR_ASSIGNMENT_INVALID`로 끝낸다. 취소·인터록으로 끝날 때도 철회한다.
 
 매개변수: `require_assignment`(기본 `true`), `assignment_period`(1.0초), `lease_cap`(2.0초), `ledger`(원장 경로).

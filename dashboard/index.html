@@ -6,10 +6,16 @@
 <title>TandemStow 통합 관제</title>
 <!--
   TandemStow 통합 관제 화면. 중계 노드(ts_operations/dashboard_bridge)가 내주는 실제 운영 상태를 그린다.
-    /api/scene   창고 형상(가제보와 같은 상자들)   /api/layout  현장 배치   /api/state  작업·통로·로봇(0.2초마다)
-  읽기 전용이다. 화면에서 로봇이나 작업을 조작하지 않는다.
+    /api/scene   창고 형상(가제보와 같은 상자들)   /api/layout  현장 배치   /api/state  작업·통로·경로(0.2초마다)
+    /api/motion  로봇 자세·팔 자세(0.05초마다). 받은 값 사이를 보간해 0.15초 늦게 그린다(끊김 없이 일정한 속도로 움직이게)
+  화면에서 바꿀 수 있는 것은 통로 가중치·폐쇄 하나다(위 통로 칩을 누른다. 사유 필수, 확인 후 작업 관리 서비스로 보낸다).
+  로봇이나 작업을 직접 조작하지 않는다. 로그인은 없고 중계 노드가 이 PC(localhost)에서 온 요청만 받는다.
   화면이 스스로 만들어 내는 값은 없다. 상자의 위치만은 작업 상태에서 추론해 그린다(작업대 / 적재함 / 선반).
-  로봇 팔의 움직임은 그리지 않는다(관절 상태를 받지 않는다).
+  차체와 적재함은 로봇 모델(robots/*/robot.yaml로 만든 URDF)의 치수로 그린다. 조작 로봇의 UR5e 팔과 Robotiq 2F-140 집게는
+  중계 노드가 TF에서 읽어 주는 부품 자세대로 그린다(실제 관절 상태). 받기 전에는 접은 자세로 그린다.
+  열려 있던 집게가 닫히는 순간(손끝 간격 0.125 m 미만) 두 손끝 사이에 있던 상자를 집은 것으로 보고 손가락 사이에 붙여 그린다.
+  놓으면 그 자리에 두었다가 작업 단계가 바뀌면 다시 작업 상태로 추론한다. 가제보의 실제 상자 위치는 쓰지 않는다.
+  주행 중인 로봇은 Nav2의 예정 경로(전역 계획)를 바닥에 팀 색 띠로 그린다. 로봇이 지나온 부분은 잘라 낸다.
 -->
 <style>
 :root{
@@ -42,6 +48,13 @@ button{font:inherit;color:inherit;cursor:pointer}
 .corr{background:#fff;border-radius:10px;box-shadow:var(--sh);padding:7px 11px;font:12px var(--mono);display:flex;gap:7px;align-items:center;white-space:nowrap}
 .corr i{width:9px;height:9px;border-radius:3px}
 .corr em{font-style:normal;color:var(--mute)}
+.corr.ctl{cursor:pointer}.corr.ctl:hover{box-shadow:0 0 0 2px var(--acc)}
+.cpop{position:fixed;right:14px;top:104px;width:300px;background:#fff;border-radius:12px;box-shadow:0 8px 28px #1b2a3a33;padding:14px;z-index:7;display:none;font-size:12.5px}
+.cpop h4{margin:0 0 8px;font-size:13px}.cpop .row2{display:flex;gap:8px;align-items:center;margin:8px 0}
+.cpop input[type=range]{flex:1}.cpop input[type=text]{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit}
+.cpop button{border:0;border-radius:8px;padding:7px 10px;font:inherit;font-weight:600;cursor:pointer;background:var(--soft)}
+.cpop button.pri{background:var(--acc);color:#fff}.cpop button.bad{background:var(--bad);color:#fff}
+.cpop .msg{margin-top:8px;color:var(--mute);min-height:1.2em;white-space:normal}.cpop small{color:var(--mute)}
 .tools{position:fixed;left:14px;top:50%;transform:translateY(-58%);display:flex;flex-direction:column;gap:2px;padding:5px;z-index:4}
 .tools button{width:36px;height:30px;border:0;background:none;border-radius:8px;font-size:14px;color:#4b5864}
 .tools button:hover{background:var(--soft)}
@@ -109,6 +122,14 @@ button{font:inherit;color:inherit;cursor:pointer}
 
 <div class="kpis" id="kpis"></div>
 <div class="acts" id="corrs"></div>
+<div class="cpop" id="cpop">
+  <h4 id="cpTitle">통로</h4>
+  <small>가중치 0~100: 높을수록 덜 쓴다(1당 0.2 m 돌아가는 것으로 친다). 100이면 폐쇄. 다음 허가부터 적용되고, 지금 그 통로에 있는 로봇은 세우지 않는다.</small>
+  <div class="row2"><input type="range" id="cpW" min="0" max="100" step="5"><b id="cpWv" style="width:44px;text-align:right">0</b></div>
+  <input type="text" id="cpReason" placeholder="사유(필수): 예) 바닥 청소" maxlength="120">
+  <div class="row2"><button class="bad" id="cpClose">폐쇄</button><button id="cpOpen">해제(0)</button><span style="flex:1"></span><button id="cpCancel">닫기</button><button class="pri" id="cpApply">적용</button></div>
+  <div class="msg" id="cpMsg"></div>
+</div>
 
 <div class="tools card" id="tools">
   <button data-a="in" title="확대">＋</button><button data-a="out" title="축소">－</button>
@@ -126,7 +147,7 @@ button{font:inherit;color:inherit;cursor:pointer}
   <div class="tabs" id="tabs"></div>
   <div class="rows" id="rows"></div>
 </div>
-<div class="note">끌기: 이동 · 오른쪽 버튼(또는 Shift) 끌기: 회전 · 휠: 확대 · 두 번 누르기: 그 지점으로 · R1/R2: 로봇 따라가기 &nbsp;|&nbsp; 로봇 위치는 위치 추정(AMCL + 주행 기록) 값 · 상자 위치는 작업 상태에서 추론 · 팔 동작은 표시하지 않음</div>
+<div class="note">끌기: 이동 · 오른쪽 버튼(또는 Shift) 끌기: 회전 · 휠: 확대 · 두 번 누르기: 그 지점으로 · R1/R2: 로봇 따라가기 &nbsp;|&nbsp; 로봇 위치는 위치 추정(AMCL + 주행 기록) 값 · 상자 위치는 작업 상태에서 추론 · 팔·집게는 실제 관절 자세(TF) · 바닥의 띠: 주행 예정 경로(Nav2)</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -174,24 +195,216 @@ function buildWarehouse(data) {
     inst.castShadow = g.opacity >= 1; inst.receiveShadow = true; scene.add(inst);
   }
 }
+// 차체 치수: Clearpath Husky A200 모델의 TF 값(base_footprint 기준. 상판 0.356 m, 바퀴 중심 ±0.256·±0.278 m, 반지름 0.165 m,
+// 범퍼 ±0.481 m). 적재함: robots/robot_2/tray.urdf.xacro(바닥 0.60×0.50 m, 테 높이 0.06 m, 상판 위 0.15 m)
 function buildRobot(role, color) {
   const g = new THREE.Group();
-  box(.99, .25, .67, 0xf2c230, 0, .26, 0, g);                                  // 차체(Husky)
-  box(.99, .03, .67, 0x2c2e34, 0, .40, 0, g);
-  [[-.26, .29], [.26, .29], [-.26, -.29], [.26, -.29]].forEach(([x, z]) => {
+  box(.86, .224, .44, 0xf2c230, 0, .244, 0, g);                                // 몸통(Husky)
+  box(.80, .012, .50, 0x2c2e34, 0, .362, 0, g);                                // 상판
+  [.481, -.481].forEach(x => box(.05, .09, .58, 0x2c2e34, x, .223, 0, g));      // 범퍼
+  [[-.256, .278], [.256, .278], [-.256, -.278], [.256, -.278]].forEach(([x, z]) => {
     const w = new THREE.Mesh(new THREE.CylinderGeometry(.165, .165, .11, 18), new THREE.MeshLambertMaterial({color: 0x141518}));
     w.rotation.x = Math.PI / 2; w.position.set(x, .165, z); w.castShadow = true; g.add(w);
   });
-  box(.05, .06, .5, color, .5, .3, 0, g);                                      // 앞쪽 표시(팀 색)
+  box(.04, .05, .40, color, .43, .37, 0, g);                                   // 앞쪽 표시(팀 색)
   if (role === "transport") {                                                  // 적재함
-    box(.30, .14, .30, 0x8a8d95, 0, .49, 0, g); box(.60, .02, .50, 0xf2a020, 0, .57, 0, g);
-    [.24, -.24].forEach(z => box(.60, .06, .02, 0xf2a020, 0, .61, z, g)); [.29, -.29].forEach(x => box(.02, .06, .50, 0xf2a020, x, .61, 0, g));
-  } else {                                                                     // 접은 팔(모양만)
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(.065, .075, .42, 14), new THREE.MeshLambertMaterial({color: 0x9aa3ad}));
-    col.position.set(.2, .62, 0); col.castShadow = true; g.add(col);
-    box(.42, .09, .09, 0x6f7a86, .0, .86, 0, g); box(.09, .30, .09, 0x6f7a86, -.2, .70, 0, g); box(.10, .12, .16, 0x2c2e34, -.2, .50, 0, g);
+    box(.30, .15, .30, 0x8a8d95, 0, .44, 0, g); box(.60, .01, .50, 0xf2a020, 0, .521, 0, g);
+    [.24, -.24].forEach(z => box(.60, .06, .02, 0xf2a020, 0, .556, z, g)); [.29, -.29].forEach(x => box(.02, .06, .50, 0xf2a020, x, .556, 0, g));
+  } else {
+    g.userData.arm = buildArm(g);
+    poseArm(g.userData.arm, ARM_STOW);
   }
   scene.add(g); return g;
+}
+
+/* ───────── 조작 로봇 팔(UR5e)·집게(Robotiq 2F-140) ───────── */
+// 부품 자세 [x, y, z, qx, qy, qz, qw]: 차체 바닥(base_footprint) 기준, ROS 좌표(x 앞, y 왼쪽, z 위). 접은 자세(stow)의 TF 값
+const ARM_STOW = {
+  base_link: [.2, 0, .356, 0, 0, 0, 1], shoulder_link: [.2, 0, .519, 0, 0, 1, 0], upper_arm_link: [.2, 0, .519, -.5, .5, .5, .5],
+  forearm_link: [.2, 0, .944, 0, .7071, .7071, 0], wrist_1_link: [.592, .133, .944, -.5, .5, .5, .5],
+  wrist_2_link: [.692, .133, .944, .5, -.5, .5, -.5], wrist_3_link: [.692, .133, .844, -.7071, .7071, 0, 0], tool0: [.692, .133, .844, -.7071, .7071, 0, 0],
+  gripper_left_outer_knuckle: [.692, .103, .789, 0, -.41, .912, 0], gripper_left_outer_finger: [.692, .071, .793, 0, -.41, .912, 0],
+  gripper_left_inner_knuckle: [.692, .121, .783, 0, -.41, .912, 0], gripper_left_inner_finger: [.692, .038, .713, 0, -.7071, .7071, 0],
+  gripper_left_inner_finger_pad: [.692, .065, .667, 0, -.7071, .7071, 0],
+  gripper_right_outer_knuckle: [.692, .164, .789, -.41, 0, 0, .912], gripper_right_outer_finger: [.692, .195, .793, -.41, 0, 0, .912],
+  gripper_right_inner_knuckle: [.692, .146, .783, -.41, 0, 0, .912], gripper_right_inner_finger: [.692, .229, .713, -.7071, 0, 0, .7071],
+  gripper_right_inner_finger_pad: [.692, .201, .667, -.7071, 0, 0, .7071],
+};
+// UR 모델의 관절 축은 각 링크 프레임의 z축이다: [링크, 반지름, 길이]
+const UR_JOINTS = [["shoulder_link", .062, .15], ["upper_arm_link", .062, .15], ["forearm_link", .052, .13],
+                   ["wrist_1_link", .042, .11], ["wrist_2_link", .042, .11], ["wrist_3_link", .042, .07]];
+// 마디: [부모, 자식, 반지름]. 부모→자식 사이의 관절 축 방향 거리(UR의 옆 간격)는 꺾어서 그린다
+const UR_LINKS = [["base_link", "shoulder_link", .062], ["upper_arm_link", "forearm_link", .048], ["forearm_link", "wrist_1_link", .04],
+                  ["wrist_1_link", "wrist_2_link", .04], ["wrist_2_link", "wrist_3_link", .04]];
+const FINGER_LINKS = side => [[`gripper_${side}_outer_knuckle`, `gripper_${side}_outer_finger`, .011],
+                              [`gripper_${side}_outer_finger`, `gripper_${side}_inner_finger`, .011],
+                              [`gripper_${side}_inner_knuckle`, `gripper_${side}_inner_finger`, .009]];
+const UNIT_CYL = new THREE.CylinderGeometry(1, 1, 1, 16), UNIT_BOX = new THREE.BoxGeometry(1, 1, 1), Y_UP = new THREE.Vector3(0, 1, 0);
+const MAT = {arm: new THREE.MeshLambertMaterial({color: 0x9fb4c7}), cap: new THREE.MeshLambertMaterial({color: 0x2f6fa8}),
+             grip: new THREE.MeshLambertMaterial({color: 0x3a3d44}), pad: new THREE.MeshLambertMaterial({color: 0x15171a})};
+function part(geo, mat, parent) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; parent.add(m); return m; }
+function buildArm(g) {
+  const a = {joints: [], links: [], corner: [], fingers: [], pads: []};
+  for (const _ of UR_JOINTS) a.joints.push(part(UNIT_CYL, MAT.cap, g));
+  for (const _ of UR_LINKS) { a.links.push(part(UNIT_CYL, MAT.arm, g)); a.corner.push(part(UNIT_CYL, MAT.arm, g)); }
+  a.palm = part(UNIT_BOX, MAT.grip, g); a.coupling = part(UNIT_CYL, MAT.grip, g);
+  for (const side of ["left", "right"]) { for (const _ of FINGER_LINKS(side)) a.fingers.push(part(UNIT_CYL, MAT.grip, g)); a.pads.push(part(UNIT_BOX, MAT.pad, g)); }
+  return a;
+}
+// ROS 좌표 → 화면 좌표(차체 그룹 안): (x, y, z) → (x, z, -y)
+const L = v => new THREE.Vector3(v[0], v[2], -v[1]);
+function rotZ(q) {                     // 쿼터니언 q로 돌린 z축(ROS 좌표)
+  const [x, y, z, w] = q.slice(3);
+  return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+}
+function cylBetween(m, a, b, r) {      // a→b 원기둥
+  const d = new THREE.Vector3().subVectors(b, a), len = d.length();
+  m.visible = len > 1e-4; if (!m.visible) return;
+  m.position.copy(a).addScaledVector(d, .5); m.quaternion.setFromUnitVectors(Y_UP, d.normalize()); m.scale.set(r, len, r);
+}
+function cylAlong(m, c, axis, r, len) { // 중심 c, 축 axis(화면 좌표 단위 벡터)
+  m.position.copy(c); m.quaternion.setFromUnitVectors(Y_UP, axis); m.scale.set(r, len, r);
+}
+function boxBasis(m, c, xAxis, yAxis, size) { // 화면 좌표의 직교 축 두 개로 상자 방향을 정한다
+  const z = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize(), y = new THREE.Vector3().crossVectors(z, xAxis).normalize();
+  m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis.clone().normalize(), y, z)); m.position.copy(c); m.scale.set(...size);
+}
+function poseArm(a, f) {
+  const P = n => L(f[n]), Z = n => L(rotZ(f[n]));
+  UR_JOINTS.forEach(([n, r, len], i) => cylAlong(a.joints[i], P(n), Z(n), r, len));
+  UR_LINKS.forEach(([pa, ch, r], i) => {
+    const A = P(pa), B = P(ch), z = Z(ch), corner = B.clone().addScaledVector(z, -new THREE.Vector3().subVectors(B, A).dot(z));
+    cylBetween(a.links[i], A, corner, r); cylBetween(a.corner[i], corner, B, r);
+  });
+  // 집게: 공구 z축(손가락 쪽)과 두 손끝을 잇는 방향으로 손바닥 상자를 놓는다
+  const T = P("tool0"), tz = Z("tool0"), spread = new THREE.Vector3().subVectors(P("gripper_right_inner_finger_pad"), P("gripper_left_inner_finger_pad"));
+  if (spread.lengthSq() < 1e-6) spread.set(1, 0, 0);
+  cylAlong(a.coupling, T.clone().addScaledVector(tz, .012), tz, .038, .024);
+  boxBasis(a.palm, T.clone().addScaledVector(tz, .05), spread.clone().normalize(), tz, [.15, .055, .06]);
+  let k = 0;
+  ["left", "right"].forEach((side, s) => {
+    for (const [pa, ch, r] of FINGER_LINKS(side)) cylBetween(a.fingers[k++], P(pa), P(ch), r);
+    boxBasis(a.pads[s], P(`gripper_${side}_inner_finger_pad`), spread.clone().normalize(), tz, [.012, .065, .028]);
+  });
+}
+
+/* ───────── 움직임: 받은 자세 사이를 보간한다 ───────── */
+const MOTION_DELAY = .15, motionBuf = [];       // [{t(중계 노드 시각), robots: {id: [x, y, yaw, localized]}, arms}]
+let clockOffset = null;                         // 중계 노드 시각 - 이 화면의 시각(가장 빨리 온 응답 기준)
+function pushMotion(m) {
+  const off = m.t - performance.now() / 1000;
+  clockOffset = clockOffset === null ? off : Math.max(off, clockOffset - .002);   // 늦게 온 응답에 끌려가지 않게, 천천히만 낮춘다
+  if (motionBuf.length && m.t <= motionBuf[motionBuf.length - 1].t) return;
+  motionBuf.push({t: m.t, robots: Object.fromEntries(m.robots.map(r => [r.id, [r.x, r.y, r.yaw, r.localized]])), arms: m.arms || {}});
+  while (motionBuf.length > 40) motionBuf.shift();
+}
+const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
+function lerpFrame(a, b, k) {                   // [x, y, z, qx, qy, qz, qw]: 위치는 선형, 회전은 정규화한 선형(가까운 쪽)
+  const dot = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6], s = dot < 0 ? -1 : 1, q = [];
+  for (let i = 3; i < 7; i++) q.push(a[i] + (s * b[i] - a[i]) * k);
+  const n = Math.hypot(...q) || 1;
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, ...q.map(v => v / n)];
+}
+// 지금 그릴 움직임: 0.15초 전 시각을 사이에 둔 두 표본을 보간한다(앞으로 내다보지는 않는다)
+function motionNow() {
+  if (!motionBuf.length) return null;
+  const t = performance.now() / 1000 + clockOffset - MOTION_DELAY;
+  let i = motionBuf.length - 1;
+  while (i > 0 && motionBuf[i - 1].t >= t) i--;
+  const b = motionBuf[i], a = i > 0 ? motionBuf[i - 1] : b;
+  const k = b.t > a.t ? clamp((t - a.t) / (b.t - a.t)) : 1;
+  const robots = {}, arms = {};
+  for (const [id, rb] of Object.entries(b.robots)) {
+    const ra = a.robots[id] || rb;
+    robots[id] = [lerp(ra[0], rb[0], k), lerp(ra[1], rb[1], k), ra[2] + wrapAngle(rb[2] - ra[2]) * k, rb[3]];
+  }
+  for (const [id, fb] of Object.entries(b.arms)) {
+    const fa = a.arms[id];
+    arms[id] = fa ? Object.fromEntries(Object.entries(fb).map(([n, v]) => [n, fa[n] ? lerpFrame(fa[n], v, k) : v])) : fb;
+  }
+  return {robots, arms};
+}
+let motion = null;
+
+/* ───────── 집은 상자(관절 자세로 추론) ───────── */
+const GRIP_CLOSED = .125, GRAB_RADIUS = .15;            // 화면의 상자 위치는 추론값이라 실제와 몇 cm 다를 수 있다
+const gripWasOpen = {};                // 팀 -> 직전에 집게가 열려 있었는가
+const boxHold = {};                    // 물품 -> {pos, yaw, key(잡을 때의 작업 상태), held}
+function gripOf(team) {                // 그 팀 조작 로봇의 손끝 사이 중점과 간격(화면 좌표)
+  const rid = layout.teams[team] && layout.teams[team].manipulator, m = robotMesh[rid];
+  if (!m || !m.userData.arm || !(motion && motion.arms[rid])) return null;
+  const l = m.userData.arm.pads[0].getWorldPosition(new THREE.Vector3()), r = m.userData.arm.pads[1].getWorldPosition(new THREE.Vector3());
+  return {gap: l.distanceTo(r), mid: l.add(r).multiplyScalar(.5), yaw: m.rotation.y};
+}
+// 놓은 자리 기억의 기준. 같은 물품 이름이 다음 실행에도 나오므로 입고 사건 ID(실행마다 다르다)를 넣는다
+const holdKey = t => `${t.receipt}/${t.state}/${t.step}`;
+// 시뮬레이션을 다시 띄우면(시각이 되돌아가면) 이 화면이 기억하던 것을 모두 버린다
+let lastSimTime = null;
+function resetIfRestarted() {
+  if (lastSimTime !== null && state.sim_time < lastSimTime - 5) {
+    for (const k of Object.keys(boxHold)) delete boxHold[k];
+    for (const m of Object.values(boxMesh)) m.position.set(0, -5, 0);          // 다음 그리기에서 제자리로 바로 옮긴다
+    motionBuf.length = 0; clockOffset = null;
+  }
+  lastSimTime = state.sim_time;
+}
+function updateHolds() {
+  resetIfRestarted();
+  const byTeam = {};
+  for (const t of state.tasks) if (t.state === "RUNNING" && (t.step === "LOAD" || t.step === "UNLOAD")) (byTeam[t.team] = byTeam[t.team] || []).push(t);
+  for (const [obj, h] of Object.entries(boxHold)) {               // 작업 단계가 바뀌면 놓은 자리 기억을 버린다
+    const t = state.tasks.find(x => x.object === obj);
+    if (!t || holdKey(t) !== h.key) delete boxHold[obj];
+  }
+  for (const [team, tasks] of Object.entries(byTeam)) {
+    const g = gripOf(team); if (!g) continue;
+    const holding = tasks.find(t => boxHold[t.object] && boxHold[t.object].held);
+    const closing = g.gap < GRIP_CLOSED && gripWasOpen[team];
+    gripWasOpen[team] = g.gap >= GRIP_CLOSED;
+    if (g.gap < GRIP_CLOSED) {
+      let t = holding;
+      if (!t && closing) {                                         // 막 닫았다: 두 손끝 사이에 있던 상자를 집었다
+        let best = GRAB_RADIUS;
+        for (const x of tasks) { const m = boxMesh[x.object]; if (!m) continue; const d = m.position.distanceTo(g.mid); if (d < best) { best = d; t = x; } }
+      }
+      if (t) boxHold[t.object] = {pos: g.mid.clone(), yaw: g.yaw, key: holdKey(t), held: true};
+    } else if (holding) boxHold[holding.object].held = false;      // 놓았다: 그 자리에 둔다
+  }
+}
+
+/* ───────── 주행 예정 경로(Nav2 전역 계획) ───────── */
+const planMesh = {}, planKey = {};
+function drawPlan(rid, pts, color) {
+  let m = planMesh[rid];
+  if (!m) {
+    m = planMesh[rid] = new THREE.Group();
+    m.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color, transparent: true, opacity: .7, depthWrite: false, side: THREE.DoubleSide})));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(.16, .24, 28), new THREE.MeshBasicMaterial({color, transparent: true, opacity: .9, depthWrite: false, side: THREE.DoubleSide}));
+    ring.rotation.x = -Math.PI / 2; m.add(ring); scene.add(m);
+  }
+  m.visible = !!pts && pts.length >= 2;
+  if (!m.visible) return;
+  const key = pts.length + ":" + pts[0] + ":" + pts[pts.length - 1];
+  if (planKey[rid] === key) return;
+  planKey[rid] = key;
+  const pos = [], idx = [], hw = .06;
+  pts.forEach((p, i) => {
+    const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+    let dx = q[0] - o[0], dy = q[1] - o[1]; const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+    const a = W(p[0] - dy * hw, p[1] + dx * hw, .025), b = W(p[0] + dy * hw, p[1] - dx * hw, .025);
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    if (i) { const j = 2 * i; idx.push(j - 2, j - 1, j, j - 1, j + 1, j); }
+  });
+  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx);
+  m.children[0].geometry.dispose(); m.children[0].geometry = geo;
+  const e = pts[pts.length - 1]; m.children[1].position.copy(W(e[0], e[1], .03));
+}
+// 로봇이 지나온 부분은 잘라 낸다(로봇에서 가장 가까운 점부터)
+function remainingPlan(pts, r) {
+  if (!pts || !r) return pts;
+  let best = 0, bd = Infinity;
+  pts.forEach((p, i) => { const d = Math.hypot(p[0] - r.x, p[1] - r.y); if (d < bd) { bd = d; best = i; } });
+  return [[r.x, r.y], ...pts.slice(best + 1)];
 }
 function init3D() {
   renderer = new THREE.WebGLRenderer({canvas: $("#cv"), antialias: true, alpha: true});
@@ -235,13 +448,15 @@ function resize() { if (!renderer) return; const w = sceneEl.clientWidth, h = sc
 function addLabel(fn) { const el = document.createElement("div"); el.className = "lab"; $("#labels").appendChild(el); labels.push({el, fn}); }
 
 /* ───────── 배치에 딸린 것들: 통로 바닥 표시, 로봇, 라벨 ───────── */
+// 통로 가중치(운영자 설정, 0~100): 높을수록 덜 쓰고 100이면 폐쇄
+const corrWeightText = c => c.closed ? " · 폐쇄" : c.weight > 0 ? ` · 가중치 ${c.weight}` : "";
 const CORR_COLOR = {FREE: 0x2fa56f, RESERVED: 0xf0a020, OCCUPIED: 0x3b7de0, BLOCKED_UNKNOWN: 0xd9484a};
 const CORR_CSS = {FREE: "#2fa56f", RESERVED: "#f0a020", OCCUPIED: "#3b7de0", BLOCKED_UNKNOWN: "#d9484a"};
 function buildDynamic() {
   for (const [cid, c] of Object.entries(layout.corridors)) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(c.x_max - c.x_min, .014, 2 * c.half_width), new THREE.MeshBasicMaterial({color: CORR_COLOR.FREE, transparent: true, opacity: .0}));
     m.position.copy(W((c.x_min + c.x_max) / 2, c.y, .012)); scene.add(m); corridorMesh[cid] = m;
-    addLabel(() => { const s = corridorState(cid); return {p: [(c.x_min + c.x_max) / 2, 1.3, -c.y], h: `<b>${cid}</b> <em>${s.state}${s.owner ? " · " + s.owner : ""}</em>`}; });
+    addLabel(() => { const s = corridorState(cid); return {p: [(c.x_min + c.x_max) / 2, 1.3, -c.y], h: `<b>${cid}</b> <em>${s.state}${s.owner ? " · " + s.owner : ""}${corrWeightText(s)}</em>`}; });
   }
   for (const [tid, team] of Object.entries(layout.teams)) {
     for (const [role, rid] of [["manipulator", team.manipulator], ["transport", team.transport]]) {
@@ -291,15 +506,29 @@ function draw(dt) {
   if (follow && robotMesh[follow] && robotMesh[follow].visible) { look.x = robotMesh[follow].position.x; look.z = robotMesh[follow].position.z; }
   at.x = lerp(at.x, look.x, Math.min(1, dt * 8)); at.z = lerp(at.z, look.z, Math.min(1, dt * 8));
   camera.position.set(at.x + Math.sin(cam.az) * ce * rr, Math.sin(cam.el) * rr, at.z + Math.cos(cam.az) * ce * rr); camera.lookAt(at.x, 0, at.z);
+  motion = motionNow();
   if (state && layout) {
     for (const r of state.robots) { const m = robotMesh[r.id]; if (!m) continue; m.visible = r.localized;
       // 받은 위치로 부드럽게 따라간다(0.2초마다 받는 값 사이를 메운다)
-      const p = W(r.x, r.y, 0); m.position.lerp(p, Math.min(1, dt * 10)); let e = r.yaw - m.rotation.y; e = Math.atan2(Math.sin(e), Math.cos(e)); m.rotation.y += e * Math.min(1, dt * 10); }
-    for (const [cid, m] of Object.entries(corridorMesh)) { const s = corridorState(cid).state; m.material.color.setHex(CORR_COLOR[s] ?? 0x999999); m.material.opacity = s === "FREE" ? .0 : .55; }
+      const mp = motion && motion.robots[r.id];
+      if (mp) { m.position.copy(W(mp[0], mp[1], 0)); m.rotation.y = mp[2]; }      // 보간한 자세 그대로
+      else { m.position.lerp(W(r.x, r.y, 0), Math.min(1, dt * 10)); m.rotation.y += wrapAngle(r.yaw - m.rotation.y) * Math.min(1, dt * 10); }
+      if (m.userData.arm) poseArm(m.userData.arm, (motion && motion.arms[r.id]) || ARM_STOW);
+      const plan = state.plans && state.plans[r.id];
+      drawPlan(r.id, r.localized && plan ? remainingPlan(plan, r) : null, TEAM_COLOR[r.team] || 0x888888); }
+    for (const [cid, m] of Object.entries(corridorMesh)) {
+      const c = corridorState(cid), s = c.state;
+      if (s === "FREE" && c.closed) { m.material.color.setHex(0x5d6470); m.material.opacity = .6; }                  // 폐쇄
+      else if (s === "FREE" && c.weight > 0) { m.material.color.setHex(0xf0a020); m.material.opacity = .08 + .3 * c.weight / 100; } // 가중치
+      else { m.material.color.setHex(CORR_COLOR[s] ?? 0x999999); m.material.opacity = s === "FREE" ? .0 : .55; }
+    }
     const seen = new Set();
-    for (const t of state.tasks) { const p = boxPosition(t); if (!p) continue; seen.add(t.object);
+    updateHolds();
+    for (const t of state.tasks) { const h = boxHold[t.object], p = h ? null : boxPosition(t); if (!h && !p) continue; seen.add(t.object);
       const m = boxMesh[t.object] || (boxMesh[t.object] = box(BOX, BOX, BOX, 0xc9a26b, 0, -5, 0));
-      m.visible = true; const target = W(p[0], p[1], p[2]); if (m.position.y < -1) m.position.copy(target); else m.position.lerp(target, Math.min(1, dt * 10)); m.rotation.y = p[3];
+      m.visible = true;
+      if (h) { m.position.copy(h.pos); m.rotation.y = h.yaw; }
+      else { const target = W(p[0], p[1], p[2]); if (m.position.y < -1) m.position.copy(target); else m.position.lerp(target, Math.min(1, dt * 10)); m.rotation.y = p[3]; }
       m.material.color.setHex(t.state === "COMPLETED" ? 0x4caf7a : 0xc9a26b); }
     for (const [id, m] of Object.entries(boxMesh)) if (!seen.has(id)) m.visible = false;
   }
@@ -356,7 +585,7 @@ function renderUI() {
   $("#kpis").innerHTML = [["대기", count("QUEUED"), "입고됐고 아직 싣지 않음"], ["진행", count("ASSIGNED") + count("RUNNING"), "배정 · 싣기 · 운송 · 내려놓기"],
     ["완료", count("COMPLETED"), "선반에 놓인 것이 확인됨"], ["실패", failed, failed ? "사람이 확인해야 한다" : "없음"], ["선반 재고", count("COMPLETED"), `자리 ${slots}곳 중`]]
     .map(([h, v, s]) => `<div class="card kpi"><h4>${h}</h4><div class="v">${v}<small>${h === "선반 재고" ? "/ " + slots : "건"}</small></div><div class="s">${s}</div></div>`).join("");
-  $("#corrs").innerHTML = state.corridors.map(c => `<div class="corr"><i style="background:${CORR_CSS[c.state] || "#999"}"></i>${esc(c.id)} <em>${esc(c.state)}${c.owner ? " · " + esc(c.owner) : ""}</em></div>`).join("")
+  $("#corrs").innerHTML = state.corridors.map(c => `<div class="corr${state.control ? " ctl" : ""}" data-cid="${esc(c.id)}" title="${state.control ? "눌러서 가중치·폐쇄 바꾸기" : ""}"><i style="background:${c.closed ? "#5d6470" : CORR_CSS[c.state] || "#999"}"></i>${esc(c.id)} <em>${esc(c.state)}${c.owner ? " · " + esc(c.owner) : ""}${esc(corrWeightText(c))}</em></div>`).join("")
     || `<div class="corr"><em>통로 상태 없음(작업 관리가 떠 있지 않다)</em></div>`;
   // 경로 카드: 진행 중인 작업들(없으면 가장 최근 작업)
   const active = T.filter(t => ["ASSIGNED", "RUNNING", "RETRY_PENDING"].includes(t.state)), shown = active.length ? active : T.slice(-1);
@@ -411,6 +640,7 @@ function renderList() {
       : e.kind === "charge" ? (e.phase === "start" ? `충전 시작 (${(e.low || []).join(", ")} 저전력, 목표 ${e.target}%) — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}` : `충전 ${e.ok ? "끝" : "실패"} — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}`)
       : e.kind === "handover" ? `${e.robot} 인계 잠금 ${e.action === "lock" ? "설정" : "해제"}${e.ok ? "" : " 실패 — " + e.message}`
       : e.kind === "load_confirm" ? `${e.robot} 적재 확인 자리 ${e.slot} (${e.expected === "STOWED" ? "실림" : "비었음"}) ${e.ok ? "성공" : "실패"}`
+      : e.kind === "corridor_weight" ? `통로 가중치: ${e.message}` : e.kind === "corridor_wait" ? `통로 대기: 빈 통로 ${e.free.join(", ")}가 모두 폐쇄`
       : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;
     return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
   $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;
@@ -431,6 +661,40 @@ async function poll() {
   try { const r = await fetch("/api/state", {cache: "no-store"}); if (r.ok) { state = await r.json(); lastOk = Date.now(); } } catch (e) { /* 끊기면 마지막 값을 그대로 둔다 */ }
   setTimeout(poll, 200);
 }
+/* ───────── 통로 가중치·폐쇄(관제 화면에서 바꾸는 유일한 것) ───────── */
+let cpCid = null;
+function openCorridorPop(cid) {
+  const c = state && state.corridors.find(x => x.id === cid); if (!c || !state.control) return;
+  cpCid = cid; $("#cpTitle").textContent = `통로 ${cid} — 지금 ${c.state}${c.owner ? " · " + c.owner : ""}${corrWeightText(c)}`;
+  $("#cpW").value = c.weight || 0; $("#cpWv").textContent = c.closed ? "폐쇄" : String(c.weight || 0); $("#cpMsg").textContent = "";
+  $("#cpop").style.display = "block";
+}
+async function sendWeight(weight) {
+  const reason = $("#cpReason").value.trim();
+  if (!reason) { $("#cpMsg").textContent = "사유를 적어 주세요(기록에 남습니다)"; $("#cpReason").focus(); return; }
+  const label = weight >= 100 ? "폐쇄" : weight === 0 ? "해제(가중치 0)" : `가중치 ${weight}`;
+  if (!confirm(`통로 ${cpCid}를 ${label}로 바꿉니다.\n사유: ${reason}`)) return;
+  $("#cpMsg").textContent = "보내는 중…";
+  try {
+    const r = await fetch("/api/corridor_weight", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({corridor_id: cpCid, weight, reason})});
+    const out = await r.json().catch(() => ({message: `응답 ${r.status}`}));
+    $("#cpMsg").textContent = (out.accepted ? "적용: " : "거절: ") + out.message;
+  } catch (e) { $("#cpMsg").textContent = "보내지 못했다: " + e.message; }
+}
+function initCorridorPop() {
+  $("#corrs").addEventListener("click", e => { const el = e.target.closest(".corr[data-cid]"); if (el) openCorridorPop(el.dataset.cid); });
+  $("#cpW").addEventListener("input", () => { const v = +$("#cpW").value; $("#cpWv").textContent = v >= 100 ? "폐쇄" : String(v); });
+  $("#cpApply").addEventListener("click", () => sendWeight(+$("#cpW").value));
+  $("#cpClose").addEventListener("click", () => sendWeight(100));
+  $("#cpOpen").addEventListener("click", () => sendWeight(0));
+  $("#cpCancel").addEventListener("click", () => { $("#cpop").style.display = "none"; cpCid = null; });
+}
+async function pollMotion() {
+  const t0 = performance.now();
+  try { const r = await fetch("/api/motion", {cache: "no-store"}); if (r.ok) pushMotion(await r.json()); } catch (e) { /* 끊기면 마지막 자세에 멈춘다 */ }
+  setTimeout(pollMotion, Math.max(0, 50 - (performance.now() - t0)));
+}
 async function start() {
   init3D();
   let last = performance.now();
@@ -440,7 +704,8 @@ async function start() {
     const [sceneData, layoutData] = await Promise.all([fetch("/api/scene").then(r => r.json()), fetch("/api/layout").then(r => r.json())]);
     buildWarehouse(sceneData); layout = layoutData; buildDynamic();
   } catch (e) { $("#route").innerHTML = `<div class="empty">창고 형상을 받지 못했다: ${esc(e.message)}</div>`; }
-  poll();
+  initCorridorPop();
+  poll(); pollMotion();
 }
 start();
 </script>

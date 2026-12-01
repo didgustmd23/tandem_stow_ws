@@ -391,7 +391,9 @@ private:
     const double now = steadyNow(), left = authorityLeft();
     if (!active_ || active_->execution_id != req.execution_id) {
       res.reason = "NO_ACTIVE_GOAL";
-    } else if (active_->goal_id != req.goal_id) {
+    } else if (active_->goal_id.empty() && req.kind != ExecutionLease::Request::KIND_FIRST) {
+      res.reason = "GOAL_MISMATCH";
+    } else if (!active_->goal_id.empty() && active_->goal_id != req.goal_id) {
       res.reason = "GOAL_MISMATCH";
     } else if (left <= 0.0) {
       res.reason = "ASSIGNMENT_INVALID";
@@ -402,6 +404,9 @@ private:
         active_->revoked = true;
         res.reason = "LEASE_RESYNC_UNCERTAIN";
       } else {
+        // 수락 응답보다 lease 요청이 먼저 올 수 있다(조작 서버는 받자마자 요청한다). 그때는 이 실행의 Goal UUID를
+        // 여기서 묶고, 수락 응답이 오면 같은지 확인한다(다르면 철회)
+        if (active_->goal_id.empty()) {active_->goal_id = req.goal_id;}
         active_->generation = 1;
         res.granted = true;
       }
@@ -739,17 +744,36 @@ private:
       [this, handle](ManipHandle::SharedPtr, const std::shared_ptr<const ManipulateObject::Feedback> fb) {
         feedback(handle, fb->phase, fb->progress_ratio);
       };
+    {
+      // 보내기 전에 이 실행을 진행 중으로 둔다. 조작 서버는 수락하자마자 lease를 요청하므로 수락 응답보다 먼저 올 수 있다.
+      // Goal UUID는 아직 모른다(클라이언트가 보낼 때 만든다): 첫 lease 요청이 묶고, 수락 응답으로 확인한다
+      std::lock_guard<std::mutex> guard(lease_mutex_);
+      active_ = ActiveManip{goal->execution_id, "", 0, 0.0, false};
+    }
     auto sent = manip_client_->async_send_goal(mg, options);
     if (sent.wait_for(std::chrono::seconds(20)) != std::future_status::ready || !sent.get()) {
+      {
+        std::lock_guard<std::mutex> guard(lease_mutex_);
+        active_.reset();
+      }
       finish(handle, result, Result::STATUS_FAILED, Result::ERROR_UNAVAILABLE, "조작 서버가 Goal을 받지 않았다");
       return;
     }
     auto manip = sent.get();
     arm_stowed_ = false;                       // 지금부터 팔이 움직인다
+    bool goal_mismatch = false;
     {
-      // 조작 서버가 이 Goal로 lease를 요청한다. Goal의 UUID로 묶는다
       std::lock_guard<std::mutex> guard(lease_mutex_);
-      active_ = ActiveManip{goal->execution_id, uuidHex(manip->get_goal_id()), 0, 0.0, false};
+      const std::string real = uuidHex(manip->get_goal_id());
+      if (active_->goal_id.empty()) {
+        active_->goal_id = real;
+      } else if (active_->goal_id != real) {
+        goal_mismatch = true;                  // 다른 Goal이 이 실행 ID로 lease를 받아 갔다
+      }
+    }
+    if (goal_mismatch) {
+      revokeLease("lease를 받은 Goal이 이 실행의 Goal과 다르다");
+      manip_client_->async_cancel_goal(manip);
     }
     auto done = manip_client_->async_get_result(manip);
 

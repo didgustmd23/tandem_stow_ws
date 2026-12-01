@@ -72,7 +72,8 @@ from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, Manipulat
 from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList, FailureEvent, FailureEventList, GroupTask,
                                GroupTaskList, HoldStatus, HoldStatusList, LoadState, OperationMode, ReceiptEvent)
 from ts_interfaces.srv import (CancelTask, CheckAssignment, QueryExecution, RequestHold, RequestResumeReview, RequestSafeStop,
-                               SetDriveLock)
+                               SetCorridorWeight, SetDriveLock)
+from ts_operations import corridor_policy
 from ts_operations import holds as hb
 from ts_operations import input_guard
 from ts_operations import ledger_store
@@ -127,7 +128,10 @@ class TaskManager(Node):
         self.lock = threading.RLock()
         self.group = ReentrantCallbackGroup()
         self.tasks, self.order, self.receipts = {}, [], set()
-        self.corridors = {cid: dict(state=CorridorState.STATE_FREE, owner='', grant='', revision=0) for cid in self.site.corridors}
+        # weight: 운영자가 정한 통로 가중치(0~100, 100이면 폐쇄). 상태 파일에 함께 남는다
+        self.corridors = {cid: dict(state=CorridorState.STATE_FREE, owner='', grant='', revision=0, weight=0.0)
+                          for cid in self.site.corridors}
+        self.corridor_closed_warned = 0.0
         self.inventory, self.reserved = {}, {}        # 목적지 자리 -> 놓인 물품 ID / 예약한 작업 ID
         self.poses = {}                               # 로봇 -> (x, y): 위치 추정
         self.grant_count = 0
@@ -243,6 +247,7 @@ class TaskManager(Node):
         self.create_service(RequestHold, '/fleet/holds/request', self.on_hold_request, callback_group=self.group)
         self.create_service(RequestResumeReview, '/fleet/holds/resume_review', self.on_resume_review, callback_group=self.group)
         self.create_service(CancelTask, '/fleet/tasks/cancel', self.on_cancel, callback_group=self.group)
+        self.create_service(SetCorridorWeight, '/fleet/corridors/set_weight', self.on_corridor_weight, callback_group=self.group)
         self.create_service(CheckAssignment, '/fleet/assignment_check', self.on_assignment_check, callback_group=self.group)
         self.create_timer(1.0, self.publish, callback_group=self.group)
         self.create_timer(1.0, self.check_sources, callback_group=self.group)
@@ -570,6 +575,37 @@ class TaskManager(Node):
             self.set_task(task, state=GroupTask.STATE_CANCELED, message=f'취소: {request.reason or "운영자 요청"}')
         return response
 
+    def on_corridor_weight(self, request, response):
+        """운영자의 통로 가중치 설정. 다음 허가부터 적용한다(지금 통로에 있거나 허가를 받은 로봇은 그대로 둔다)."""
+        cid = request.corridor_id
+        try:
+            weight = corridor_policy.clamp_weight(request.weight)
+        except ValueError as e:
+            weight = None
+            response.accepted, response.message = False, str(e)
+        if weight is not None:
+            with self.lock:
+                c = self.corridors.get(cid)
+                if c is None:
+                    response.accepted, response.message = False, f'통로 {cid!r}가 없다'
+                else:
+                    before, c['weight'] = c['weight'], weight
+                    c['revision'] += 1
+                    closed = corridor_policy.is_closed(weight)
+                    response.accepted, response.weight, response.closed = True, weight, closed
+                    response.message = (f'통로 {cid} 가중치 {before:g} → {weight:g}' + (' (폐쇄: 새 허가를 내지 않는다)' if closed else '')
+                                        + (f'. 지금 {c["owner"]}가 쓰고 있다(세우지 않는다)' if c['owner'] else ''))
+        self.record('corridor_weight', request_id=request.request_id, corridor=cid, weight=request.weight,
+                    accepted=response.accepted, applied=response.weight, closed=response.closed, reason=request.reason,
+                    message=response.message)
+        # rclpy 로거는 한 호출 자리에서 심각도를 바꾸면 예외를 낸다: 자리를 나눈다
+        if response.accepted:
+            self.get_logger().info(f'[통로 가중치] {response.message}')
+            self.publish()
+        else:
+            self.get_logger().warn(f'[통로 가중치] 거절: {response.message}')
+        return response
+
     def publishers_problem(self, key, robot, topic):
         endpoints = [(e.node_namespace, e.node_name) for e in self.get_publishers_info_by_topic(topic)]
         problems = input_guard.unexpected_publishers(self.sources, key, robot, endpoints)
@@ -683,6 +719,7 @@ class TaskManager(Node):
             for cid, c in s['corridors'].items():
                 if cid in self.corridors:
                     self.corridors[cid] = dict(c)
+                    self.corridors[cid].setdefault('weight', 0.0)        # 가중치가 없던 때의 상태 파일
                     if c['state'] in (CorridorState.STATE_RESERVED, CorridorState.STATE_OCCUPIED):
                         self.restore_corridors.append(cid)
             self.grant_count, self.transfer_count, self.trip_count = s['grant_count'], s['transfer_count'], s['trip_count']
@@ -798,7 +835,7 @@ class TaskManager(Node):
             for cid, c in sorted(self.corridors.items()):
                 corridors.corridors.append(CorridorState(
                     corridor_id=cid, state=c['state'], owner_robot_id=c['owner'], active_grant_id=c['grant'],
-                    corridor_revision=c['revision']))
+                    corridor_revision=c['revision'], weight=float(c['weight']), closed=corridor_policy.is_closed(c['weight'])))
         self.task_pub.publish(tasks)
         self.corridor_pub.publish(corridors)
         if self.agent:
@@ -905,38 +942,26 @@ class TaskManager(Node):
     def acquire(self, requests, timeout=900.0):
         """로봇들에게 통로를 하나씩 내준다. requests는 [(로봇, 지금의 y)], 결과는 {로봇: 통로}.
         함께 요청한 로봇들의 경로가 출발 쪽에서 엇갈리지 않게, y 순서대로 통로를 맞춰 준다
-        (남쪽 로봇에게 남쪽 통로). 빈 통로가 요청보다 적으면 있는 만큼만 내주고(결과에 없는 로봇은 나중에
+        (남쪽 로봇에게 남쪽 통로). 운영자가 정한 통로 가중치만큼 그 통로를 덜 쓰고, 폐쇄된 통로는 내주지 않는다
+        (corridor_policy). 쓸 수 있는 빈 통로가 요청보다 적으면 있는 만큼만 내주고(결과에 없는 로봇은 나중에
         혼자 다시 요청한다), 하나도 없으면 생길 때까지 기다린다."""
-        requests = sorted(requests, key=lambda r: r[1])
         end = time.time() + timeout
+        ys = {cid: c['y'] for cid, c in self.site.corridors.items()}
         while rclpy.ok() and time.time() < end:
             with self.lock:
-                free = sorted((cid for cid, c in self.corridors.items() if c['state'] == CorridorState.STATE_FREE),
-                              key=lambda cid: self.site.corridors[cid]['y'])
-                if free:
-                    best, best_cost = None, None
-                    count = min(len(free), len(requests))
-                    # 통로가 모자라면 요청 가운데 어느 로봇들에게 줄지도 함께 고른다(가장 덜 돌아가는 조합)
-                    for chosen in self.combinations(requests, count):
-                        for combo in self.combinations(free, count):
-                            cost = sum(abs(self.site.corridors[cid]['y'] - y) for cid, (_, y) in zip(combo, chosen))
-                            if best is None or cost < best_cost:
-                                best, best_cost = list(zip(combo, chosen)), cost
-                    for cid, (robot, _) in best:
+                free = [cid for cid, c in self.corridors.items() if c['state'] == CorridorState.STATE_FREE]
+                weights = {cid: c['weight'] for cid, c in self.corridors.items()}
+                best = corridor_policy.choose(requests, free, ys, weights)
+                if best:
+                    for cid, robot in best:
                         self.grant(cid, robot)
-                    return {robot: cid for cid, (robot, _) in best}
+                    return {robot: cid for cid, robot in best}
+            if free and time.monotonic() - self.corridor_closed_warned > 60.0:
+                self.corridor_closed_warned = time.monotonic()
+                self.get_logger().warn(f'빈 통로 {sorted(free)}가 모두 폐쇄되어 있다 — 가중치를 낮출 때까지 기다린다')
+                self.record('corridor_wait', robots=[r for r, _ in requests], free=sorted(free), reason='모두 폐쇄')
             time.sleep(1.0)
         return {}
-
-    @staticmethod
-    def combinations(items, count):
-        """items에서 순서를 지켜 count개를 고르는 모든 경우."""
-        if count == 0:
-            yield ()
-            return
-        for i, item in enumerate(items):
-            for rest in TaskManager.combinations(items[i + 1:], count - 1):
-                yield (item,) + rest
 
     def outside(self, robot, cid):
         """위치 추정으로 볼 때 로봇이 통로 밖에 있는가(통로 끝에서 0.6 m 넘게 벗어났는가)."""
