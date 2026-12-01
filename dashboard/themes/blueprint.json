@@ -1,0 +1,10 @@
+{
+  "label": "도면",
+  "description": "단색 면과 선. 그림자 없음, 가장 가볍다. 배치·경로를 볼 때",
+  "ui": {"--bg": "#0d2440", "--card": "#12304f", "--line": "#21476d", "--ink": "#dcecff", "--mute": "#8fb1d6", "--soft": "#173a5e",
+         "--page": "#0d2440", "--sh": "0 0 0 1px #3d6c9d"},
+  "scene": {"background": "#0d2440", "fog": null,
+            "hemi": {"sky": "#ffffff", "ground": "#ffffff", "intensity": 1.0},
+            "sun": {"color": "#ffffff", "intensity": 0.0}, "shadows": false, "toneMapping": false, "exposure": 1.0, "env": false},
+  "materials": {"kind": "flat", "mono": "#16406e", "wire": "#7fb8ff"}
+}

@@ -38,6 +38,7 @@ def setup(context):
         'inject_grasp_failures': int(arg('inject_grasp_failures')),
         'verify_holding': arg('verify_holding').lower() == 'true',
         'require_lease': arg('require_lease').lower() == 'true',
+        'velocity_scale': float(arg('velocity_scale')),
     }
     return [Node(
         package='ts_manipulation', executable='manipulate_object_server', name='manipulation_server',
@@ -58,5 +59,7 @@ def generate_launch_description():
         DeclareLaunchArgument('verify_holding', default_value='true'),
         # 실행기의 lease 없이는 팔을 움직이지 않는다. false는 시험 하네스가 이 서버를 직접 부를 때만(TS_REQUIRE_LEASE=false)
         DeclareLaunchArgument('require_lease', default_value='true'),
+        # 팔의 속도·가속도 배율(MoveIt 최대값 대비). 0.3이던 것을 0.5로 올렸다(조작 1회 45초 안팎 → 단축). 실물에서는 낮춰 시작한다
+        DeclareLaunchArgument('velocity_scale', default_value='0.5'),
         OpaqueFunction(function=setup),
     ])

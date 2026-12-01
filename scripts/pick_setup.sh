@@ -114,7 +114,9 @@ sleep 3
 ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/robot_1/" use_sim_time:=true > log/moveit_robot_1.log 2>&1 &
 # 조작 액션 서버(/robot_1/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.
 # 환경 변수 TS_INJECT_GRASP_FAILURES=N 을 주면 처음 N번의 집기를 헛집기로 만든다(복구 시험용 고장 주입).
+# TS_ARM_SPEED: 팔 속도·가속도 배율(기본 0.5)
 ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/robot_1/" \
+  velocity_scale:="${TS_ARM_SPEED:-0.5}" \
   inject_grasp_failures:="${TS_INJECT_GRASP_FAILURES:-0}" verify_holding:="${TS_VERIFY_HOLDING:-true}" \
   gripper_grasp:="${TS_GRIPPER_GRASP:-0.26}" require_lease:="${TS_REQUIRE_LEASE:-true}" > log/manipulation_robot_1.log 2>&1 &
 # 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.

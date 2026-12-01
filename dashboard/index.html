@@ -25,15 +25,32 @@
   --mono:"JetBrains Mono","Cascadia Mono",Consolas,"D2Coding",monospace;
   --sans:"Pretendard","Inter","Segoe UI","Malgun Gothic",sans-serif;
   --sh:0 2px 10px #1b2a3a14,0 0 0 1px #1b2a3a0a;
+  --page:linear-gradient(#eef1f4,#dfe5ea);
 }
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;overflow:hidden;background:linear-gradient(#eef1f4,#dfe5ea);color:var(--ink);font:13px/1.45 var(--sans)}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--page);color:var(--ink);font:13px/1.45 var(--sans)}
+.camdock{position:fixed;right:14px;top:104px;width:300px;max-height:calc(100vh - 420px);overflow:auto;display:flex;flex-direction:column;gap:8px;z-index:4}
+.camhead{display:flex;align-items:center;gap:6px;padding:7px 10px;font-size:12.5px}
+.camhead select,.camctl button,.camhead button{border:1px solid var(--line);border-radius:7px;background:var(--soft);color:var(--ink);font:inherit;font-size:11.5px;padding:3px 6px}
+.camcard{padding:8px;font-size:12px}.camcard.big{width:600px;align-self:flex-end}
+.camtop{display:flex;align-items:center;gap:6px;margin-bottom:6px}.camtop i{width:9px;height:9px;border-radius:3px;flex:none}
+.camtop em{font-style:normal;color:var(--mute);margin-left:auto;font-family:var(--mono);font-size:11px}
+.camimg{position:relative;border-radius:8px;overflow:hidden;background:#000;min-height:60px}
+.camimg img{width:100%;display:block}.camimg canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.camimg .none{position:absolute;inset:0;display:grid;place-items:center;color:#9aa;font-size:11px}
+.camctl{display:flex;gap:5px;margin-top:6px}.camctl button.on{background:var(--acc-soft);color:var(--acc);border-color:var(--acc)}
+.lab.click{pointer-events:auto;cursor:pointer}.lab.click:hover{box-shadow:0 0 0 2px var(--acc)}
+.spop{position:fixed;left:62px;top:50%;transform:translateY(-50%);width:290px;padding:14px;z-index:7;display:none;font-size:12.5px}
+.spop h4{margin:0 0 10px;font-size:13px}.spop label{display:flex;align-items:center;gap:8px;margin:8px 0 2px;font-weight:600}
+.spop select{flex:1;padding:5px 6px;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--ink);font:inherit}
+.spop small{color:var(--mute);display:block}
+.spop .chk{font-weight:500;margin:4px 0}.spop .chk input{margin:0}.spop .msg{margin-top:8px;color:var(--mute);min-height:1.2em}
 button{font:inherit;color:inherit;cursor:pointer}
 .mono{font-family:var(--mono)}
 .scene{position:fixed;inset:0;cursor:grab}
 .scene canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 .card{background:var(--card);border-radius:14px;box-shadow:var(--sh)}
-.top{position:fixed;left:0;right:0;top:0;height:52px;background:#fffffff2;backdrop-filter:blur(8px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 16px;z-index:5}
+.top{position:fixed;left:0;right:0;top:0;height:52px;background:var(--card);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 16px;z-index:5}
 .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;margin-right:6px}
 .brand i{width:26px;height:26px;border-radius:8px;background:var(--acc);display:grid;place-items:center;color:#fff;font:800 11px var(--sans);font-style:normal}
 .sp{flex:1}
@@ -45,11 +62,11 @@ button{font:inherit;color:inherit;cursor:pointer}
 .kpi .v{font:700 19px var(--sans);letter-spacing:-.02em;line-height:1.2}.kpi .v small{font-size:11px;font-weight:500;color:var(--mute);margin-left:3px}
 .kpi .s{font-size:10.5px;color:var(--mute);margin-top:3px;white-space:nowrap}
 .acts{position:fixed;right:14px;top:64px;display:flex;gap:8px;align-items:center;z-index:4}
-.corr{background:#fff;border-radius:10px;box-shadow:var(--sh);padding:7px 11px;font:12px var(--mono);display:flex;gap:7px;align-items:center;white-space:nowrap}
+.corr{background:var(--card);border-radius:10px;box-shadow:var(--sh);padding:7px 11px;font:12px var(--mono);display:flex;gap:7px;align-items:center;white-space:nowrap}
 .corr i{width:9px;height:9px;border-radius:3px}
 .corr em{font-style:normal;color:var(--mute)}
 .corr.ctl{cursor:pointer}.corr.ctl:hover{box-shadow:0 0 0 2px var(--acc)}
-.cpop{position:fixed;right:14px;top:104px;width:300px;background:#fff;border-radius:12px;box-shadow:0 8px 28px #1b2a3a33;padding:14px;z-index:7;display:none;font-size:12.5px}
+.cpop{position:fixed;right:14px;top:104px;width:300px;background:var(--card);border-radius:12px;box-shadow:0 8px 28px #1b2a3a33;padding:14px;z-index:7;display:none;font-size:12.5px}
 .cpop h4{margin:0 0 8px;font-size:13px}.cpop .row2{display:flex;gap:8px;align-items:center;margin:8px 0}
 .cpop input[type=range]{flex:1}.cpop input[type=text]{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit}
 .cpop button{border:0;border-radius:8px;padding:7px 10px;font:inherit;font-weight:600;cursor:pointer;background:var(--soft)}
@@ -62,7 +79,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .tools hr{width:20px;border:0;border-top:1px solid var(--line);margin:3px auto}
 .tools button.v,.tools button.f{font-size:10.5px;font-weight:600;white-space:nowrap}
 #scene{cursor:grab}#scene:active{cursor:grabbing}
-.lab{position:absolute;transform:translate(-50%,-100%);background:#fff;border-radius:7px;padding:2px 7px;font:10.5px var(--mono);white-space:nowrap;box-shadow:0 1px 4px #1b2a3a2a;pointer-events:none}
+.lab{position:absolute;transform:translate(-50%,-100%);background:var(--card);border-radius:7px;padding:2px 7px;font:10.5px var(--mono);white-space:nowrap;box-shadow:0 1px 4px #1b2a3a2a;pointer-events:none}
 .lab b{font-weight:600}.lab em{font-style:normal;color:var(--mute)}
 .banner{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:var(--bad);color:#fff;padding:12px 22px;border-radius:12px;font-weight:700;display:none;text-align:center;z-index:6;box-shadow:0 6px 24px #d9484a55}
 .banner small{display:block;font-weight:400;font-size:11px;opacity:.9}
@@ -75,7 +92,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .nd::before{content:"";position:absolute;left:-50%;right:50%;top:12px;height:2px;background:#dfe5ea}
 .nd:first-child::before{display:none}
 .nd.done::before,.nd.cur::before{background:var(--acc)}
-.nd .dot{position:relative;width:26px;height:26px;border-radius:50%;margin:0 auto;display:grid;place-items:center;background:#fff;border:2px solid #dfe5ea;font:600 9px var(--mono);color:var(--mute)}
+.nd .dot{position:relative;width:26px;height:26px;border-radius:50%;margin:0 auto;display:grid;place-items:center;background:var(--card);border:2px solid #dfe5ea;font:600 9px var(--mono);color:var(--mute)}
 .nd.done .dot{background:var(--acc);border-color:var(--acc);color:#fff;font-size:12px}
 .nd.cur .dot{border-color:var(--acc);color:var(--ink);box-shadow:0 0 0 4px var(--acc-soft)}
 .nd.bad .dot{background:var(--bad);border-color:var(--bad);color:#fff}
@@ -122,6 +139,11 @@ button{font:inherit;color:inherit;cursor:pointer}
 
 <div class="kpis" id="kpis"></div>
 <div class="acts" id="corrs"></div>
+<div class="camdock" id="camdock">
+  <div class="card camhead"><b>카메라</b><select id="camAdd" title="카메라 추가"><option value="">+ 추가</option></select>
+    <span style="flex:1"></span><button id="camFold" title="카메라 창 접기·펴기">접기</button></div>
+  <div id="camCards" style="display:flex;flex-direction:column;gap:8px"></div>
+</div>
 <div class="cpop" id="cpop">
   <h4 id="cpTitle">통로</h4>
   <small>가중치 0~100: 높을수록 덜 쓴다(1당 0.2 m 돌아가는 것으로 친다). 100이면 폐쇄. 다음 허가부터 적용되고, 지금 그 통로에 있는 로봇은 세우지 않는다.</small>
@@ -136,7 +158,20 @@ button{font:inherit;color:inherit;cursor:pointer}
   <button data-a="l" title="왼쪽으로 회전">↺</button><button data-a="r" title="오른쪽으로 회전">↻</button>
   <button data-a="home" title="처음 시점(전체 보기)">⌂</button><hr>
   <button class="f" data-f="robot_1" title="robot_1(조작 로봇)을 따라간다. 다시 누르면 해제">R1</button><button class="f" data-f="robot_2" title="robot_2(운송 로봇)을 따라간다. 다시 누르면 해제">R2</button><hr>
-  <button class="v on" data-v="iso">3D</button><button class="v" data-v="side">측면</button><button class="v" data-v="top">상단</button><button class="v" data-v="plan">평면</button>
+  <button class="v on" data-v="iso">3D</button><button class="v" data-v="side">측면</button><button class="v" data-v="top">상단</button><button class="v" data-v="plan">평면</button><hr>
+  <button class="v" id="lookBtn" title="테마(화면 색·조명)와 스킨(로봇 모양)">모양</button>
+</div>
+<div class="spop card" id="spop">
+  <h4>화면 모양</h4>
+  <label>테마 <select id="themeSel"></select></label><small id="themeDesc"></small>
+  <label>스킨 <select id="skinSel"></select></label>
+  <small>단순: 가볍다 · 실제 메시: 로봇 모델(URDF)의 메시, 처음 한 번 약 17 MB를 불러온다 · 엑스레이: 반투명 메시와 링크 축</small>
+  <label style="margin-top:12px">겹쳐 보기</label>
+  <label class="chk"><input type="checkbox" id="ovTrails"> 자취(최근 2분, 오래될수록 흐리게)</label>
+  <label class="chk"><input type="checkbox" id="ovLidar"> 라이다 점(앞·뒤 2D 라이다, 5 Hz)</label>
+  <label class="chk"><input type="checkbox" id="ovAlarms"> 경보 표시(보류 주황 · 실패·격리·전체 정지 빨강)</label>
+  <div class="msg" id="skinMsg"></div>
+  <small>주소에 ?theme=dark&amp;skin=mesh 를 붙이면 그 모양으로 연다. 고른 것은 이 브라우저에 기억한다</small>
 </div>
 
 <div class="banner" id="banner">연결 끊김<small>중계 노드에서 상태를 받지 못하고 있다. 화면의 값은 마지막으로 받은 것이다</small></div>
@@ -150,6 +185,10 @@ button{font:inherit;color:inherit;cursor:pointer}
 <div class="note">끌기: 이동 · 오른쪽 버튼(또는 Shift) 끌기: 회전 · 휠: 확대 · 두 번 누르기: 그 지점으로 · R1/R2: 로봇 따라가기 &nbsp;|&nbsp; 로봇 위치는 위치 추정(AMCL + 주행 기록) 값 · 상자 위치는 작업 상태에서 추론 · 팔·집게는 실제 관절 자세(TF) · 바닥의 띠: 주행 예정 경로(Nav2)</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<!-- 실제 메시 스킨(Collada·STL)과 디지털 트윈 테마의 환경광. 못 받으면 그 기능만 빠진다 -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/ColladaLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s), clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -188,30 +227,47 @@ function box(w, h, d, color, x, y, z, parent) {
 function buildWarehouse(data) {
   // 가제보와 같은 상자들을 색별로 한 번에 그린다
   const unit = new THREE.BoxGeometry(1, 1, 1), m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+  // 두께 2 cm 미만의 바닥 표시(작업 구역·통로·정차 칸)는 "바닥 칠"로 따로 그린다: 그림자를 드리우지 않고,
+  // 바닥보다 앞에 그려(polygonOffset) 겹침 무늬를 없애고, 반투명 테마에서도 상자처럼 보이지 않게 한다
+  const FLAT = .02;
   for (const g of data.groups) {
-    const mat = new THREE.MeshLambertMaterial({color: new THREE.Color(g.color[0], g.color[1], g.color[2]), transparent: g.opacity < 1, opacity: g.opacity});
-    const inst = new THREE.InstancedMesh(unit, mat, g.boxes.length);
-    g.boxes.forEach(([sx, sy, sz, x, y, z], i) => { m4.compose(W(x, y, z), q, new THREE.Vector3(sx, sz, sy)); inst.setMatrixAt(i, m4); });
-    inst.castShadow = g.opacity >= 1; inst.receiveShadow = true; scene.add(inst);
+    for (const [boxes, flat] of [[g.boxes.filter(b => b[2] >= FLAT), false], [g.boxes.filter(b => b[2] < FLAT), true]]) {
+      if (!boxes.length) continue;
+      const inst = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial(), boxes.length);
+      boxes.forEach(([sx, sy, sz, x, y, z], i) => { m4.compose(W(x, y, z), q, new THREE.Vector3(sx, sz, sy)); inst.setMatrixAt(i, m4); });
+      inst.castShadow = !flat && g.opacity >= 1; inst.receiveShadow = true; inst.renderOrder = flat ? 1 : 0; scene.add(inst);
+      whParts.push({inst, color: g.color, opacity: g.opacity, flat});
+      inst.material = themedMaterial(g.color, g.opacity, {}, false, flat);
+    }
   }
+  // 도면 테마용 모서리 선(상자마다 12개 모서리를 한 덩어리로)
+  const pos = [], corner = (x, y, z) => W(x, y, z);
+  for (const g of data.groups) for (const [sx, sy, sz, x, y, z] of g.boxes.filter(b => b[2] >= FLAT)) {   // 바닥 칠에는 윤곽선을 붙이지 않는다
+    const c = [];
+    for (const dx of [-1, 1]) for (const dy of [-1, 1]) for (const dz of [-1, 1]) c.push(corner(x + dx * sx / 2, y + dy * sy / 2, z + dz * sz / 2));
+    for (const [i, j] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) pos.push(c[i].x, c[i].y, c[i].z, c[j].x, c[j].y, c[j].z);
+  }
+  const eg = new THREE.BufferGeometry(); eg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  whWire = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x7fb8ff, transparent: true, opacity: .55})); whWire.visible = false; scene.add(whWire);
 }
 // 차체 치수: Clearpath Husky A200 모델의 TF 값(base_footprint 기준. 상판 0.356 m, 바퀴 중심 ±0.256·±0.278 m, 반지름 0.165 m,
 // 범퍼 ±0.481 m). 적재함: robots/robot_2/tray.urdf.xacro(바닥 0.60×0.50 m, 테 높이 0.06 m, 상판 위 0.15 m)
 function buildRobot(role, color) {
-  const g = new THREE.Group();
-  box(.86, .224, .44, 0xf2c230, 0, .244, 0, g);                                // 몸통(Husky)
-  box(.80, .012, .50, 0x2c2e34, 0, .362, 0, g);                                // 상판
-  [.481, -.481].forEach(x => box(.05, .09, .58, 0x2c2e34, x, .223, 0, g));      // 범퍼
+  const g = new THREE.Group(), s = new THREE.Group();                          // s: 단순 스킨(다른 스킨을 고르면 숨긴다)
+  g.add(s); g.userData.simple = s;
+  box(.86, .224, .44, 0xf2c230, 0, .244, 0, s);                                // 몸통(Husky)
+  box(.80, .012, .50, 0x2c2e34, 0, .362, 0, s);                                // 상판
+  [.481, -.481].forEach(x => box(.05, .09, .58, 0x2c2e34, x, .223, 0, s));      // 범퍼
   [[-.256, .278], [.256, .278], [-.256, -.278], [.256, -.278]].forEach(([x, z]) => {
     const w = new THREE.Mesh(new THREE.CylinderGeometry(.165, .165, .11, 18), new THREE.MeshLambertMaterial({color: 0x141518}));
-    w.rotation.x = Math.PI / 2; w.position.set(x, .165, z); w.castShadow = true; g.add(w);
+    w.rotation.x = Math.PI / 2; w.position.set(x, .165, z); w.castShadow = true; s.add(w);
   });
-  box(.04, .05, .40, color, .43, .37, 0, g);                                   // 앞쪽 표시(팀 색)
+  box(.04, .05, .40, color, .43, .37, 0, g);                                   // 앞쪽 표시(팀 색, 모든 스킨에 보인다)
   if (role === "transport") {                                                  // 적재함
-    box(.30, .15, .30, 0x8a8d95, 0, .44, 0, g); box(.60, .01, .50, 0xf2a020, 0, .521, 0, g);
-    [.24, -.24].forEach(z => box(.60, .06, .02, 0xf2a020, 0, .556, z, g)); [.29, -.29].forEach(x => box(.02, .06, .50, 0xf2a020, x, .556, 0, g));
+    box(.30, .15, .30, 0x8a8d95, 0, .44, 0, s); box(.60, .01, .50, 0xf2a020, 0, .521, 0, s);
+    [.24, -.24].forEach(z => box(.60, .06, .02, 0xf2a020, 0, .556, z, s)); [.29, -.29].forEach(x => box(.02, .06, .50, 0xf2a020, x, .556, 0, s));
   } else {
-    g.userData.arm = buildArm(g);
+    g.userData.arm = buildArm(s);              // 집은 상자 판정에도 쓰므로 숨겨도 자세는 계속 맞춘다
     poseArm(g.userData.arm, ARM_STOW);
   }
   scene.add(g); return g;
@@ -288,6 +344,380 @@ function poseArm(a, f) {
   });
 }
 
+/* ───────── 테마(화면 색·조명·재질)와 스킨(로봇 모양) ───────── */
+// 테마: dashboard/themes/<이름>.json (ui: 화면 색 변수, scene: 배경·안개·조명·그림자·톤 매핑·환경광, materials: 창고 재질)
+// 스킨: simple(지금의 단순 도형) · mesh(robot_description의 메시를 TF 자세대로) · xray(반투명 메시 + 링크 축)
+let hemi = null, sun = null, envTex = null, whWire = null, themeName = "light", skin = "simple", glow = false;
+const whParts = [], themes = {};
+const SKINS = {simple: "단순", mesh: "실제 메시", xray: "엑스레이"};
+const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { /* 저장 못 해도 된다 */ } return null; };
+function themedMaterial(color, opacity, m, srgb, flat) {
+  // 바닥 칠: 단색 테마에서는 선 색으로, 아니면 원래 색. 불투명도는 테마의 flatOpacity(없으면 원래 값)
+  const c = flat ? (m.mono && m.flatColors !== "original" ? new THREE.Color(m.wire || m.mono) : new THREE.Color(color[0], color[1], color[2]))
+    : m.mono ? new THREE.Color(m.mono) : new THREE.Color(color[0], color[1], color[2]);
+  if (m.dim) c.multiplyScalar(m.dim);
+  if (srgb) c.convertSRGBToLinear();          // sRGB 출력(톤 매핑 테마)에서는 색을 선형으로 넣어야 바래지 않는다
+  const op = flat ? Math.min(opacity, m.flatOpacity ?? 1) : (m.opacity ?? opacity);   // 테마가 창고 전체의 불투명도를 정할 수 있다(관제: 반투명)
+  const o = {color: c, transparent: op < 1, opacity: op, depthWrite: !flat && op >= 1,
+             polygonOffset: flat, polygonOffsetFactor: flat ? -2 : 0, polygonOffsetUnits: flat ? -2 : 0};
+  if (m.kind === "standard") return new THREE.MeshStandardMaterial({...o, roughness: m.roughness ?? .7, metalness: m.metalness ?? 0});
+  if (m.kind === "flat") return new THREE.MeshBasicMaterial(o);
+  return new THREE.MeshLambertMaterial(o);
+}
+function applyTheme(name) {
+  const th = themes[name]; if (!th) return;
+  themeName = name; pref("ts_theme", name);
+  for (const [k, v] of Object.entries(th.ui || {})) document.documentElement.style.setProperty(k, v);
+  const s = th.scene || {}, m = th.materials || {};
+  scene.background = s.background ? new THREE.Color(s.background) : null;
+  scene.fog = s.fog ? new THREE.Fog(s.fog.color, s.fog.near, s.fog.far) : null;
+  hemi.color.set(s.hemi.sky); hemi.groundColor.set(s.hemi.ground); hemi.intensity = s.hemi.intensity;
+  sun.color.set(s.sun.color); sun.intensity = s.sun.intensity; sun.castShadow = !!s.shadows;
+  renderer.shadowMap.enabled = !!s.shadows;
+  renderer.toneMapping = s.toneMapping ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+  renderer.toneMappingExposure = s.exposure || 1;
+  renderer.outputEncoding = s.toneMapping ? THREE.sRGBEncoding : THREE.LinearEncoding;
+  if (s.env && THREE.RoomEnvironment) {
+    if (!envTex) envTex = new THREE.PMREMGenerator(renderer).fromScene(new THREE.RoomEnvironment(), .04).texture;
+    scene.environment = envTex;
+  } else scene.environment = null;
+  for (const p of whParts) {
+    p.inst.material.dispose(); p.inst.material = themedMaterial(p.color, p.opacity, m, !!s.toneMapping, p.flat);
+    p.inst.castShadow = !!s.shadows && p.opacity >= 1 && !p.flat;
+  }
+  if (whWire) { whWire.visible = !!m.wire; if (m.wire) { whWire.material.color.set(m.wire); whWire.material.opacity = m.wireOpacity ?? .55; } }
+  glow = !!m.glow;
+  for (const g of Object.values(planMesh)) g.children.forEach(c => { c.material.blending = glow ? THREE.AdditiveBlending : THREE.NormalBlending; c.material.needsUpdate = true; });
+  for (const tr of Object.values(trails)) { tr.mesh.material.blending = glow ? THREE.AdditiveBlending : THREE.NormalBlending; tr.mesh.material.needsUpdate = true; }
+  scene.traverse(o => { if (o.material) [].concat(o.material).forEach(mm => { mm.needsUpdate = true; }); });   // 그림자·인코딩이 바뀌면 다시 컴파일
+  $("#themeDesc").textContent = th.description || "";
+}
+
+// ROS 좌표 ↔ 화면 좌표: 화면 = M·ROS, M = x축으로 -90도. 자세(쿼터니언)는 M q M⁻¹
+const qM = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2), qMi = qM.clone().invert();
+const rosQuat = (x, y, z, w) => qM.clone().multiply(new THREE.Quaternion(x, y, z, w)).multiply(qMi);
+// 너무 무거운 메시는 같은 자리의 상자로 대신한다(RealSense D435 메시 하나가 15 MB다)
+const SKIN_REPLACE = {"d435.dae": {kind: "box", size: [.025, .09, .025], rgba: [.55, .57, .6, 1]}};
+const meshCache = {}, skinLoading = {total: 0, done: 0, failed: 0};
+function loadMesh(url) {
+  if (!meshCache[url]) meshCache[url] = new Promise((res, rej) => {
+    if (/\.stl$/i.test(url)) {
+      if (!THREE.STLLoader) return rej(new Error("STL 로더 없음"));
+      new THREE.STLLoader().load(url, geo => { geo.computeVertexNormals(); res(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({color: 0xb8bec6, roughness: .6, metalness: .1}))); }, undefined, rej);
+    } else {
+      if (!THREE.ColladaLoader) return rej(new Error("Collada 로더 없음"));
+      new THREE.ColladaLoader().load(url, dae => {
+        const s = dae.scene;
+        // ColladaLoader는 Z_UP 파일을 Y_UP으로 돌려 둔다. 여기서는 ROS 좌표(Z 위) 그대로 쓴다(Y_UP 파일은 Z 위로 돌린다)
+        if (Math.abs(Math.abs(s.quaternion.w) - 1) > 1e-6) s.quaternion.identity(); else s.rotation.set(Math.PI / 2, 0, 0);
+        res(s);
+      }, undefined, rej);
+    }
+  });
+  return meshCache[url];
+}
+function prepMesh(o, xray) {
+  o.traverse(n => {
+    if (!n.isMesh) return;
+    n.castShadow = !xray; n.receiveShadow = !xray;
+    if (xray) n.material = Array.isArray(n.material) ? n.material.map(xrayMat) : xrayMat(n.material);
+  });
+}
+const xrayMat = mm => { const c = mm.clone(); c.transparent = true; c.opacity = .25; c.depthWrite = false; return c; };
+function visualNode(v, xray) {
+  const node = new THREE.Group();
+  node.position.copy(L(v.xyz));
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(v.rpy[0], v.rpy[1], v.rpy[2], "ZYX"));   // URDF rpy = Rz·Ry·Rx
+  node.quaternion.copy(rosQuat(q.x, q.y, q.z, q.w));
+  const ros = new THREE.Group(); ros.quaternion.copy(qM); node.add(ros);           // 이 아래는 ROS 좌표
+  const d = v.kind === "mesh" && SKIN_REPLACE[v.url.split("/").pop()] ? {...v, ...SKIN_REPLACE[v.url.split("/").pop()]} : v;
+  const mat = () => new THREE.MeshStandardMaterial({color: d.rgba ? new THREE.Color(d.rgba[0], d.rgba[1], d.rgba[2]) : 0xb8bec6, roughness: .6, metalness: .1});
+  const add = o => { prepMesh(o, xray); ros.add(o); };
+  if (d.kind === "box") add(new THREE.Mesh(new THREE.BoxGeometry(...d.size), mat()));
+  else if (d.kind === "sphere") add(new THREE.Mesh(new THREE.SphereGeometry(d.radius, 16, 12), mat()));
+  else if (d.kind === "cylinder") { const c = new THREE.Mesh(new THREE.CylinderGeometry(d.radius, d.radius, d.length, 20), mat()); c.rotation.x = Math.PI / 2; add(c); }
+  else if (d.kind === "mesh") {
+    skinLoading.total++;
+    loadMesh(d.url).then(obj => {
+      const o = obj.clone(true); o.scale.multiply(new THREE.Vector3(...d.scale));
+      if (d.rgba && /\.stl$/i.test(d.url)) o.material = mat();                       // STL은 색이 없다: URDF 재질 색
+      add(o); skinLoading.done++;
+    }).catch(() => { skinLoading.failed++; });
+  }
+  return node;
+}
+async function buildMeshSkin(rid, xray) {
+  const r = await fetch(`/api/model/${rid}`, {cache: "no-store"});
+  if (!r.ok) throw new Error(`${rid} 모델을 아직 받지 못했다`);
+  const {links} = await r.json(), root = new THREE.Group(), nodes = {};
+  for (const [link, visuals] of Object.entries(links)) {
+    const ln = new THREE.Group(); ln.visible = false;                              // 자세를 받기 전에는 숨긴다
+    for (const v of visuals) ln.add(visualNode(v, xray));
+    if (xray) ln.add(new THREE.AxesHelper(.07));
+    root.add(ln); nodes[link] = ln;
+  }
+  return {root, nodes};
+}
+function ensureSkin(rid, g) {
+  const u = g.userData, name = skin;
+  u.skins = u.skins || {}; u.pending = u.pending || {};
+  if (name === "simple" || u.skins[name] || u.pending[name]) return;
+  if (u.failedAt && performance.now() - u.failedAt < 10000) return;                 // 모델이 없으면(띄우지 않은 로봇 등) 10초 뒤에 다시 묻는다
+  u.pending[name] = true;
+  buildMeshSkin(rid, name === "xray").then(s => { u.skins[name] = s; s.root.visible = false; g.add(s.root); u.failedAt = 0; })
+    .catch(() => { u.failedAt = performance.now(); })
+    .finally(() => { u.pending[name] = false; });
+}
+function applySkin(rid, g) {
+  const u = g.userData, lp = motion && motion.links[rid];
+  if (skin !== "simple") ensureSkin(rid, g);
+  const sk = skin !== "simple" && u.skins && u.skins[skin], use = !!(sk && lp && Object.keys(lp).length);
+  u.simple.visible = !use;                                                          // 메시가 준비되기 전에는 단순 스킨
+  for (const [name, s] of Object.entries(u.skins || {})) s.root.visible = use && name === skin;
+  if (!use) return;
+  for (const [link, n] of Object.entries(sk.nodes)) {
+    const f = lp[link];
+    n.visible = !!f;
+    if (f) { n.position.copy(L(f)); n.quaternion.copy(rosQuat(f[3], f[4], f[5], f[6])); }
+  }
+}
+let lastSkinMsg = "";
+function updateSkinMsg() {
+  const t = skin === "simple" ? "" : skinLoading.total === 0 ? "모델을 기다리는 중" :
+    `메시 ${skinLoading.done}/${skinLoading.total}` + (skinLoading.failed ? ` (못 받은 것 ${skinLoading.failed})` : "") + (skinLoading.done + skinLoading.failed >= skinLoading.total ? " — 준비됨" : " 불러오는 중");
+  if (t !== lastSkinMsg) { lastSkinMsg = t; $("#skinMsg").textContent = t; }
+}
+function setSkin(name) { skin = SKINS[name] ? name : "simple"; pref("ts_skin", skin); $("#skinSel").value = skin; lastSkinMsg = null; }
+async function initLook() {
+  const url = new URLSearchParams(location.search);
+  let names = ["light"];
+  try { names = await (await fetch("/api/themes")).json(); } catch (e) { /* 테마 목록이 없으면 기본만 */ }
+  await Promise.all(names.map(async n => { try { themes[n] = await (await fetch(`/themes/${n}.json`)).json(); } catch (e) { /* 그 테마만 뺀다 */ } }));
+  $("#themeSel").innerHTML = Object.entries(themes).map(([n, th]) => `<option value="${esc(n)}">${esc(th.label || n)}</option>`).join("");
+  $("#skinSel").innerHTML = Object.entries(SKINS).map(([n, l]) => `<option value="${n}">${l}</option>`).join("");
+  const th = url.get("theme") || pref("ts_theme") || "light";
+  applyTheme(themes[th] ? th : "light"); $("#themeSel").value = themeName;
+  setSkin(url.get("skin") || pref("ts_skin") || "simple");
+  $("#themeSel").addEventListener("change", e => applyTheme(e.target.value));
+  $("#skinSel").addEventListener("change", e => setSkin(e.target.value));
+  $("#lookBtn").addEventListener("click", () => { const p = $("#spop"); p.style.display = p.style.display === "block" ? "none" : "block"; });
+}
+
+/* ───────── 겹쳐 보기: 자취·라이다 점·경보 ───────── */
+const overlays = {trails: true, lidar: true, alarms: true};
+const TRAIL_S = 120, trails = {};                // 로봇 -> {pts: [[x, y, 시각]], mesh, built}
+function ribbonGeometry(pts, hw, colors) {        // 바닥의 띠(2점 이상). colors: 점마다 [r, g, b](없으면 단색)
+  const pos = [], col = [], idx = [];
+  pts.forEach((p, i) => {
+    const q = pts[Math.min(i + 1, pts.length - 1)], o = pts[Math.max(i - 1, 0)];
+    let dx = q[0] - o[0], dy = q[1] - o[1]; const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+    const a = W(p[0] - dy * hw, p[1] + dx * hw, .03), b = W(p[0] + dy * hw, p[1] - dx * hw, .03);
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    if (colors) col.push(...colors[i], ...colors[i]);
+    if (i) { const j = 2 * i; idx.push(j - 2, j - 1, j, j - 1, j + 1, j); }
+  });
+  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  if (colors) geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx); return geo;
+}
+function updateTrail(rid, x, y, team, now) {
+  let tr = trails[rid];
+  if (!tr) {
+    tr = trails[rid] = {pts: [], built: 0, mesh: new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, opacity: .8, depthWrite: false, side: THREE.DoubleSide,
+      blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending}))};
+    scene.add(tr.mesh);
+  }
+  const last = tr.pts[tr.pts.length - 1];
+  if (!last || Math.hypot(x - last[0], y - last[1]) > .06) tr.pts.push([x, y, now]);
+  while (tr.pts.length && now - tr.pts[0][2] > TRAIL_S) tr.pts.shift();
+  tr.mesh.visible = overlays.trails && tr.pts.length >= 2;
+  if (!tr.mesh.visible || now - tr.built < .25) return;
+  tr.built = now;
+  const c = new THREE.Color(TEAM_COLOR[team] || 0x888888), bg = scene.background || new THREE.Color(0xe8ecef);
+  const colors = tr.pts.map(p => { const k = clamp(1 - (now - p[2]) / TRAIL_S); const m = c.clone().lerp(bg, 1 - k * .9); return [m.r, m.g, m.b]; });
+  tr.mesh.geometry.dispose(); tr.mesh.geometry = ribbonGeometry(tr.pts, .035, colors);
+}
+let scanData = {};
+async function pollScan() {
+  if (overlays.lidar) { try { const r = await fetch("/api/scan", {cache: "no-store"}); if (r.ok) scanData = await r.json(); } catch (e) { scanData = {}; } }
+  setTimeout(pollScan, 200);
+}
+function updateScan(rid, g) {
+  let pts = g.userData.scan;
+  if (!pts) {
+    pts = g.userData.scan = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({size: .07, transparent: true, opacity: .85, depthWrite: false}));
+    g.add(pts);
+  }
+  const d = overlays.lidar && scanData[rid];
+  pts.visible = !!(d && d.length);
+  if (!pts.visible || pts.userData.src === d) return;
+  pts.userData.src = d;
+  const pos = new Float32Array(d.length * 3);
+  d.forEach((p, i) => { pos[3 * i] = p[0]; pos[3 * i + 1] = p[2]; pos[3 * i + 2] = -p[1]; });     // 로봇 그룹 안의 화면 좌표
+  pts.geometry.dispose(); pts.geometry = new THREE.BufferGeometry(); pts.geometry.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  pts.material.color.set(glow ? 0x5ff2ff : 0xe0475b);
+}
+// 경보 단계: 0 없음, 1 보류(주황), 2 실패·격리·전체 정지(빨강)
+function alarmLevel(rid) {
+  if (!state) return 0;
+  if (state.mode && state.mode.safe_stop) return 2;
+  const team = (state.robots.find(r => r.id === rid) || {}).team;
+  let lv = 0;
+  for (const h of state.holds || []) {
+    if (h.state === "RELEASED" || !(h.robots.includes(rid) || (h.team && h.team === team))) continue;
+    lv = Math.max(lv, h.state === "FAILED_ISOLATED" ? 2 : 1);
+  }
+  for (const f of state.failures || []) if (f.robots.includes(rid)) lv = 2;
+  return lv;
+}
+function updateAlarm(rid, g, now) {
+  let ring = g.userData.alarm;
+  if (!ring) {
+    ring = g.userData.alarm = new THREE.Mesh(new THREE.RingGeometry(.72, .92, 40), new THREE.MeshBasicMaterial({transparent: true, depthWrite: false, side: THREE.DoubleSide}));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = .03; g.add(ring);
+  }
+  const lv = overlays.alarms ? alarmLevel(rid) : 0;
+  ring.visible = lv > 0;
+  if (!lv) return;
+  const s = .5 + .5 * Math.sin(now * (lv === 2 ? 7 : 4));
+  ring.material.color.set(lv === 2 ? 0xff3b4a : 0xffa320); ring.material.opacity = .35 + .55 * s; ring.scale.setScalar(1 + .18 * s);
+}
+function initOverlays() {
+  for (const k of Object.keys(overlays)) {
+    const v = pref("ts_ov_" + k); if (v !== null) overlays[k] = v === "1";
+    const el = $("#ov" + k[0].toUpperCase() + k.slice(1));
+    el.checked = overlays[k];
+    el.addEventListener("change", () => { overlays[k] = el.checked; pref("ts_ov_" + k, el.checked ? "1" : "0"); });
+  }
+  pollScan();
+}
+
+/* ───────── 카메라: 영상 창과 3D 시야 원뿔 ───────── */
+// 영상은 중계 노드가 MJPEG로 흘려보낸다(/camera/<로봇>/<카메라>/<color|depth>.mjpg). 보는 창이 있을 때만 구독된다
+let cameraList = [];
+const camCards = {}, CAM_COLORS = [0x378add, 0x1d9e75, 0xd85a30, 0x7f77dd];
+const camKey = (r, c) => `${r}/${c}`;
+const camOf = (r, c) => cameraList.find(x => x.robot === r && x.cam === c);
+const camName = c => `${c.robot} · ${c.label}${c.label === "몸통" ? " 앞" : ""} (${c.cam})`;
+async function refreshCameras() {
+  try { cameraList = await (await fetch("/api/cameras", {cache: "no-store"})).json(); } catch (e) { /* 다음에 다시 */ }
+  const sel = $("#camAdd"), keep = sel.value;
+  sel.innerHTML = `<option value="">+ 추가</option>` + cameraList.map(c => `<option value="${camKey(c.robot, c.cam)}">${esc(camName(c))}</option>`).join("");
+  sel.value = keep;
+  setTimeout(refreshCameras, 5000);
+}
+function saveCams() { pref("ts_cams", JSON.stringify(Object.values(camCards).map(c => [c.robot, c.cam, c.kind, c.overlay]))); }
+function openRobotCams(rid) {
+  const mine = cameraList.filter(c => c.robot === rid);
+  if (!mine.length) return;
+  const pick = mine.find(c => c.label === "손목") || mine.find(c => c.label === "몸통") || mine[0];
+  openCamera(rid, pick.cam);
+  $("#camCards").style.display = ""; $("#camFold").textContent = "접기";
+}
+function openCamera(robot, cam, kind = "color", overlay = true) {
+  const key = camKey(robot, cam);
+  if (camCards[key]) { camCards[key].el.animate([{boxShadow: "0 0 0 3px var(--acc)"}, {boxShadow: "none"}], 700); return; }
+  const color = CAM_COLORS.find(c => !Object.values(camCards).some(x => x.color === c)) ?? CAM_COLORS[0];
+  const el = document.createElement("div"); el.className = "card camcard";
+  el.innerHTML = `<div class="camtop"><i style="background:#${color.toString(16).padStart(6, "0")}"></i><b></b><em>연결 중</em></div>
+    <div class="camimg"><img alt=""><canvas></canvas><div class="none">영상을 기다리는 중</div></div>
+    <div class="camctl"><button data-k="color">컬러</button><button data-k="depth">깊이</button><button data-k="ov">인식 상자</button>
+      <span style="flex:1"></span><button data-k="big">크게</button><button data-k="x" title="닫기">×</button></div>`;
+  $("#camCards").appendChild(el);
+  const card = camCards[key] = {robot, cam, kind, overlay, big: false, color, el, img: el.querySelector("img"), canvas: el.querySelector("canvas"), boxes: [], cone: null};
+  card.img.addEventListener("load", () => { el.querySelector(".none").style.display = "none"; });
+  el.addEventListener("mouseenter", () => { card.hover = true; }); el.addEventListener("mouseleave", () => { card.hover = false; });
+  el.querySelector(".camctl").addEventListener("click", e => {
+    const k = e.target.dataset.k; if (!k) return;
+    if (k === "x") return closeCamera(key);
+    if (k === "big") { card.big = !card.big; el.classList.toggle("big", card.big); }
+    if (k === "ov") card.overlay = !card.overlay;
+    if (k === "color" || k === "depth") { if (k === "depth" && !(camOf(robot, cam) || {}).depth) return; card.kind = k; setFeed(card); }
+    paintCard(card); saveCams();
+  });
+  setFeed(card); paintCard(card); saveCams();
+}
+function setFeed(card) {
+  card.img.src = `/camera/${card.robot}/${card.cam}/${card.kind}.mjpg?t=${Date.now()}`;
+  card.el.querySelector(".none").style.display = "";
+}
+function paintCard(card) {
+  const c = camOf(card.robot, card.cam);
+  card.el.querySelector(".camtop b").textContent = c ? camName(c) : `${card.robot} · ${card.cam}`;
+  card.el.querySelectorAll(".camctl button").forEach(b => {
+    const k = b.dataset.k;
+    b.classList.toggle("on", (k === card.kind) || (k === "ov" && card.overlay) || (k === "big" && card.big));
+    if (k === "depth") b.style.display = c && !c.depth ? "none" : "";
+  });
+}
+function closeCamera(key) {
+  const card = camCards[key]; if (!card) return;
+  card.img.src = "";                             // 연결을 끊으면 중계 노드가 몇 초 뒤 구독을 놓는다
+  card.el.remove();
+  if (card.cone) card.cone.parent.remove(card.cone);
+  delete camCards[key]; saveCams();
+}
+// 겹쳐 그리기와 주기·지연: 카드마다 0.3초마다 묻는다
+async function pollOverlays() {
+  await Promise.all(Object.values(camCards).map(async card => {
+    try {
+      const o = await (await fetch(`/api/camera_overlay/${card.robot}/${card.cam}`, {cache: "no-store"})).json();
+      card.info = o.info; card.boxes = o.boxes || [];
+      const s = o.stats[card.kind];
+      card.el.querySelector(".camtop em").textContent = s ? `${s.hz ?? "-"} Hz · ${s.age}초` : "연결 중";
+      drawOverlay(card);
+    } catch (e) { /* 다음에 다시 */ }
+  }));
+  setTimeout(pollOverlays, 300);
+}
+function drawOverlay(card) {
+  const cv = card.canvas, r = cv.getBoundingClientRect();
+  cv.width = r.width * devicePixelRatio; cv.height = r.height * devicePixelRatio;
+  const g = cv.getContext("2d"); g.clearRect(0, 0, cv.width, cv.height);
+  if (!card.overlay || card.kind !== "color" || !card.info) return;
+  const sx = cv.width / card.info.w, sy = cv.height / card.info.h;
+  g.lineWidth = 2 * devicePixelRatio; g.font = `${11 * devicePixelRatio}px sans-serif`;
+  for (const b of card.boxes) {
+    const col = b.src === "box" ? "#ff5a5f" : "#ffd23f";
+    g.strokeStyle = col; g.strokeRect(b.x0 * sx, b.y0 * sy, (b.x1 - b.x0) * sx, (b.y1 - b.y0) * sy);
+    const t = b.label + (b.score != null ? ` ${b.score}` : "");
+    g.fillStyle = col; g.fillRect(b.x0 * sx, b.y0 * sy - 15 * devicePixelRatio, g.measureText(t).width + 8 * devicePixelRatio, 15 * devicePixelRatio);
+    g.fillStyle = "#111"; g.fillText(t, b.x0 * sx + 4 * devicePixelRatio, b.y0 * sy - 4 * devicePixelRatio);
+  }
+}
+// 시야 원뿔: 광학 프레임(z 앞, x 오른쪽, y 아래)에서 깊이 1.2 m까지의 사각뿔
+function coneFor(card) {
+  if (!card.info) return null;
+  const d = 1.2, hw = card.info.w / 2 / card.info.fx * d, hh = card.info.h / 2 / card.info.fy * d;
+  const v = [0, 0, 0, -hw, -hh, d, hw, -hh, d, hw, hh, d, -hw, hh, d];
+  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1]);
+  const g = new THREE.Group(), ros = new THREE.Group(); ros.quaternion.copy(qM); g.add(ros);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color: card.color, transparent: true, opacity: .16, depthWrite: false, side: THREE.DoubleSide}));
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({color: card.color, transparent: true, opacity: .7}));
+  ros.add(mesh, edges); g.userData.mesh = mesh;
+  return g;
+}
+function updateCones() {
+  for (const card of Object.values(camCards)) {
+    const g = robotMesh[card.robot], f = motion && motion.cams && motion.cams[card.robot] && motion.cams[card.robot][card.cam];
+    if (!card.cone && g && card.info) { card.cone = coneFor(card); if (card.cone) g.add(card.cone); }
+    if (!card.cone) continue;
+    card.cone.visible = !!f;
+    if (f) { card.cone.position.copy(L(f)); card.cone.quaternion.copy(rosQuat(f[3], f[4], f[5], f[6])); }
+    card.cone.userData.mesh.material.opacity = card.hover ? .42 : .16;
+  }
+}
+function initCameras() {
+  $("#camAdd").addEventListener("change", e => { const [r, c] = e.target.value.split("/"); e.target.value = ""; if (r && c) openCamera(r, c); });
+  $("#camFold").addEventListener("click", () => { const box = $("#camCards"), hide = box.style.display !== "none"; box.style.display = hide ? "none" : ""; $("#camFold").textContent = hide ? "펴기" : "접기"; });
+  refreshCameras().then(() => {
+    try { for (const [r, c, k, o] of JSON.parse(pref("ts_cams") || "[]")) if (camOf(r, c)) openCamera(r, c, k, o); } catch (e) { /* 저장된 것이 없거나 깨졌다 */ }
+  });
+  pollOverlays();
+}
+
 /* ───────── 움직임: 받은 자세 사이를 보간한다 ───────── */
 const MOTION_DELAY = .15, motionBuf = [];       // [{t(중계 노드 시각), robots: {id: [x, y, yaw, localized]}, arms}]
 let clockOffset = null;                         // 중계 노드 시각 - 이 화면의 시각(가장 빨리 온 응답 기준)
@@ -295,7 +725,7 @@ function pushMotion(m) {
   const off = m.t - performance.now() / 1000;
   clockOffset = clockOffset === null ? off : Math.max(off, clockOffset - .002);   // 늦게 온 응답에 끌려가지 않게, 천천히만 낮춘다
   if (motionBuf.length && m.t <= motionBuf[motionBuf.length - 1].t) return;
-  motionBuf.push({t: m.t, robots: Object.fromEntries(m.robots.map(r => [r.id, [r.x, r.y, r.yaw, r.localized]])), arms: m.arms || {}});
+  motionBuf.push({t: m.t, robots: Object.fromEntries(m.robots.map(r => [r.id, [r.x, r.y, r.yaw, r.localized]])), arms: m.arms || {}, links: m.links || {}, cams: m.cams || {}});
   while (motionBuf.length > 40) motionBuf.shift();
 }
 const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -322,7 +752,12 @@ function motionNow() {
     const fa = a.arms[id];
     arms[id] = fa ? Object.fromEntries(Object.entries(fb).map(([n, v]) => [n, fa[n] ? lerpFrame(fa[n], v, k) : v])) : fb;
   }
-  return {robots, arms};
+  const links = {};
+  for (const [id, lb] of Object.entries(b.links)) {
+    const la = a.links[id];
+    links[id] = la ? Object.fromEntries(Object.entries(lb).map(([n, v]) => [n, la[n] ? lerpFrame(la[n], v, k) : v])) : lb;
+  }
+  return {robots, arms, links, cams: b.cams};
 }
 let motion = null;
 
@@ -378,7 +813,8 @@ function drawPlan(rid, pts, color) {
   let m = planMesh[rid];
   if (!m) {
     m = planMesh[rid] = new THREE.Group();
-    m.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color, transparent: true, opacity: .7, depthWrite: false, side: THREE.DoubleSide})));
+    m.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color, transparent: true, opacity: .7, depthWrite: false, side: THREE.DoubleSide,
+      blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending})));
     const ring = new THREE.Mesh(new THREE.RingGeometry(.16, .24, 28), new THREE.MeshBasicMaterial({color, transparent: true, opacity: .9, depthWrite: false, side: THREE.DoubleSide}));
     ring.rotation.x = -Math.PI / 2; m.add(ring); scene.add(m);
   }
@@ -410,9 +846,10 @@ function init3D() {
   renderer = new THREE.WebGLRenderer({canvas: $("#cv"), antialias: true, alpha: true});
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(30, 2, .1, 300);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xd8d4cc, .85));
-  const d = new THREE.DirectionalLight(0xffffff, .5); d.position.set(-9, 20, 12); d.castShadow = true; d.shadow.mapSize.set(2048, 2048);
+  hemi = new THREE.HemisphereLight(0xffffff, 0xd8d4cc, .85); scene.add(hemi);
+  const d = sun = new THREE.DirectionalLight(0xffffff, .5); d.position.set(-9, 20, 12); d.castShadow = true; d.shadow.mapSize.set(2048, 2048);
   Object.assign(d.shadow.camera, {left: -24, right: 24, top: 24, bottom: -24, near: 1, far: 70}); scene.add(d);
+  d.shadow.bias = -.0004; d.shadow.normalBias = .02;           // 얇은 면에 생기던 그림자 빗금을 없앤다
   resize(); addEventListener("resize", resize);
   // 끌기: 왼쪽 버튼 = 시점 이동(바닥을 잡고 끄는 느낌), 오른쪽 버튼 또는 Shift + 끌기 = 회전. 두 번 누르면 그 지점이 가운데로 온다.
   let drag = null;
@@ -461,8 +898,11 @@ function buildDynamic() {
   for (const [tid, team] of Object.entries(layout.teams)) {
     for (const [role, rid] of [["manipulator", team.manipulator], ["transport", team.transport]]) {
       robotMesh[rid] = buildRobot(role, TEAM_COLOR[tid] || 0x888888); robotMesh[rid].visible = false;
+      const labIndex = labels.length;
       addLabel(() => { const r = robotOf(rid); if (!r || !r.localized) return null;
         return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>${r.battery == null ? "" : ` <span style="font-weight:700;color:${r.charging ? "#2f6fdb" : r.battery < 30 ? "#d64545" : r.battery < 60 ? "#c98a00" : "#2e9e6a"}">${r.charging ? "⚡" : "▮"} ${r.battery.toFixed(0)}%</span>`}`}; });
+      const lab = labels[labIndex].el; lab.classList.add("click"); lab.title = "눌러서 이 로봇의 카메라 보기";
+      lab.addEventListener("click", () => openRobotCams(rid));
     }
   }
 }
@@ -507,6 +947,8 @@ function draw(dt) {
   at.x = lerp(at.x, look.x, Math.min(1, dt * 8)); at.z = lerp(at.z, look.z, Math.min(1, dt * 8));
   camera.position.set(at.x + Math.sin(cam.az) * ce * rr, Math.sin(cam.el) * rr, at.z + Math.cos(cam.az) * ce * rr); camera.lookAt(at.x, 0, at.z);
   motion = motionNow();
+  updateSkinMsg();
+  updateCones();
   if (state && layout) {
     for (const r of state.robots) { const m = robotMesh[r.id]; if (!m) continue; m.visible = r.localized;
       // 받은 위치로 부드럽게 따라간다(0.2초마다 받는 값 사이를 메운다)
@@ -514,6 +956,8 @@ function draw(dt) {
       if (mp) { m.position.copy(W(mp[0], mp[1], 0)); m.rotation.y = mp[2]; }      // 보간한 자세 그대로
       else { m.position.lerp(W(r.x, r.y, 0), Math.min(1, dt * 10)); m.rotation.y += wrapAngle(r.yaw - m.rotation.y) * Math.min(1, dt * 10); }
       if (m.userData.arm) poseArm(m.userData.arm, (motion && motion.arms[r.id]) || ARM_STOW);
+      applySkin(r.id, m);
+      if (r.localized) { const now = performance.now() / 1000; updateTrail(r.id, mp ? mp[0] : r.x, mp ? mp[1] : r.y, r.team, now); updateScan(r.id, m); updateAlarm(r.id, m, now); }
       const plan = state.plans && state.plans[r.id];
       drawPlan(r.id, r.localized && plan ? remainingPlan(plan, r) : null, TEAM_COLOR[r.team] || 0x888888); }
     for (const [cid, m] of Object.entries(corridorMesh)) {
@@ -649,7 +1093,7 @@ function renderList() {
 /* ───────── 조작(시점·탭) ───────── */
 $("#tools").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.v) { view = b.dataset.v; document.querySelectorAll("#tools .v").forEach(x => x.classList.toggle("on", x === b)); return; }
-  if (b.dataset.f) { setFollow(follow === b.dataset.f ? null : b.dataset.f); return; }
+  if (b.dataset.f) { const on = follow !== b.dataset.f; setFollow(on ? b.dataset.f : null); if (on) openRobotCams(b.dataset.f); return; }
   const v = VIEWS[view], a = b.dataset.a;
   if (a === "in") zoom = clamp(zoom * .8, ZOOM_MIN, 1.8); if (a === "out") zoom = clamp(zoom * 1.25, ZOOM_MIN, 1.8);
   if (a === "l") v.az -= .3; if (a === "r") v.az += .3;
@@ -703,6 +1147,9 @@ async function start() {
   try {
     const [sceneData, layoutData] = await Promise.all([fetch("/api/scene").then(r => r.json()), fetch("/api/layout").then(r => r.json())]);
     buildWarehouse(sceneData); layout = layoutData; buildDynamic();
+    await initLook();
+    initOverlays();
+    initCameras();
   } catch (e) { $("#route").innerHTML = `<div class="empty">창고 형상을 받지 못했다: ${esc(e.message)}</div>`; }
   initCorridorPop();
   poll(); pollMotion();
