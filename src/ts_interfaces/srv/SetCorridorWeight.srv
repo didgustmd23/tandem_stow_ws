@@ -1,0 +1,13 @@
+# 통로 가중치 설정. 서버: 작업 관리, /fleet/corridors/set_weight. 운영자가 통로를 덜 쓰게 하거나 막는다.
+# weight: 0(기본)~100. 통로를 고를 때 비용에 weight × 0.2 m를 더한다(높을수록 덜 쓴다). 100이면 폐쇄: 허가하지 않는다.
+# 지금 그 통로에 있거나 허가를 받은 로봇은 세우지 않는다. 다음 허가부터 적용한다.
+# 상태 파일에 남아 재시작해도 유지된다. 발신자 인증은 없다(다른 운영자 서비스와 같다).
+string request_id
+string corridor_id
+float32 weight
+string reason
+---
+bool accepted
+string message
+float32 weight                   # 적용된 값(0~100으로 자른 값)
+bool closed

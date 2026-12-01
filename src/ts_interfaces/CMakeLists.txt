@@ -20,6 +20,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/RequestHold.srv"
   "srv/RequestResumeReview.srv"
   "srv/CancelTask.srv"
+  "srv/SetCorridorWeight.srv"
   "msg/HoldStatus.msg"
   "msg/HoldStatusList.msg"
   "msg/FailureEvent.msg"

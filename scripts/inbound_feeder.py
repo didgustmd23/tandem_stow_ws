@@ -88,7 +88,7 @@ class Feeder:
         self.lock = threading.Lock()
         self.node.subscribe(Pose_V, f'/world/{self.world}/dynamic_pose/info', self._on_poses)
         self.moving = []                # 벨트 위 상자: dict(n, name, dock, seg, s, vel, pub, sent, color)
-        self.count = 0
+        self.count = self.first = args.start    # 상자 번호는 이 다음부터(이미 있는 상자와 이름이 겹치지 않게)
         # 입고 사건 발행(ROS): 상자가 작업대에 놓이면 작업 관리(ts_operations)에 알린다. 실제 현장이라면 입고 지점의
         # 감지 장치(바코드 리더 등)나 인식 노드가 낼 사건이다. ROS 환경이 없으면 발행 없이 상자만 흘려보낸다.
         self.receipt_pub = None
@@ -278,7 +278,7 @@ class Feeder:
         while True:
             now = time.time()
             self.step()
-            if now >= next_try and (self.max == 0 or self.count < self.max):
+            if now >= next_try and (self.max == 0 or self.count - self.first < self.max):
                 next_try = now + self.interval
                 for k in range(len(teams)):             # 도크를 번갈아 가며, 줄에 자리가 있는 곳으로 보낸다
                     if self.try_spawn(teams[(order + k) % len(teams)]):
@@ -292,6 +292,7 @@ if __name__ == '__main__':
     ap.add_argument('--speed', type=float, default=0.6, help='벨트 위 이동 속도(m/s)')
     ap.add_argument('--interval', type=float, default=4.0, help='새 상자 투입을 시도하는 간격(초)')
     ap.add_argument('--max', type=int, default=0, help='투입할 상자 수 상한(0이면 제한 없음)')
+    ap.add_argument('--start', type=int, default=0, help='상자 번호의 시작(이 값 다음부터). 시뮬레이션에 이미 상자가 있을 때 쓴다')
     ap.add_argument('--queue', type=int, default=4, help='도크 하나로 가는 벨트 위 상자 수 상한')
     ap.add_argument('--only', default='', help='이 그룹(team_1 등)의 도크로만 보낸다')
     ap.add_argument('--yaw', type=float, nargs=2, default=None, metavar=('MIN', 'MAX'),
