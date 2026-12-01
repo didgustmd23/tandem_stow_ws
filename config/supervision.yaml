@@ -1,0 +1,78 @@
+# 공용 프로세스 감독기의 허용 목록(설계 9.8절 "허용 목록의 B·C·E 비핵심 노드"). ts_supervisor/supervisor.py가 읽는다.
+# 여기 있는 것 가운데 감독기에 켠 것(--only)만 띄우고 지켜본다. 목록 밖 프로세스에는 손대지 않는다.
+#
+# 넣지 않는 것(설계 9.8절):
+#   - 작업 관리(D): 호스트 서비스 관리자(시험 하네스 service_wrapper)가 정해 둔 횟수까지 다시 띄운다
+#   - 제어기, 구동 게이트, 로컬 작업 실행기: 자동 재시작 제외(별도 고장 처리)
+#   - Nav2·위치 추정: 지금 있는 기동 보정(nav_ensure.sh)으로 둔다
+#   - 보유 감시(hand_monitor): 집은 뒤 보유 확인의 근거라, 다시 띄우는 절차를 따로 검증하기 전에는 넣지 않는다
+#
+# 항목:
+#   team            영향 팀. 죽으면 작업 관리가 이 팀을 보류(NODE_RESTART)한다. 비면 팀에 걸리지 않는다
+#   command         띄울 명령(작업 공간 루트에서). ${이름}은 환경 변수로 바꾸고, 없으면 빈 문자열
+#   log             출력 파일(이어 쓴다)
+#   ready           준비 판정: node(그래프에 보이는 노드), action(Action 서버), topic(토픽) 가운데 준 것이 모두 보이면 준비
+#   alive_topic     멈춤 판정(선택): 이 토픽이 한 번 온 뒤 stall_s초 끊기면 멈춘 것으로 보고 내렸다가 다시 띄운다
+#   restart_limit / window_s   감독기 재시작 예산(창 안의 횟수). 작업 관리도 따로 예산을 본다
+#   ready_timeout_s 띄운 뒤 준비까지 기다리는 시간. 넘으면 내리고 다시 시도(예산을 쓴다)
+defaults:
+  restart_limit: 3
+  window_s: 600
+  ready_timeout_s: 60
+
+processes:
+  # C(조작) 쪽 인식: 작업대·적재함 위 상자와 적재함의 자세
+  box_detector:
+    team: team_1
+    command: ros2 run ts_perception box_detector --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
+    log: log/box_detector.log
+    ready: {node: /robot_1/box_detector}
+  tray_detector:
+    team: team_1
+    command: ros2 run ts_perception tray_detector --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
+    log: log/tray_detector.log
+    ready: {node: /robot_1/tray_detector}
+
+  # C(조작) 액션 서버. 실행 lease(docs/lease.md)가 있어 다시 뜬 서버가 이전 실행을 이어 하거나 두 번 하지 않는다.
+  # move_group에 다시 붙는 데 시간이 걸린다
+  manipulation_server:
+    team: team_1
+    command: >-
+      ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_1/
+      velocity_scale:=${TS_ARM_SPEED} inject_grasp_failures:=${TS_INJECT_GRASP_FAILURES}
+      verify_holding:=${TS_VERIFY_HOLDING} gripper_grasp:=${TS_GRIPPER_GRASP} require_lease:=${TS_REQUIRE_LEASE}
+    log: log/manipulation_robot_1.log
+    ready: {node: /robot_1/manipulation_server, action: /robot_1/manipulate_object}
+    ready_timeout_s: 180
+
+  # E(ML) 집기 후보 게시
+  grasp_candidates:
+    team: team_1
+    command: ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true ${TS_GRASP_ARGS}
+    log: log/grasp_candidates.log
+    ready: {node: /robot_1/grasp_candidates}
+
+  # E(Agent): 로봇별 Agent와 중앙 Agent. 1초마다 추론 상태를 내므로 끊기면 멈춘 것으로 본다(시뮬레이션 시각 기준이라 넉넉히)
+  robot_agent_robot_1:
+    team: team_1
+    command: ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock
+    log: log/robot_agent_robot_1.log
+    ready: {node: /robot_1/robot_agent}
+    alive_topic: {topic: /fleet/agent/agent_robot_1/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
+  robot_agent_robot_2:
+    team: team_1
+    command: ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock
+    log: log/robot_agent_robot_2.log
+    ready: {node: /robot_2/robot_agent}
+    alive_topic: {topic: /fleet/agent/agent_robot_2/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
+  central_agent:
+    command: ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock -p mock_policy:=${TS_AGENT_POLICY}
+    log: log/central_agent.log
+    ready: {node: /central_agent}
+    alive_topic: {topic: /fleet/agent/agent_central/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
+
+  # 관제 화면 중계(읽기 전용, 통로 가중치 요청은 이 PC에서만). 팀에 걸리지 않는다
+  dashboard_bridge:
+    command: ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true
+    log: log/dashboard_bridge.log
+    ready: {node: /dashboard_bridge}

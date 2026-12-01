@@ -1,0 +1,23 @@
+# 공용 프로세스 감독기 → 작업 관리(설계 9.8절 "허용 목록의 비핵심 노드"). 서버: 작업 관리, /fleet/supervisor/restart.
+# 감독기는 비핵심 노드를 처음 띄우거나 다시 띄우기 전에 반드시 이것을 부른다. 작업 관리가 없으면(응답이 없으면) 띄우지 않는다.
+#   REQUEST: 죽은(멈춘) 노드를 다시 띄워도 되는가. 작업 관리는 영향 팀을 보류(NODE_RESTART)하고 자기 재시작 예산을 본다.
+#            거절하면(예산 소진) 그 팀은 보류가 실패로 끝나 격리된다. 감독기는 다시 띄우지 않는다
+#   READY:   다시 띄웠고 준비(노드·토픽·Action이 보임)를 확인했다. 작업 관리는 그 팀의 보류를 재판정해 정지·적재를 확인한 뒤 푼다
+#   FAILED:  다시 띄우지 못했다(감독기 예산 소진, 준비 시간 초과 반복). 그 팀은 격리(RESTART_BUDGET_EXHAUSTED)
+#   STARTUP: 처음 띄우기 전에 작업 관리가 있는지 확인한다(보류·예산 없음)
+uint8 PHASE_REQUEST = 1
+uint8 PHASE_READY = 2
+uint8 PHASE_FAILED = 3
+uint8 PHASE_STARTUP = 4
+
+uint8 phase
+string process          # 감독 대상 이름(config/supervision.yaml)
+string team_id          # 영향 팀. 비면 팀에 걸리지 않는 노드(관제 중계, 중앙 Agent)
+string supervisor_id    # 감독기 세대·PID("gen-3/pid-1234")
+uint32 attempt          # 감독기 원장의 이 노드 재시작 번호
+string detail           # 죽은 까닭(종료 코드·멈춤) 등 사람이 읽는 설명
+---
+bool accepted
+string hold_id          # REQUEST에서 건 보류(팀이 없으면 빈 값)
+string message
+string d_session_id     # 작업 관리의 세션(재시작하면 바뀐다)

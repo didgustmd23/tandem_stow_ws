@@ -10,6 +10,10 @@
 #   환경 변수 TS_AGENT_MODE=ADVISORY 로 중앙 Agent와 로봇별 Agent를 함께 띄운다(기본 OFF). scripts/demo_agent.sh --sim 이 이것을 쓴다.
 #   로봇별 Agent를 빼려면 TS_ROBOT_AGENTS=0. 어느 Agent의 계획·제안도 실행에 쓰이지 않는다(기록만).
 #   환경 변수 TS_EXPECT 에 판정 조건을 더 줄 수 있다(예: TS_EXPECT="--expect-event charge").
+#   프로세스 감독(설계 9.8절, 기본 켬): 작업 관리와 공용 감독기는 서비스 관리자 역할의 시험 하네스(service_wrapper)가 띄우고,
+#   인식·조작 서버·Agent·관제 중계는 공용 감독기가 띄운다(config/supervision.yaml). 죽으면 작업 관리가 그 팀을 보류한 뒤
+#   다시 띄운다. 끄려면 TS_SUPERVISE=0(예전처럼 이 스크립트가 직접 띄운다). 재시작 원장은 log/service_ledger.json,
+#   log/supervisor_ledger.json. 하네스의 재시작 한도는 TS_SERVICE_RESTART_LIMIT(기본 3)·TS_SERVICE_RESTART_WINDOW(초, 600)
 ARGS=(); COUNT=2
 for a in "$@"; do
   case "$a" in
@@ -18,9 +22,11 @@ for a in "$@"; do
   esac
 done
 [ "$COUNT" -gt 6 ] && { echo "목적지 선반 자리가 6곳이라 상자 수는 6 이하여야 한다"; exit 1; }
+SUPERVISE=${TS_SUPERVISE:-1}
+[ "$SUPERVISE" = 1 ] && export TS_MANIP_SUPERVISED=1     # 조작 서버는 pick_setup이 아니라 공용 감독기가 띄운다
 source "$(dirname "$0")/pick_setup.sh" "${ARGS[@]}" --drive "$COUNT" || exit 1
 trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
-for d in box_detector tray_detector; do
+[ "$SUPERVISE" = 1 ] || for d in box_detector tray_detector; do
   ros2 run ts_perception $d --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static \
     -p use_sim_time:=true > log/$d.log 2>&1 &
 done
@@ -39,29 +45,51 @@ SIM_APPLY=()
 [ "${TS_SIM_APPLY_CANDIDATES:-0}" = observe ] && SIM_APPLY=(-p sim_apply_candidates:=true -p sim_observe_only:=true)
 # TS_INJECT_LOST_RESPONSES=N: 시험용. 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(응답 유실 E-04).
 # 실행 ID로 실행기에 결과를 묻고 이어 가야 한다(같은 동작을 두 번 하지 않는다)
-ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
-  -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" \
-  > log/task_manager.log 2>&1 &
-if [ "$AGENT_MODE" != OFF ]; then
-  ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
-    -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
-  echo "[시연] 중앙 Agent를 띄웠다 (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
-  if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
-    # 집기 후보 게시(조작 쪽): 상자 인식 결과로 후보 묶음을 낸다. 성공 확률 모델이 있으면 후보마다 확률이 붙는다
-    GRASP=()
-    [ -f "$TS_WS/models/grasp_a200.pkl" ] && GRASP=(-p "model:=$TS_WS/models/grasp_a200.pkl")
-    ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true "${GRASP[@]}" \
-      > log/grasp_candidates.log 2>&1 &
-    # 로봇별 Agent: 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에 따른 보류 요청을 낸다
-    ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock \
-      > log/robot_agent_robot_1.log 2>&1 &
-    ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock \
-      > log/robot_agent_robot_2.log 2>&1 &
-    echo "[시연] 로봇별 Agent(robot_1 조작, robot_2 운송)와 집기 후보 게시를 띄웠다 (성공 확률 모델 $([ ${#GRASP[@]} -gt 0 ] && echo 있음 || echo 없음))"
+# 집기 후보 게시(조작 쪽, Agent를 켤 때): 성공 확률 모델이 있으면 후보마다 확률이 붙는다
+GRASP=()
+[ -f "$TS_WS/models/grasp_a200.pkl" ] && GRASP=(-p "model:=$TS_WS/models/grasp_a200.pkl")
+if [ "$SUPERVISE" = 1 ]; then
+  # 공용 감독기가 맡을 것: 허용 목록(config/supervision.yaml) 가운데 이번 시연에 쓰는 것
+  SUP=(box_detector tray_detector manipulation_server dashboard_bridge)
+  if [ "$AGENT_MODE" != OFF ]; then
+    SUP+=(central_agent)
+    [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
   fi
+  export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
+  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0}"
+  SUP_CMD="ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
+  # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
+  rm -f log/service_ledger.json log/supervisor_ledger.json
+  ros2 run ts_supervisor init_ledger log/service_ledger.json log/supervisor_ledger.json > /dev/null
+  ros2 run ts_supervisor service_wrapper --ledger log/service_ledger.json \
+    --limit "${TS_SERVICE_RESTART_LIMIT:-3}" --window "${TS_SERVICE_RESTART_WINDOW:-600}" \
+    --service task_manager log/task_manager.log "$TM_CMD" \
+    --service supervisor log/supervisor.log "$SUP_CMD" > log/service_wrapper.log 2>&1 &
+  echo "[시연] 프로세스 감독: 작업 관리·감독기는 시험 하네스가, ${SUP[*]}는 공용 감독기가 띄운다"
+else
+  ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
+    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" \
+    > log/task_manager.log 2>&1 &
+  if [ "$AGENT_MODE" != OFF ]; then
+    ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
+      -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
+    if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
+      ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true "${GRASP[@]}" \
+        > log/grasp_candidates.log 2>&1 &
+      # 로봇별 Agent: 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에 따른 보류 요청을 낸다
+      ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock \
+        > log/robot_agent_robot_1.log 2>&1 &
+      ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock \
+        > log/robot_agent_robot_2.log 2>&1 &
+    fi
+  fi
+  # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
+  ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 fi
-# 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
-ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
+if [ "$AGENT_MODE" != OFF ]; then
+  echo "[시연] 중앙 Agent (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
+  [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && echo "[시연] 로봇별 Agent(robot_1 조작, robot_2 운송)와 집기 후보 게시 (성공 확률 모델 $([ ${#GRASP[@]} -gt 0 ] && echo 있음 || echo 없음))"
+fi
 echo "[시연] 작업 관리를 띄웠다. 입고 상자 $COUNT개를 기다린다"
 echo "[시연] 관제 화면: http://localhost:8765/"
 python3 scripts/check_ops.py "$COUNT" --timeout $((600 + 500 * ((COUNT + 2) / 3))) $TS_EXPECT

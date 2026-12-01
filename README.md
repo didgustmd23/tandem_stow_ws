@@ -92,6 +92,7 @@ TS_AGENT_MODE=ADVISORY scripts/demo_ops.sh --headless 2
 | 선반 | 목적지 자리마다 재고·예약 |
 | Agent | 운영 모드, Agent별 추론 상태(모델, 추론 시간, 낸 것)와 작업 관리의 수신 상태(수신 중·격리), 중앙 계획과 로봇별 제안(무엇을 왜 냈는지, 후보별 성공 확률)과 작업 관리의 판정(기록만·거절·반영) |
 | 보류 | 보류의 상태(정지 확인 중·보류·재판정·풀림·실패·격리)와 실패 사건(사후 검토 알림), 전체 정지 여부 |
+| 프로세스 | 공용 감독기가 맡은 노드마다 상태(준비됨·죽음·막힘), PID, 재시작 수/예산, 작업 관리 응답 여부([docs/supervisor.md](docs/supervisor.md)) |
 | 기록 | 작업 관리 기록 파일의 최근 80줄 |
 
 화면은 통로 가중치·폐쇄를 빼면 읽기 전용입니다. 위의 머리에는 운영 상태(정상 운영, 보류 N건, 확인 필요, 전체 정지)가 나옵니다.
@@ -210,6 +211,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_ARM_SPEED` | 팔의 속도·가속도 배율(MoveIt 최대값 대비). 실물에서는 낮춰 시작한다 | `0.5` |
 | `TS_INJECT_LOST_RESPONSES` | 시험용. N을 주면 `demo_ops.sh`의 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(실행 ID 조회로 이어 가는지 본다) | `0` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
+| `TS_SUPERVISE` | `demo_ops.sh`에서 `0`이면 프로세스 감독 없이 예전처럼 직접 띄운다. 기본은 작업 관리·감독기를 시험 하네스가, 인식·조작 서버·Agent·관제 중계를 공용 감독기가 띄운다([docs/supervisor.md](docs/supervisor.md)) | `1` |
+| `TS_SERVICE_RESTART_LIMIT`, `TS_SERVICE_RESTART_WINDOW` | 시험 하네스가 작업 관리·감독기를 다시 띄우는 한도(창 안의 횟수, 창 길이 초) | `3`, `600` |
 | `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |
 | `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |
 | `TS_MEM_MIN_MB` | 남은 메모리가 이 값 아래면 시뮬레이션을 끝낸다 | `1500` |
@@ -258,13 +261,15 @@ src/
   ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 보류·실패 사건·격리,
                     입력 상식 검사, 실행 원장과 재시작 복원, 관제 화면 중계 (Python)
   ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
+  ts_supervisor     (A) 공용 프로세스 감독기, 서비스 관리자 역할의 시험 하네스, 재시작 원장 (Python)
   ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
   ts_eta_ml         이동시간 예측: 주행 구간의 예상 소요 시간, 참고값 (Python, 선형식 + XGBoost)
   ts_localization_ml  위치 이상 탐지: 위치 추정이 믿을 만한지 진단 (Python, Isolation Forest)
   ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값. 집기 후보 묶음 게시 (Python, XGBoost)
   ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출. 로봇별 Agent: 자기 로봇의 집기 후보 선호·보류 요청을 제안 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF, 덧붙이는 것(extras.urdf.xacro: 집게 감지 센서·카메라·적재함), 공용 카메라 정의(common/)
-config/             Nav2 설정(nav2_a200.yaml), 통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml)
+config/             Nav2 설정(nav2_a200.yaml), 통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml),
+                    공용 감독기의 허용 목록(supervision.yaml)
 maps/               점유 지도 (pgm/yaml)
 worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성
 dashboard/          관제 화면 (index.html)
