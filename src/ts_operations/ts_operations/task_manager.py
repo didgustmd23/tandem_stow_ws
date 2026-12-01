@@ -72,7 +72,7 @@ from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, Manipulat
 from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList, FailureEvent, FailureEventList, GroupTask,
                                GroupTaskList, HoldStatus, HoldStatusList, LoadState, OperationMode, ReceiptEvent)
 from ts_interfaces.srv import (CancelTask, CheckAssignment, QueryExecution, RequestHold, RequestResumeReview, RequestSafeStop,
-                               SetCorridorWeight, SetDriveLock)
+                               SetCorridorWeight, SetDriveLock, SupervisorRestart)
 from ts_operations import corridor_policy
 from ts_operations import holds as hb
 from ts_operations import input_guard
@@ -164,6 +164,12 @@ class TaskManager(Node):
         self.arm_busy = {}                            # 로봇 -> 조작을 맡겨 결과를 기다리는 중
         self.last_load = {}                           # 팀 -> 마지막 적재 판정
         self.operator_hold_limit = float(self.declare_parameter('operator_hold_limit', 1800.0).value)
+        # 비핵심 노드 재시작(설계 9.8절): 공용 감독기가 다시 띄우기 전에 묻는다. 작업 관리 쪽 예산(프로세스마다 창 안의 횟수)과
+        # 재시작 보류의 시간 예산. 예산 기록은 상태 파일에 남아 작업 관리가 다시 떠도 유지된다
+        self.restart_limit = int(self.declare_parameter('restart_limit', 3).value)
+        self.restart_window = float(self.declare_parameter('restart_window', 600.0).value)
+        self.restart_hold_limit = float(self.declare_parameter('restart_hold_limit', 600.0).value)
+        self.restarts = {}                            # 프로세스 -> 허가한 재시작의 벽시계 시각들
         # 조작 로봇 -> (물체 ID, 시작한 단조 시각): 작업대에서 인식으로 집는 중인 물체. 그동안 그 로봇이 낸 집기 후보
         # 묶음이 어느 물체의 것인지 Agent 창구가 정하는 데 쓴다(인식만으로는 물체 ID를 모른다)
         self.picking = {}
@@ -264,6 +270,9 @@ class TaskManager(Node):
             self.restore_state(saved)
         self.persist_ready = True
         self.persist()
+        # 감독기의 재시작 서비스는 상태를 되살린 뒤에 연다: 그전에는 감독기가 작업 관리가 없는 것으로 보고 아무것도 띄우지 않는다
+        self.create_service(SupervisorRestart, '/fleet/supervisor/restart', self.on_supervisor_restart,
+                            callback_group=self.group)
         threading.Thread(target=self.startup, args=(saved is not None,), daemon=True).start()
         self.get_logger().info(f'작업 관리 시작: 팀 {list(self.team_ids)}, 기록 {self.ledger_path}, 상태 {self.state_path}'
                                + (' (되살림)' if saved else ''))
@@ -385,6 +394,10 @@ class TaskManager(Node):
             return True, '운영자 재검토'
         if reason == 'SAFE_STOP':
             return False, '전체 정지의 해제 절차는 아직 없다(다시 띄울 때까지 유지)'
+        if reason == 'NODE_RESTART':
+            pending = hold.get('restart_pending', [])
+            return (not pending), ('다시 띄운 노드의 준비를 감독기가 확인했다' if not pending
+                                   else f'다시 띄우는 중: {", ".join(pending)}')
         return False, '정해진 복구 절차가 없다'
 
     def review_holds(self):
@@ -554,6 +567,77 @@ class TaskManager(Node):
                             else '보류를 걸었다. 진행 중 팔 동작은 끝까지 하고, 주행은 세운다')
         return response
 
+    def on_supervisor_restart(self, request, response):
+        """공용 감독기의 재시작 요청(설계 9.8·9.7절). REQUEST면 영향 팀을 보류(NODE_RESTART)하고 작업 관리의 예산을 본다.
+        READY면 그 노드를 보류의 대기 목록에서 뺀다(보류는 재판정에서 정지·적재·진행 중 동작을 확인한 뒤 풀린다).
+        FAILED거나 예산이 소진됐으면 그 팀의 보류를 실패로 끝내 격리한다(RESTART_BUDGET_EXHAUSTED)."""
+        P = SupervisorRestart.Request
+        proc, team, detail = request.process, request.team_id, request.detail.strip()
+        response.d_session_id = self.d_session
+        phase = {P.PHASE_REQUEST: 'request', P.PHASE_READY: 'ready', P.PHASE_FAILED: 'failed',
+                 P.PHASE_STARTUP: 'startup'}.get(request.phase, f'?{request.phase}')
+        if team and team not in self.team_ids:
+            response.accepted, response.message = False, f'팀 {team!r}가 없다'
+        elif request.phase == P.PHASE_STARTUP:
+            response.accepted, response.message = True, '작업 관리가 있다: 띄워도 된다'
+        elif request.phase == P.PHASE_REQUEST:
+            now = time.time()
+            with self.lock:
+                history = [t for t in self.restarts.get(proc, []) if now - t < self.restart_window]
+                exhausted = len(history) >= self.restart_limit
+                if not exhausted:
+                    history.append(now)
+                self.restarts[proc] = history
+            if exhausted:
+                response.accepted = False
+                response.message = (f'작업 관리의 재시작 예산 소진({len(history)}/{self.restart_limit}회, '
+                                    f'{self.restart_window:.0f}초)')
+                if team:
+                    response.hold_id = self.isolate_for_restart(team, proc, response.message)
+            else:
+                response.accepted = True
+                response.message = f'재시작 허가({len(history)}/{self.restart_limit}회째)'
+                if team:
+                    hold = self.hold_team(team, 'NODE_RESTART', f'비핵심 노드 재시작: {proc}({detail})',
+                                          time_limit=self.restart_hold_limit)
+                    with self.lock:
+                        hold['restart_pending'] = sorted(set(hold.get('restart_pending', [])) | {proc})
+                    response.hold_id = hold['hold_id']
+        elif request.phase == P.PHASE_READY:
+            with self.lock:
+                held = self.book.find_active(reason_code='NODE_RESTART', team_id=team) if team else []
+                for hold in held:
+                    hold['restart_pending'] = [n for n in hold.get('restart_pending', []) if n != proc]
+            response.accepted = True
+            response.hold_id = held[0]['hold_id'] if held else ''
+            response.message = '준비 확인을 받았다' + (': 보류를 재판정한다' if held else '')
+        elif request.phase == P.PHASE_FAILED:
+            response.accepted, response.message = True, '재시작 실패를 받았다'
+            if team:
+                response.hold_id = self.isolate_for_restart(team, proc, f'감독기가 다시 띄우지 못했다: {detail}')
+        else:
+            response.accepted, response.message = False, f'모르는 단계 {request.phase}'
+        self.record('supervisor', phase=phase, process=proc, team=team, supervisor=request.supervisor_id,
+                    attempt=request.attempt, accepted=response.accepted, hold_id=response.hold_id,
+                    message=response.message, detail=detail)
+        text = f'[감독기] {proc}({team or "팀 없음"}) {phase}: {response.message}'
+        if phase in ('request', 'failed') or not response.accepted:   # rclpy는 한 호출 자리에서 수준을 바꾸면 오류: 자리를 나눈다
+            self.get_logger().warn(text)
+        else:
+            self.get_logger().info(text)
+        self.persist()
+        return response
+
+    def isolate_for_restart(self, team, proc, why):
+        """다시 띄울 수 없는 노드: 그 팀의 재시작 보류를 실패로 끝나게 한다(정지를 확인한 뒤 FAILED_ISOLATED)."""
+        hold = self.hold_team(team, 'NODE_RESTART', f'비핵심 노드 재시작 불가: {proc}({why})',
+                              terminal_cause='RESTART_BUDGET_EXHAUSTED')
+        with self.lock:
+            hold['terminal_cause'] = 'RESTART_BUDGET_EXHAUSTED'
+            if proc not in hold['detail']:
+                hold['detail'] += f' / 재시작 불가: {proc}({why})'
+        return hold['hold_id']
+
     def on_resume_review(self, request, response):
         with self.lock:
             response.accepted, response.message = self.book.request_review(request.hold_id)
@@ -695,7 +779,8 @@ class TaskManager(Node):
                 transfer_count=self.transfer_count, trip_count=self.trip_count, trip_root=self.trip_root,
                 in_handover=self.in_handover, stopped=self.stopped, safe_stop=self.safe_stop,
                 distrusted=[[k, r, why] for (k, r), why in self.distrusted.items()],
-                object_budget=self.object_budget, holds=self.book.to_dict(), executions=self.execs.to_dict())
+                object_budget=self.object_budget, holds=self.book.to_dict(), executions=self.execs.to_dict(),
+                restarts=self.restarts)
 
     def persist(self):
         """상태 파일을 새로 쓴다. 쓰지 못하면 오류를 남긴다(운영은 계속하지만 재시작 뒤에는 되살릴 수 없다)."""
@@ -729,6 +814,7 @@ class TaskManager(Node):
             self.carrying = {team: {int(i): o for i, o in slots.items()} for team, slots in s['carrying'].items()}
             self.in_handover, self.stopped, self.safe_stop = dict(s['in_handover']), dict(s['stopped']), s['safe_stop']
             self.distrusted = {(k, r): why for k, r, why in s.get('distrusted', [])}
+            self.restarts = {p: list(ts) for p, ts in s.get('restarts', {}).items()}
             self.book = hb.HoldBook.from_dict(s['holds'], now)
             self.execs = ledger_store.Executions(s['executions']['records'], s['executions']['attempts'])
             self.refresh_halted()

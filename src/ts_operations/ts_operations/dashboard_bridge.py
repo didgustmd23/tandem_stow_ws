@@ -59,7 +59,8 @@ from vision_msgs.msg import Detection2DArray
 from ts_interfaces.srv import SetCorridorWeight
 from ts_operations import urdf_visuals
 from ts_interfaces.msg import (AgentReasoningState, AgentReceiveState, CorridorState, CorridorStateList, FailureEventList,
-                               GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode)
+                               GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode, SupervisedProcess,
+                               SupervisorStatus)
 
 TASK_STATES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSIGNED', GroupTask.STATE_RUNNING: 'RUNNING',
                GroupTask.STATE_COMPLETED: 'COMPLETED', GroupTask.STATE_FAILED: 'FAILED', GroupTask.STATE_CANCELED: 'CANCELED',
@@ -72,6 +73,9 @@ RECEIVE_STATES = {AgentReceiveState.UNKNOWN: 'UNKNOWN', AgentReceiveState.ACTIVE
                   AgentReceiveState.QUARANTINED: 'QUARANTINED', AgentReceiveState.RECOVERY_SHADOW: 'RECOVERY_SHADOW'}
 HOLD_STATES = {HoldStatus.STATE_HOLD_PENDING: 'HOLD_PENDING', HoldStatus.STATE_HELD: 'HELD', HoldStatus.STATE_RECHECK: 'RECHECK',
                HoldStatus.STATE_RELEASED: 'RELEASED', HoldStatus.STATE_FAILED_ISOLATED: 'FAILED_ISOLATED'}
+PROC_STATES = {SupervisedProcess.STATE_WAITING_D: 'WAITING_D', SupervisedProcess.STATE_STARTING: 'STARTING',
+               SupervisedProcess.STATE_READY: 'READY', SupervisedProcess.STATE_DOWN: 'DOWN',
+               SupervisedProcess.STATE_BLOCKED: 'BLOCKED', SupervisedProcess.STATE_STOPPED: 'STOPPED'}
 CORRIDOR_STATES = {CorridorState.STATE_FREE: 'FREE', CorridorState.STATE_RESERVED: 'RESERVED',
                    CorridorState.STATE_OCCUPIED: 'OCCUPIED', CorridorState.STATE_BLOCKED_UNKNOWN: 'BLOCKED_UNKNOWN'}
 
@@ -126,6 +130,9 @@ class DashboardBridge(Node):
         self.create_subscription(AgentReceiveState, '/fleet/agent/receive_state', self.on_receive, latched)
         # 보류·실패 사건·운영 모드(작업 관리)
         self.holds, self.failures, self.mode = [], [], None
+        # 공용 프로세스 감독기의 상태(설계 9.8절): 감독 대상마다 상태·PID·재시작 수
+        self.supervisor = None
+        self.create_subscription(SupervisorStatus, '/fleet/supervisor/status', self.on_supervisor, 10)
         self.create_subscription(HoldStatusList, '/fleet/holds', self.on_holds, latched)
         self.create_subscription(FailureEventList, '/fleet/failures/history', self.on_failures, latched)
         self.create_subscription(OperationMode, '/fleet/mode', self.on_mode, latched)
@@ -209,6 +216,12 @@ class DashboardBridge(Node):
                                team=h.team_id, robots=list(h.robot_ids), tasks=list(h.task_ids), station=h.station_id,
                                detail=h.detail, stop=['UNKNOWN', 'CONFIRMED', 'NOT_CONFIRMED'][min(h.stop_state, 2)],
                                recheck=h.recheck_count, limit=h.recheck_limit, failure=h.failure_event_id) for h in msg.holds]
+
+    def on_supervisor(self, msg):
+        with self.lock:
+            self.supervisor = dict(id=msg.supervisor_id, d=msg.d_available, at=time.monotonic(), procs=[
+                dict(name=p.name, team=p.team_id, state=PROC_STATES.get(p.state, '?'), pid=p.pid, restarts=p.restarts,
+                     limit=p.restart_limit, window=round(p.window_s), detail=p.detail) for p in msg.processes])
 
     def on_failures(self, msg):
         with self.lock:
@@ -659,6 +672,10 @@ class DashboardBridge(Node):
             tasks, corridors = list(self.tasks), list(self.corridors)
             agents = [dict(id=a, **self.agents.get(a, {}), receive=self.receive.get(a)) for a in sorted(set(self.agents) | set(self.receive))]
             holds, failures, mode = list(self.holds), list(self.failures), self.mode
+            supervisor = None
+            if self.supervisor:                # 5초 넘게 상태가 없으면 감독기가 없는 것으로 본다(마지막 상태는 함께 보인다)
+                supervisor = dict({k: v for k, v in self.supervisor.items() if k != 'at'},
+                                  stale=time.monotonic() - self.supervisor['at'] > 5.0)
             now = time.monotonic()
             plans = {r: pts for r, (at, pts) in self.plans.items() if now - at <= PLAN_STALE_S and len(pts) >= 2}
         events, agent_log = [], []
@@ -673,7 +690,7 @@ class DashboardBridge(Node):
             pass
         return dict(sim_time=round(self.get_clock().now().nanoseconds / 1e9, 1), tasks=tasks, corridors=corridors,
                     robots=robots, events=events, agents=agents, agent_log=agent_log[-60:], holds=holds, failures=failures,
-                    mode=mode, plans=plans)
+                    mode=mode, plans=plans, supervisor=supervisor)
 
     # ── HTTP ────────────────────────────────────────────────────────────
     def handler(self):

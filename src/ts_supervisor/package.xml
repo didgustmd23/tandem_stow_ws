@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>ts_supervisor</name>
+  <version>0.1.0</version>
+  <description>TandemStow 공용 프로세스 감독기(설계 9.8절, A 영역): 허용 목록의 비핵심 노드를 작업 관리의 보류·예산 확인 아래 다시 띄운다. 호스트 서비스 관리자 역할의 시험 하네스도 함께 둔다.</description>
+  <maintainer email="noreply@example.com">TandemStow</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>ts_interfaces</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
