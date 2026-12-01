@@ -53,6 +53,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SlotState.msg"
   "msg/TeamSummary.msg"
   "msg/FleetSnapshot.msg"
+  "msg/FleetRobotList.msg"
   DEPENDENCIES builtin_interfaces geometry_msgs
 )
 

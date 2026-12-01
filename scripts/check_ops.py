@@ -92,7 +92,9 @@ def on_corridors(msg):
 node.create_subscription(GroupTaskList, '/fleet/tasks', on_tasks, qos)
 node.create_subscription(CorridorStateList, '/fleet/corridors', on_corridors, qos)
 gates = {}                                # 로봇 -> 최종 구동 게이트가 낸 마지막 구동 상태
-for _robot in ('robot_1', 'robot_2'):
+# 판정할 로봇: TS_FLEET(띄운 로봇 전부, 예비 포함). 기본 robot_1 robot_2
+FLEET = os.environ.get('TS_FLEET', 'robot_1 robot_2').split()
+for _robot in FLEET:
     node.create_subscription(ActuationState, f'/{_robot}/actuation_state', lambda m, r=_robot: gates.__setitem__(r, m), 10)
 
 
@@ -221,7 +223,7 @@ if missing:
     print(f'[결과] 기대한 사건이 기록에 없다: {", ".join(missing)}'); ok = False
 MOTION = {ActuationState.MOTION_MOVING: '이동 중', ActuationState.MOTION_STOPPING: '정지 중',
           ActuationState.MOTION_STOPPED: '정지 확인', ActuationState.MOTION_UNKNOWN: '알 수 없음'}
-for robot in ('robot_1', 'robot_2'):
+for robot in FLEET:
     g = gates.get(robot)
     if g is None:
         print(f'[결과] {robot} 구동 상태를 받지 못했다'); ok = False
@@ -236,7 +238,7 @@ for robot in ('robot_1', 'robot_2'):
 # 위치 추정이 어긋나면 엉뚱한 곳에 서서도 도착했다고 보고한다(실제로 그런 실행이 통과로 판정된 적이 있다).
 homes = {r: h for team in layout['teams'].values() for r, h in team['home'].items()}
 came_home = finished is not None and finished.get('returned_to') == 'home'
-for robot in ('robot_1', 'robot_2'):
+for robot in FLEET:
     p = pose(f'{robot}/robot')
     if p:
         away = math.hypot(p[0] - homes[robot][0], p[1] - homes[robot][1])

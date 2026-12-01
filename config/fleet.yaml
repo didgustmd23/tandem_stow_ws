@@ -1,0 +1,15 @@
+# Fleet의 로봇 목록(설계 9.10절 "D는 Fleet에 실제 robot_id·역할·공구·하중 능력·가용/예약/고장 상태와 배정 세대를 유지").
+# 작업 관리(ts_operations/fleet.py)가 읽는다. 역할은 로봇 ID 문자열에서 추론하지 않고 여기 적은 값을 쓴다.
+# 이번 운영에 쓸 로봇은 작업 관리의 매개변수 fleet_robots로 고른다(비면 팀 배치의 로봇만). 고른 로봇 가운데
+# 배치 파일(worlds/*.layout.yaml)의 팀에 들어 있지 않거나 그 팀이 운영되지 않는 로봇은 예비(AVAILABLE)로 시작한다.
+#
+# 항목:
+#   role      MANIPULATOR(조작) 또는 TRANSPORTER(운송). 다른 역할끼리는 대신하지 않는다
+#   tool      조작 로봇의 공구(같아야 대신할 수 있다)
+#   payload   운송 로봇 적재함의 자리 수(대신하는 로봇이 같거나 커야 한다)
+#   home      대기·충전 자리의 팀(배치 파일의 그 팀 home 항목에서 위치를 읽는다). 자리를 바꿔 들어가도 대기 위치는 자기 것이다
+robots:
+  robot_1: {role: MANIPULATOR, tool: robotiq_2f_140, home: team_1}
+  robot_2: {role: TRANSPORTER, payload: 3, home: team_1}
+  robot_3: {role: MANIPULATOR, tool: robotiq_2f_140, home: team_2}
+  robot_4: {role: TRANSPORTER, payload: 3, home: team_2}

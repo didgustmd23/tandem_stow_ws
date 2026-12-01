@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- robot_1 집게의 물체 감지 센서: 집게 손바닥에서 손가락 사이로 곧게 내다보는 한 줄기 거리 센서.
+<!-- 조작 로봇 집게의 물체 감지 센서(robot_1·robot_3이 extras.urdf.xacro에서 불러온다): 집게 손바닥에서 손가락 사이로 곧게 내다보는 한 줄기 거리 센서.
      집게가 물체를 물고 있으면 바로 앞(몇 cm)에 물체 윗면이 잡히고, 비어 있으면 먼 거리가 나온다.
      집은 뒤 "정말 물고 있는가"를 확인하는 데 쓴다(src/ts_perception/ts_perception/hand_monitor.py).
 
@@ -28,7 +28,7 @@
 
   <gazebo reference="grip_sensor_link">
     <sensor name="grip_sensor" type="gpu_lidar">
-      <topic>robot_1/sensors/grip_sensor/scan</topic>
+      <topic>$(arg namespace)/sensors/grip_sensor/scan</topic>
       <gz_frame_id>grip_sensor_link</gz_frame_id>
       <update_rate>10</update_rate>
       <always_on>1</always_on>

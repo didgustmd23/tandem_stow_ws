@@ -1,0 +1,92 @@
+# robot_4 — 운송 역할(4대 확장의 둘째 운송 로봇, 설계 13.2절). robot_2와 같은 구성이다(같은 역할·능력의 예비로 쓴다).
+# 팔·공구 없음. 차체·센서 구성은 robot_1과 같다.
+# hosts·ip는 실물 연결용 자리값이며 시뮬레이션에서는 쓰이지 않는다.
+serial_number: a200-0004
+version: 0
+system:
+  hosts:
+    - hostname: cpr-a200-0004
+      ip: 192.168.131.1
+  ros2:
+    namespace: robot_4
+platform:
+  attachments:
+    - name: front_bumper
+      type: a200.bumper
+      parent: front_bumper_mount
+    - name: rear_bumper
+      type: a200.bumper
+      parent: rear_bumper_mount
+    - name: top_plate
+      type: a200.top_plate
+      model: pacs
+  extras:
+    urdf:
+      path: /home/yhs/tandem_stow_ws/robots/robot_4/extras.urdf.xacro   # 적재함(tray.urdf.xacro)과 카메라
+    # 바퀴로 가는 길은 구동 게이트 하나뿐이어야 한다. robot_1/robot.yaml의 같은 항목 참고
+    ros_parameters:
+      twist_mux:
+        topics.joy.topic: cmd_vel
+        topics.interactive_marker.topic: cmd_vel
+        topics.rc.topic: cmd_vel
+sensors:
+  # 주기·해상도를 낮게 둔 이유: WSL의 GPU 경로에서는 카메라 한 장을 그리는 비용이 커서,
+  # 기본값(30 Hz)으로 6대를 켜면 시뮬레이션이 실시간의 6%로 떨어진다.
+  # 카메라 이름은 나열 순서대로 camera_0 이 된다. 장착 위치·방향은 개발 초깃값이다.
+  camera:
+    # camera_0 — 차량 전면 RGB-D (Intel RealSense D435). 형상·센서는 extras.urdf.xacro에서(가까운 클립 0.1 m)
+    - model: intel_realsense
+      urdf_enabled: false
+      launch_enabled: true
+      parent: front_bumper_mount
+      xyz: [0.08, 0.07, 0.07]
+      rpy: [0.0, 0.0, 0.0]
+      ros_parameters:
+        intel_realsense:
+          camera_name: camera_0
+          device_type: d435
+          serial_no: "0"
+          enable_color: true
+          rgb_camera.color_profile: 320,240,5
+          enable_depth: true
+          depth_module.depth_profile: 320,240,5
+          pointcloud.enable: false
+  imu:
+    - model: microstrain_imu
+      urdf_enabled: true
+      launch_enabled: true
+      parent: base_link
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      ros_parameters:
+        microstrain_inertial_driver:
+          imu_frame_id: imu_0_link
+          port: /dev/microstrain_main
+          use_enu_frame: true
+  lidar2d:
+    - model: hokuyo_ust
+      urdf_enabled: true
+      launch_enabled: true
+      parent: top_plate_mount_d1
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      ros_parameters:
+        urg_node:
+          laser_frame_id: lidar2d_0_laser
+          ip_address: 192.168.131.20
+          ip_port: 10940
+          angle_min: -1.5708
+          angle_max: 1.5708
+    - model: hokuyo_ust
+      urdf_enabled: true
+      launch_enabled: true
+      parent: top_plate_mount_d8
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 3.1415]
+      ros_parameters:
+        urg_node:
+          laser_frame_id: lidar2d_1_laser
+          ip_address: 192.168.131.21
+          ip_port: 10940
+          angle_min: -1.5708
+          angle_max: 1.5708

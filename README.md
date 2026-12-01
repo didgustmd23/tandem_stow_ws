@@ -7,6 +7,10 @@
 |---|---|---|
 | `robot_1` | 조작 | Clearpath Husky A200 + UR5e 팔 + Robotiq 2F-140 집게 + 손목 깊이 카메라 |
 | `robot_2` | 운송 | Clearpath Husky A200 + 적재함(3칸) |
+| `robot_3` | 조작(예비) | `robot_1`과 같은 구성 |
+| `robot_4` | 운송(예비) | `robot_2`와 같은 구성 |
+
+`robot_3`·`robot_4`는 `TS_FLEET`로 함께 띄우면 예비로 대기하다가, 같은 역할의 로봇이 고장 나면 그 자리를 이어받습니다([docs/fleet.md](docs/fleet.md)). 기본은 두 대만 띄웁니다.
 
 ## 환경
 
@@ -88,7 +92,7 @@ TS_AGENT_MODE=ADVISORY scripts/demo_ops.sh --headless 2
 | 탭 | 내용 |
 |---|---|
 | 작업 | 작업마다 상태와 단계 |
-| 로봇 | 위치, 배터리, 지금 하는 일 |
+| 로봇 | 위치, 배터리, 지금 하는 일, Fleet 상태(예비·배정·고장)와 배정 세대 |
 | 선반 | 목적지 자리마다 재고·예약 |
 | Agent | 운영 모드, Agent별 추론 상태(모델, 추론 시간, 낸 것)와 작업 관리의 수신 상태(수신 중·격리), 중앙 계획과 로봇별 제안(무엇을 왜 냈는지, 후보별 성공 확률)과 작업 관리의 판정(기록만·거절·반영) |
 | 보류 | 보류의 상태(정지 확인 중·보류·재판정·풀림·실패·격리)와 실패 사건(사후 검토 알림), 전체 정지 여부 |
@@ -192,6 +196,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `demo_localization.sh` | 위치 추정을 일부러 틀리게 해서 위치 이상 탐지의 오탐·탐지 여부·지연을 평가 (약 9분) |
 | `demo_grasp_collect.sh [분]` | 집기 성공 확률의 학습 자료 수집: 작업대에 상자를 조건을 바꿔 가며 놓고 집게 한다 (250회에 약 2시간). `--candidate both`면 같은 상자를 고정 방향과 상자에 맞춰 돌린 집기로 한 번씩 집어 견준다. `--hold-s N`이면 결과가 나온 뒤 N초 들고 있다가 들렸는지 본다 |
 | `demo_yolo_dataset.sh` | YOLO 학습 영상 만들기: 촬영용 카메라를 옮겨 가며 찍고 정답은 가제보의 실제 값으로 매긴다 (2,000장에 약 55분) |
+| `demo_fleet.sh` | 4대(team_1 + 예비 2대)에서 운송 로봇 고장 → 예비 투입, 고장 로봇 복귀, 물품 실은 고장의 격리 확인 (약 35분, [docs/fleet.md](docs/fleet.md)) |
+| `fleet_load.sh` | 1·2·4대를 차례로 띄워 실시간 배율·메모리·토픽 주기·정지 시간·로봇 사이 분리를 잰다(결과 `log/fleet_load.md`) |
 | `demo_agent.sh` | 중앙 Agent의 계획과 로봇별 Agent의 제안: 제출·검증·기록·거절·격리 확인(21가지). 시뮬레이션 없이 약 7분, `--sim`이면 전체 운송을 ADVISORY로(중앙 Agent만) |
 
 대부분 `--headless` 옵션으로 Gazebo 창 없이 실행할 수 있습니다.
@@ -212,6 +218,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_INJECT_LOST_RESPONSES` | 시험용. N을 주면 `demo_ops.sh`의 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(실행 ID 조회로 이어 가는지 본다) | `0` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
 | `TS_SUPERVISE` | `demo_ops.sh`에서 `0`이면 프로세스 감독 없이 예전처럼 직접 띄운다. 기본은 작업 관리·감독기를 시험 하네스가, 인식·조작 서버·Agent·관제 중계를 공용 감독기가 띄운다([docs/supervisor.md](docs/supervisor.md)) | `1` |
+| `TS_FLEET` | 띄울 로봇(공백으로 구분). 팀 자리에 앉지 않은 로봇은 같은 역할의 예비가 된다(`config/fleet.yaml`, [docs/fleet.md](docs/fleet.md)) | `robot_1 robot_2` |
 | `TS_SERVICE_RESTART_LIMIT`, `TS_SERVICE_RESTART_WINDOW` | 시험 하네스가 작업 관리·감독기를 다시 띄우는 한도(창 안의 횟수, 창 길이 초) | `3`, `600` |
 | `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |
 | `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |
@@ -232,7 +239,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 
 | 스크립트 | 내용 |
 |---|---|
-| `sim_fleet.sh` | 창고 월드에 로봇 여러 대 생성 (기본: `robot_1 robot_2`) |
+| `sim_fleet.sh` | 창고 월드에 로봇 여러 대 생성 (기본: `robot_1 robot_2`, 4대까지) |
 | `sim_single.sh` | 로봇 한 대만 생성 |
 | `nav.sh <robot_id>` | 위치 추정(지도 서버 + AMCL)과 Nav2 실행 |
 | `slam.sh`, `make_map.sh` | SLAM으로 지도를 새로 작성 |
@@ -259,7 +266,7 @@ src/
   ts_manipulation   (C) 조작 액션 서버: MoveIt으로 UR5e·집게 제어 (C++)
   ts_perception     깊이 영상에서 상자·적재함 위치 찾기, 집게 상태 감시, 컬러 영상에서 상자·로봇·사람 인식 (Python, YOLO11n ONNX)
   ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 보류·실패 사건·격리,
-                    입력 상식 검사, 실행 원장과 재시작 복원, 관제 화면 중계 (Python)
+                    입력 상식 검사, 실행 원장과 재시작 복원, Fleet(로봇 상태·배정 세대·예비 재배정), 관제 화면 중계 (Python)
   ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
   ts_supervisor     (A) 공용 프로세스 감독기, 서비스 관리자 역할의 시험 하네스, 재시작 원장 (Python)
   ts_control_ml     제어 이상 탐지: 주행 명령과 실제 움직임을 견줘 경보 (Python, Isolation Forest)
@@ -267,9 +274,9 @@ src/
   ts_localization_ml  위치 이상 탐지: 위치 추정이 믿을 만한지 진단 (Python, Isolation Forest)
   ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값. 집기 후보 묶음 게시 (Python, XGBoost)
   ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출. 로봇별 Agent: 자기 로봇의 집기 후보 선호·보류 요청을 제안 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
-robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF, 덧붙이는 것(extras.urdf.xacro: 집게 감지 센서·카메라·적재함), 공용 카메라 정의(common/)
+robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF, 덧붙이는 것(extras.urdf.xacro: 집게 감지 센서·카메라·적재함), 공용 정의(common/: 카메라·집게 감지 센서·적재함)
 config/             Nav2 설정(nav2_a200.yaml), 통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml),
-                    공용 감독기의 허용 목록(supervision.yaml)
+                    공용 감독기의 허용 목록(supervision.yaml), 로봇별 역할·공구·적재함(fleet.yaml)
 maps/               점유 지도 (pgm/yaml)
 worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성
 dashboard/          관제 화면 (index.html)
@@ -306,6 +313,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 상자를 실은 뒤 다음 상자를 `load_wait`(기본 5초) 기다리고, 없으면 실은 것만 가지고 출발합니다(적재함이 차면 바로).
 - 나란히 선 두 로봇은 동시에 후진해 떠납니다. 입고 도크에 도착할 때는 조작 로봇이 정밀 정차하는 동안 운송 로봇이 자기 접근 시작점까지 갑니다(접근 시작점끼리 가까워 동시에 몰아넣지는 않음).
 - 제어 이상 탐지는 진단만 합니다. 경보를 내지만 로봇을 세우거나 잠그지 않습니다.
+- 작업 관리는 로봇마다 실행기·Nav2·구동 게이트의 응답을 1초마다 봅니다. 2초 넘게 응답이 없으면 고장으로 보고 팀을 보류한 뒤, 실제 정지와 잠금을 확인하고 같은 역할의 예비로 바꿉니다. 물품을 실었거나 통로 안이면 바꾸지 않고 격리합니다. 바뀐 자리에서 빠진 로봇의 명령은 배정 확인에서 거절됩니다([docs/fleet.md](docs/fleet.md)).
 
 ## 알려진 한계
 
@@ -316,6 +324,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 관제 화면의 통로 가중치 변경에는 로그인이 없습니다(이 PC에서 온 요청만 받음).
 - 운영자 서비스(보류·재검토·취소·전체 정지·통로 가중치), 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다(보안 2단계, [docs/auth-design.md](docs/auth-design.md)).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
+- 예비 재배정은 운송 로봇만 시험했습니다. MoveIt·조작 서버는 `robot_1`에만 뜨므로 조작 로봇은 이어받아도 조작하지 못합니다. 고장 로봇을 다시 예비로 돌리는 절차가 없고, 두 팀을 동시에 운영하지는 않습니다.
 - 시뮬레이션 전용입니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
 
-구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에 정리했습니다.
+구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에, 설계 시나리오별 구현·시험 상태와 흐름도는 [docs/scenarios/](docs/scenarios/README.md)에 정리했습니다.

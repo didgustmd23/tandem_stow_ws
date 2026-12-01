@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- robot_4에 덧붙이는 것(robot_2와 같다, robot.yaml의 platform.extras.urdf가 이 파일을 가리킨다): 적재함과 카메라.
+     카메라는 Clearpath 생성기 대신 여기서 만든다(가까운 클립을 정하려고, robots/common/cameras.urdf.xacro 참고). -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="../common/tray.urdf.xacro"/>
+  <xacro:include filename="../common/cameras.urdf.xacro"/>
+
+  <!-- camera_0 — 차량 전면 RGB-D(RealSense D435) -->
+  <xacro:ts_realsense name="camera_0" parent_link="front_bumper_mount" near="0.1">
+    <origin xyz="0.08 0.07 0.07" rpy="0.0 0.0 0.0"/>
+  </xacro:ts_realsense>
+</robot>

@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!-- robot_3에 덧붙이는 것(robot_1과 같다, robot.yaml의 platform.extras.urdf가 이 파일을 가리킨다): 집게 물체 감지 센서와 카메라 3대.
+     카메라는 Clearpath 생성기 대신 여기서 만든다(가까운 클립을 정하려고, robots/common/cameras.urdf.xacro 참고).
+     카메라 이름과 영상 토픽은 robot.yaml의 camera 목록(launch_enabled)과 같아야 한다. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="../common/grip_sensor.urdf.xacro"/>
+  <xacro:include filename="../common/cameras.urdf.xacro"/>
+
+  <!-- camera_0 — 차량 전면 RGB-D(RealSense D435) -->
+  <xacro:ts_realsense name="camera_0" parent_link="front_bumper_mount" near="0.1">
+    <origin xyz="0.08 0.07 0.07" rpy="0.0 0.0 0.0"/>
+  </xacro:ts_realsense>
+
+  <!-- camera_1 — 팔 RGB: 상완의 팔꿈치 쪽, 관 가운데 줄(팔이 움직이는 평면)의 집게 쪽 표면에 묻혀 집게를 정면으로 본다.
+       상완 좌표에서 집게(손끝 가운데)는 하역·적재 내내 z=0.133 평면에, x -0.15~-0.50·y -0.36~-0.57에 있었다(TF 측정).
+       그래서 카메라를 같은 평면(z 0.135, 관 중심 0.138)·관 표면(y -0.060) 바로 바깥에 둔다.
+       시선: 관에 수직(-y)에서 어깨 쪽(+x)으로 25° 숙여 집게와 그 아래 작업대·차체 앞을 함께 본다. 수직으로 두면 팔을 편
+       자세에서 팔뚝을 따라 너무 앞(먼 곳)을 봤다. 화각 80°(세로 64°)이고, 화면 세로가 팔 평면이라 상완이 서 있으면
+       화면 위가 실제 위다(roll 90°, yaw -65°).
+       EyetoArm의 link_cam 값을 그대로 옮겼을 때는 시선이 팔 평면에서 옆으로 35° 비껴 집게가 화면에 없었다(2026-12-02) -->
+  <xacro:ts_embedded_camera name="camera_1" parent_link="arm_0_upper_arm_link" update_rate="5" width="720" height="540" hfov="1.4">
+    <origin xyz="-0.33 -0.0615 0.135" rpy="1.5708 0 -1.1345"/>
+  </xacro:ts_embedded_camera>
+
+  <!-- camera_2 — 집게 RGB-D(RealSense D435): 손목 플랜지 옆에서 집게가 향하는 쪽을 본다 -->
+  <xacro:ts_realsense name="camera_2" parent_link="arm_0_tool0" near="0.1">
+    <origin xyz="0.0 0.075 0.02" rpy="0.0 -1.5708 0.0"/>
+  </xacro:ts_realsense>
+</robot>

@@ -59,7 +59,8 @@ from vision_msgs.msg import Detection2DArray
 from ts_interfaces.srv import SetCorridorWeight
 from ts_operations import urdf_visuals
 from ts_interfaces.msg import (AgentReasoningState, AgentReceiveState, CorridorState, CorridorStateList, FailureEventList,
-                               GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode, SupervisedProcess,
+                               FleetRobotList, GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode,
+                               SupervisedProcess,
                                SupervisorStatus)
 
 TASK_STATES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSIGNED', GroupTask.STATE_RUNNING: 'RUNNING',
@@ -132,6 +133,9 @@ class DashboardBridge(Node):
         self.holds, self.failures, self.mode = [], [], None
         # 공용 프로세스 감독기의 상태(설계 9.8절): 감독 대상마다 상태·PID·재시작 수
         self.supervisor = None
+        # Fleet(설계 9.10절): 로봇마다 지금 앉은 팀·가용(예비·배정·고장)·배정 세대. 작업 관리가 낸다
+        self.fleet = {}
+        self.create_subscription(FleetRobotList, '/fleet/robots', self.on_fleet, latched)
         self.create_subscription(SupervisorStatus, '/fleet/supervisor/status', self.on_supervisor, 10)
         self.create_subscription(HoldStatusList, '/fleet/holds', self.on_holds, latched)
         self.create_subscription(FailureEventList, '/fleet/failures/history', self.on_failures, latched)
@@ -216,6 +220,11 @@ class DashboardBridge(Node):
                                team=h.team_id, robots=list(h.robot_ids), tasks=list(h.task_ids), station=h.station_id,
                                detail=h.detail, stop=['UNKNOWN', 'CONFIRMED', 'NOT_CONFIRMED'][min(h.stop_state, 2)],
                                recheck=h.recheck_count, limit=h.recheck_limit, failure=h.failure_event_id) for h in msg.holds]
+
+    def on_fleet(self, msg):
+        with self.lock:
+            self.fleet = {r.robot_id: dict(team=r.team_id, availability=r.availability, fault=r.fault_reason,
+                                           generation=r.assignment_generation) for r in msg.robots}
 
     def on_supervisor(self, msg):
         with self.lock:
@@ -668,7 +677,10 @@ class DashboardBridge(Node):
                 pose = self.shown_pose(r)
                 x, y, yaw = pose if pose else r['home']
                 robots.append(dict(id=robot_id, team=r['team'], role=r['role'], x=round(x, 3), y=round(y, 3),
-                                   yaw=round(yaw, 4), localized=pose is not None, battery=r['battery'], charging=r['charging']))
+                                   yaw=round(yaw, 4), localized=pose is not None, battery=r['battery'], charging=r['charging'],
+                                   fleet=self.fleet.get(robot_id)))
+                if self.fleet.get(robot_id) and self.fleet[robot_id]['team']:
+                    robots[-1]['team'] = self.fleet[robot_id]['team']      # 예비 재배정으로 앉은 팀
             tasks, corridors = list(self.tasks), list(self.corridors)
             agents = [dict(id=a, **self.agents.get(a, {}), receive=self.receive.get(a)) for a in sorted(set(self.agents) | set(self.receive))]
             holds, failures, mode = list(self.holds), list(self.failures), self.mode
