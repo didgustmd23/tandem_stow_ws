@@ -89,19 +89,19 @@ for r in "${ROBOTS[@]}"; do
   PIDS+=($!)
   sleep 5
 done
-# 집게의 물체 감지 센서(robots/<id>/grip_sensor.urdf.xacro)가 있는 로봇은 그 측정값을 ROS로 중계한다.
+# 집게의 물체 감지 센서(robots/common/grip_sensor.urdf.xacro)를 단 로봇은 그 측정값을 ROS로 중계한다.
 # Clearpath 생성기는 직접 넣은 센서의 중계를 만들어 주지 않는다.
 for r in "${ROBOTS[@]}"; do
-  # 파일로 판단한다(robot.yaml은 이제 extras.urdf.xacro를 가리키고, 그 안에서 grip_sensor.urdf.xacro를 불러온다)
-  if [ -f "$TS_WS/robots/$r/grip_sensor.urdf.xacro" ]; then
+  # 로봇의 extras.urdf.xacro가 그 정의를 불러오는지로 판단한다
+  if grep -q "grip_sensor.urdf.xacro" "$TS_WS/robots/$r/extras.urdf.xacro" 2>/dev/null; then
     ros2 run ros_gz_bridge parameter_bridge "/$r/sensors/grip_sensor/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
       --ros-args -r __node:=grip_sensor_bridge -r __ns:=/$r &
     PIDS+=($!)
   fi
 done
-# 적재함의 자리별 감지 광선(robots/<id>/tray.urdf.xacro)이 있는 로봇은 그 측정값을 ROS로 중계한다.
+# 적재함(robots/common/tray.urdf.xacro, 자리별 감지 광선 포함)을 단 로봇은 그 측정값을 ROS로 중계한다.
 for r in "${ROBOTS[@]}"; do
-  if grep -q "load_beam" "$TS_WS/robots/$r/tray.urdf.xacro" 2>/dev/null; then
+  if grep -q "tray.urdf.xacro" "$TS_WS/robots/$r/extras.urdf.xacro" 2>/dev/null; then
     ros2 run ros_gz_bridge parameter_bridge \
       "/$r/sensors/load_beam_0/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
       "/$r/sensors/load_beam_1/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \

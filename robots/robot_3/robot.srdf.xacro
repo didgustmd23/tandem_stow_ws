@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="a200-0003">
+
+  <!-- Arms -->
+
+  <!-- arm_0 -->
+  <xacro:include filename="$(find clearpath_manipulators_description)/srdf/arm/universal_robots.srdf.xacro"/>
+  <xacro:universal_robots_group_state name="arm_0" group_state="stow" joint_positions="${[0.0000, -1.5708, 1.5708, -1.5708, -1.5708, 0.0000]}"/>
+
+  <xacro:universal_robots name="arm_0"/>
+
+
+
+  <!-- Grippers -->
+
+  <!-- arm_0_gripper -->
+  <xacro:include filename="$(find clearpath_manipulators_description)/srdf/gripper/robotiq_2f_140.srdf.xacro"/>
+  <xacro:robotiq_2f_140 name="arm_0_gripper" padding="true"/>
+
+
+
+  <!-- Lifts -->
+
+
+</robot>

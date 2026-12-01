@@ -48,6 +48,8 @@ SIM_APPLY=()
 # 집기 후보 게시(조작 쪽, Agent를 켤 때): 성공 확률 모델이 있으면 후보마다 확률이 붙는다
 GRASP=()
 [ -f "$TS_WS/models/grasp_a200.pkl" ] && GRASP=(-p "model:=$TS_WS/models/grasp_a200.pkl")
+# Fleet(설계 9.10절): TS_FLEET에 적은 로봇 가운데 팀 자리에 앉지 않은 것은 같은 역할의 예비다(config/fleet.yaml)
+FLEET_CSV=$(echo ${TS_FLEET:-robot_1 robot_2} | tr ' ' ',')
 if [ "$SUPERVISE" = 1 ]; then
   # 공용 감독기가 맡을 것: 허용 목록(config/supervision.yaml) 가운데 이번 시연에 쓰는 것
   SUP=(box_detector tray_detector manipulation_server dashboard_bridge)
@@ -56,7 +58,7 @@ if [ "$SUPERVISE" = 1 ]; then
     [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
   fi
   export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
-  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0}"
+  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p fleet_robots:=$FLEET_CSV"
   SUP_CMD="ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
   rm -f log/service_ledger.json log/supervisor_ledger.json
@@ -68,7 +70,7 @@ if [ "$SUPERVISE" = 1 ]; then
   echo "[시연] 프로세스 감독: 작업 관리·감독기는 시험 하네스가, ${SUP[*]}는 공용 감독기가 띄운다"
 else
   ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
-    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" \
+    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p fleet_robots:="$FLEET_CSV" \
     > log/task_manager.log 2>&1 &
   if [ "$AGENT_MODE" != OFF ]; then
     ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \

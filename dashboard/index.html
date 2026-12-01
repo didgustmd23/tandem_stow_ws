@@ -1038,6 +1038,7 @@ const REASONING_PILL = {IDLE: ["대기", "mute"], REASONING: ["추론 중", "war
 const RECEIVE_PILL = {ACTIVE: ["수신 중", "ok"], QUARANTINED: ["격리", "bad"], RECOVERY_SHADOW: ["복귀 시험", "warn"], UNKNOWN: ["알 수 없음", "mute"]};
 const REASON_KO = {BEST_PROBABILITY: "성공 확률이 가장 높다", GRASP_UNLIKELY: "모든 후보의 성공 확률이 낮다", BATTERY_LOW: "저전력",
   LOAD_UNCONFIRMED: "적재 미확인", NOTHING_TO_DO: "할 일 없음", MODE_RECORD_ONLY: "ADVISORY: 기록만", OK: "통과"};
+const FLEET_PILL = {AVAILABLE: ["예비", "mute"], BUSY: ["배정", "ok"], FAULT: ["고장", "bad"]};
 const PROC_PILL = {WAITING_D: ["D 대기", "warn"], STARTING: ["준비 중", "info"], READY: ["준비됨", "ok"], DOWN: ["죽음", "bad"], BLOCKED: ["막힘", "bad"], STOPPED: ["내림", "mute"]};
 const HOLD_PILL = {HOLD_PENDING: ["정지 확인 중", "warn"], HELD: ["보류", "warn"], RECHECK: ["재판정", "warn"], RELEASED: ["풀림", "ok"], FAILED_ISOLATED: ["실패·격리", "bad"]};
 const agentName = id => id === "agent_central" ? "중앙 Agent" : id.replace("agent_", "") + " Agent";
@@ -1098,7 +1099,8 @@ function renderList() {
   else if (tab === "robots") rows = state.robots.map(r => `<div class="row"><span class="ico" style="background:${TEAM_CSS[r.team] || "#9aa3ad"}">${esc(r.id.replace("robot_", "R"))}</span>
       <div class="t"><b>${esc(r.id)} · ${r.role === "manipulator" ? "조작" : "운송"}</b><small>${r.localized ? `(${r.x.toFixed(2)}, ${r.y.toFixed(2)}) · ${(r.yaw * 180 / Math.PI).toFixed(0)}°` : "위치 추정 없음(떠 있지 않다)"}${r.battery == null ? "" : ` · 배터리 ${r.battery.toFixed(0)}%${r.charging ? " (충전 중)" : ""}`}</small></div>
       ${r.battery == null ? "" : pill(r.charging ? "충전 " + r.battery.toFixed(0) + "%" : r.battery.toFixed(0) + "%", r.charging ? "info" : r.battery < 30 ? "bad" : r.battery < 60 ? "warn" : "ok")}
-      ${pill(r.localized ? robotStatus(r) : "없음", r.localized ? "info" : "mute")}</div>`).join("");
+      ${r.fleet ? pill(FLEET_PILL[r.fleet.availability] ? FLEET_PILL[r.fleet.availability][0] + (r.fleet.availability === "BUSY" ? " · 세대 " + r.fleet.generation : "") : r.fleet.availability, (FLEET_PILL[r.fleet.availability] || [0, "mute"])[1]) : ""}
+      ${pill(r.localized ? robotStatus(r) : "없음", r.localized ? "info" : "mute")}</div>${r.fleet && r.fleet.fault ? `<div class="row"><small style="white-space:normal;color:var(--bad, #c33)">${esc(r.id)} 고장: ${esc(r.fleet.fault)}</small></div>` : ""}`).join("");
   else if (tab === "stock") { const all = []; for (const team of Object.values(layout.teams)) for (const rack of team.slots) for (let i = 0; i < SHELF_LATERAL.length; i++) all.push(`${rack}/L2/${i}`);
     rows = all.map(id => { const done = T.find(t => t.destination === id && t.state === "COMPLETED"), res = T.find(t => t.destination === id && t.state !== "COMPLETED");
       return `<div class="row"><div class="t"><b>${esc(id)}</b><small>${done ? esc(done.object) + " · " + esc(done.id) : res ? "예약: " + esc(res.id) + " (" + esc(res.object) + ")" : "비어 있음"}</small></div>${pill(done ? "재고" : res ? (res.state === "FAILED" ? "예약 유지(실패)" : "예약") : "빈 자리", done ? "ok" : res ? (res.state === "FAILED" ? "bad" : "warn") : "mute")}</div>`; }).join(""); }
@@ -1139,6 +1141,10 @@ function renderList() {
       : e.kind === "charge" ? (e.phase === "start" ? `충전 시작 (${(e.low || []).join(", ")} 저전력, 목표 ${e.target}%) — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}` : `충전 ${e.ok ? "끝" : "실패"} — ${Object.entries(e.percent || {}).map(([k, v]) => k + " " + v + "%").join(", ")}`)
       : e.kind === "handover" ? `${e.robot} 인계 잠금 ${e.action === "lock" ? "설정" : "해제"}${e.ok ? "" : " 실패 — " + e.message}`
       : e.kind === "load_confirm" ? `${e.robot} 적재 확인 자리 ${e.slot} (${e.expected === "STOWED" ? "실림" : "비었음"}) ${e.ok ? "성공" : "실패"}`
+      : e.kind === "robot_fault" ? `${e.robot} 고장${e.team ? " (" + e.team + ")" : ""}: ${e.reason}`
+      : e.kind === "substitution" ? `예비 재배정: ${e.team}의 ${e.seat === "transport" ? "운송" : "조작"} 자리 ${e.old} → ${e.new} (배정 세대 ${e.generation}, 철회한 실행 ${e.revoked.length}건)`
+      : e.kind === "substitution_refused" ? `예비 재배정 안 함(${e.robot}): ${e.reasons.join("; ")}`
+      : e.kind === "trip_resume" ? `회차 이어 감(${e.root}): ${e.robots.join(", ")}, 배정 세대 ${e.generation}`
       : e.kind === "supervisor" ? `감독기 ${e.process}${e.team ? " (" + e.team + ")" : ""} ${({startup: "처음 띄우기", request: "재시작 요청", ready: "준비 확인", failed: "재시작 실패"})[e.phase] || e.phase}: ${e.message}${e.hold_id ? " · " + e.hold_id : ""}`
       : e.kind === "corridor_weight" ? `통로 가중치: ${e.message}` : e.kind === "corridor_wait" ? `통로 대기: 빈 통로 ${e.free.join(", ")}가 모두 폐쇄`
       : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;

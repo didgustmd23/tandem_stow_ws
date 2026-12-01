@@ -3,7 +3,7 @@
      카메라는 Clearpath 생성기 대신 여기서 만든다(가까운 클립을 정하려고, robots/common/cameras.urdf.xacro 참고).
      카메라 이름과 영상 토픽은 robot.yaml의 camera 목록(launch_enabled)과 같아야 한다. -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:include filename="grip_sensor.urdf.xacro"/>
+  <xacro:include filename="../common/grip_sensor.urdf.xacro"/>
   <xacro:include filename="../common/cameras.urdf.xacro"/>
 
   <!-- camera_0 — 차량 전면 RGB-D(RealSense D435) -->

@@ -10,8 +10,13 @@
 #   --no-feed 상자 유입 장치를 띄우지 않는다(상자는 부르는 쪽이 직접 만든다: scripts/collect_grasps.py).
 #   --drive   두 로봇을 대기 위치(home)에 두고, 로봇마다 위치 추정 + Nav2 + 정밀 정차 액션 서버를 띄운다.
 #             도크까지 가는 것은 부르는 쪽이 한다(scripts/check_dock.py).
+#   환경 변수 TS_FLEET="robot_1 robot_2 robot_3 robot_4": 띄울 로봇(기본 robot_1 robot_2). 팀 자리에 앉지 않은 로봇은
+#             예비로 함께 띄운다(같은 센서·제어기·위치 추정·Nav2·정밀 정차·전원·실행기, 설계 13.2절 "활성"). 역할은
+#             robot.yaml에 팔(manipulators)이 있는지로 본다. MoveIt·조작 서버는 robot_1에만 띄운다(--drive 아닐 때도 같다)
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$TS_WS"; mkdir -p log
+read -r -a PS_FLEET <<<"${TS_FLEET:-robot_1 robot_2}"
+ps_role() { grep -q "^manipulators:" "robots/$1/robot.yaml" && echo manipulator || echo transport; }
 PS_MODE=(); PS_COUNT=1; PS_DRIVE=0; PS_TRAY_SHIFT=0; PS_DEST=0; PS_FEED=1
 for a in "$@"; do case "$a" in --headless) PS_MODE=(--headless) ;; --drive) PS_DRIVE=1 ;; --tray-shift) PS_TRAY_SHIFT=1 ;; --dest) PS_DEST=1 ;; --no-feed) PS_FEED=0 ;; *) PS_COUNT=$a ;; esac; done
 
@@ -32,15 +37,18 @@ fi
 PS_OK=0
 for PS_TRY in 1 2 3; do
   bash scripts/sim_stop.sh >/dev/null 2>&1; sleep 2
-  bash scripts/sim_fleet.sh "${PS_MODE[@]}" --no-feed robot_1 robot_2 > log/pick_sim.log 2>&1 &
+  bash scripts/sim_fleet.sh "${PS_MODE[@]}" --no-feed "${PS_FLEET[@]}" > log/pick_sim.log 2>&1 &
   SIM=$!
   echo "[준비] 시뮬레이션 시작 대기 (약 1분, 시도 $PS_TRY/3)"
   for i in $(seq 1 50); do
-    # 제어기 6개(robot_1: 집게·팔·관절 상태·주행, robot_2: 관절 상태·주행)가 켜졌는지 실행 로그로 확인한다.
+    # 로봇마다 제어기(조작: 집게·팔·관절 상태·주행 4개, 운송: 관절 상태·주행 2개)가 켜졌는지 실행 로그로 확인한다.
     # ros2 control 명령으로 묻는 방식은 부하가 클 때 응답을 못 받아 준비된 것을 놓친 적이 있다.
-    a=$(grep -a -c "robot_1\..*Configured and activated" log/pick_sim.log)
-    b=$(grep -a -c "robot_2\..*Configured and activated" log/pick_sim.log)
-    [ "$a" -ge 4 ] && [ "$b" -ge 2 ] && { PS_OK=1; break; }
+    PS_READY=1
+    for r in "${PS_FLEET[@]}"; do
+      want=2; [ "$(ps_role "$r")" = manipulator ] && want=4
+      [ "$(grep -a -c "$r\..*Configured and activated" log/pick_sim.log)" -ge $want ] || PS_READY=0
+    done
+    [ $PS_READY = 1 ] && { PS_OK=1; break; }
     grep -a -q "spawner.*process has died" log/pick_sim.log && { echo "[준비] 제어기 시작 프로세스가 죽었다 — 다시 띄운다"; break; }
     sleep 3
   done
@@ -52,18 +60,21 @@ fi
 # 메모리 감시: 남은 메모리가 한계 아래로 떨어지면 시뮬레이션을 끝낸다(WSL 전체가 멈추는 것을 막는다)
 bash scripts/mem_guard.sh &
 sleep 6
-echo "[준비] robot_1의 팔을 접는다"
 # 목표 응답이 유실되면(Fast DDS에서 가끔 "Failed to send goal response (timeout)") send_goal이 끝없이 기다린다.
 # 시간 제한을 걸고 다시 보낸다(같은 자세라 여러 번 보내도 해가 없다).
+for PS_ARM in "${PS_FLEET[@]}"; do
+[ "$(ps_role "$PS_ARM")" = manipulator ] || continue
+echo "[준비] $PS_ARM의 팔을 접는다"
 for PS_FOLD in 1 2 3; do
-  timeout 30 ros2 action send_goal /robot_1/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1 && break
+  timeout 30 ros2 action send_goal /$PS_ARM/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1 && break
   echo "[준비] 팔 접기 응답이 없어 다시 보낸다 ($PS_FOLD/3)"
+done
 done
 if [ $PS_DRIVE = 1 ]; then
   echo "[준비] 로봇마다 위치 추정·Nav2·정밀 정차 서버를 띄운다"
   # 한 대씩 띄우고 위치 추정(지도 서버 + AMCL)이 켜진 것을 로그로 확인한 뒤 다음으로 넘어간다.
   # 두 대를 동시에 띄웠을 때 지도 서버의 상태 전환 응답이 유실되어 위치 추정이 켜지지 않은 적이 있다.
-  for r in robot_1 robot_2; do
+  for r in "${PS_FLEET[@]}"; do
     PS_NAV=0
     for PS_TRY in 1 2 3; do
       bash scripts/nav.sh "$r" > "log/nav_$r.log" 2>&1 &
@@ -86,7 +97,8 @@ if [ $PS_DRIVE = 1 ]; then
     # 위치 추정을 대기 위치(home)로 초기화한다. Nav2는 위치 추정이 시작돼야 켜지므로, 이어서 Nav2가 켜진 것까지
     # 확인하고(안 켜졌으면 다시 띄우고) 다음 로봇으로 넘어간다.
     read -r PS_HX PS_HY PS_HYAW <<<"$(python3 -c "
-import yaml; h = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']['team_1']['home']['$r']; print(*h)")"
+import yaml; teams = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']
+print(*next(t['home']['$r'] for t in teams.values() if '$r' in t['home']))")"
     python3 scripts/check_dock.py "$r" "$PS_HX" "$PS_HY" "$PS_HYAW" --init "$PS_HX" "$PS_HY" "$PS_HYAW" --init-only \
       && bash scripts/nav_ensure.sh "$r" \
       || { echo "[준비] $r의 주행 준비 실패"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1; }
@@ -107,9 +119,10 @@ fi
 # (최종 구동 게이트는 sim_fleet.sh가 로봇마다 띄운다.)
 # 실행기는 물리 동작 전에 작업 관리에 배정 유효성을 묻는다(TS_REQUIRE_ASSIGNMENT=false는 작업 관리 없이 실행기를
 # 직접 부르는 시험 하네스만). 실행 원장은 시연마다 새로 시작한다(같은 실행 ID를 다시 하지 않게 남는 기록이다)
-rm -f log/executor_robot_1_ledger.json log/executor_robot_2_ledger.json
-ros2 launch ts_executor executor.launch.py namespace:=robot_1 role:=manipulator require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > log/executor_robot_1.log 2>&1 &
-ros2 launch ts_executor executor.launch.py namespace:=robot_2 role:=transport require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > log/executor_robot_2.log 2>&1 &
+for r in "${PS_FLEET[@]}"; do
+  rm -f "log/executor_${r}_ledger.json"
+  ros2 launch ts_executor executor.launch.py namespace:="$r" role:="$(ps_role "$r")"     require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > "log/executor_$r.log" 2>&1 &
+done
 sleep 3
 ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/robot_1/" use_sim_time:=true > log/moveit_robot_1.log 2>&1 &
 # 조작 액션 서버(/robot_1/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.

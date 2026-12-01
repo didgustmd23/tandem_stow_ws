@@ -30,10 +30,9 @@ for kind, name in (('camera', 'camera'), ('lidar2d', 'lidar'), ('imu', 'imu')):
         cfg['sensors'].pop(kind, None)
 extras = cfg['platform'].get('extras', {})
 if 'tray' in keep or 'beams' in keep:                # 적재함(과 자리별 감지 광선)
-    t = open(f'{src}/tray.urdf.xacro', encoding='utf-8').read()
+    t = open(f'{WS}/robots/common/tray.urdf.xacro', encoding='utf-8').read()
     if 'beams' not in keep:
         t = re.sub(r'\s*<xacro:load_beam index="\d" x="[^"]*"/>', '', t)
-    t = t.replace('robot_2/sensors/load_beam', 'robot_t/sensors/load_beam')
     open(f'{dst}/tray.urdf.xacro', 'w', encoding='utf-8').write(t)
     extras['urdf'] = {'path': f'{dst}/tray.urdf.xacro'}
 else:

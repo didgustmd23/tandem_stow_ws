@@ -1,0 +1,15 @@
+- ros_topic_name: camera_2/color/camera_info
+  gz_topic_name: /robot_3/sensors/camera_2/camera_info
+  ros_type_name: sensor_msgs/msg/CameraInfo
+  gz_type_name: gz.msgs.CameraInfo
+  direction: GZ_TO_ROS
+- ros_topic_name: camera_2/points
+  gz_topic_name: /robot_3/sensors/camera_2/points
+  ros_type_name: sensor_msgs/msg/PointCloud2
+  gz_type_name: gz.msgs.PointCloudPacked
+  direction: GZ_TO_ROS
+- ros_topic_name: camera_2/depth/camera_info
+  gz_topic_name: /robot_3/sensors/camera_2/camera_info
+  ros_type_name: sensor_msgs/msg/CameraInfo
+  gz_type_name: gz.msgs.CameraInfo
+  direction: GZ_TO_ROS

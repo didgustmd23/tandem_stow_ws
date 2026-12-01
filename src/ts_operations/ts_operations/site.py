@@ -8,12 +8,13 @@
 
 여기 있는 치수는 로봇·적재함·상자 모델에서 온 값이다(개발 초깃값).
 """
+import copy
 import math
 
 import yaml
 
 BASE_Z = 0.132                               # 바닥에서 차체 기준점(base_link)까지(m)
-TRAY_FLOOR = 0.224 + 0.01 + 0.15 + 0.01      # base_link에서 적재함 바닥 윗면까지(robots/robot_2/tray.urdf.xacro)
+TRAY_FLOOR = 0.224 + 0.01 + 0.15 + 0.01      # base_link에서 적재함 바닥 윗면까지(robots/common/tray.urdf.xacro)
 BOX = 0.10                                   # 상자 한 변(m)
 # 적재함 안의 자리: 적재함 중심에서 앞뒤로 (0.15, 0, -0.15) m, 모두 조작 로봇 쪽으로 0.10 m.
 # 조작 로봇에서 먼 쪽 절반은 팔이 닿지 않아 쓰지 않는다.
@@ -40,6 +41,28 @@ class Site:
     def __init__(self, layout_path):
         self.layout = yaml.safe_load(open(layout_path))
         self.corridors = self.layout['corridors']
+        self.views = {}                          # 팀 -> 지금 자리에 앉은 로봇으로 고쳐 쓴 팀 배치(fleet.py의 재배정)
+
+    def seat(self, team_id, seats, seat_keys, homes):
+        """팀의 자리에 앉은 로봇을 바꾼다. seats = {자리: 로봇}, seat_keys = {자리: 배치 파일에서 그 자리의 이름},
+        homes = {로봇: 대기 자세}. 정차 자세는 자리를 따라가고(이어받은 로봇이 같은 자리에 선다), 대기 자세는 로봇 것이다."""
+        raw = self.layout['teams'][team_id]
+        view = copy.deepcopy(raw)
+        view['source_park'], view['home'] = {}, {}
+        for dest in view['dest'].values():
+            dest['park'] = {}
+        for seat, rid in seats.items():
+            key = seat_keys[seat]
+            view[seat] = rid
+            view['source_park'][rid] = raw['source_park'][key]
+            for rack, dest in raw['dest'].items():
+                view['dest'][rack]['park'][rid] = dest['park'][key]
+            view['home'][rid] = list(homes[rid])
+        self.views[team_id] = view
+
+    def home_of(self, robot_id, home_team):
+        """로봇의 대기 자세: 그 로봇의 대기 팀(config/fleet.yaml의 home) 배치에서 읽는다."""
+        return tuple(self.layout['teams'][home_team]['home'][robot_id])
 
     def team_of_station(self, station_id):
         """입고 지점을 맡는 팀의 이름. 없으면 None."""
@@ -49,7 +72,7 @@ class Site:
         return None
 
     def team(self, team_id):
-        return self.layout['teams'][team_id]
+        return self.views.get(team_id) or self.layout['teams'][team_id]
 
     # ── 주행·정차 목표(map) ──────────────────────────────────────────────
     def source_dock(self, team_id, robot_id):
