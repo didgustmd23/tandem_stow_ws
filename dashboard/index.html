@@ -819,6 +819,12 @@ let motion = null;
 // (두 팀 시연에서 잼), 0.15 m로는 team_2의 집기를 놓쳐 상자가 들리지 않고 적재함으로 옮겨 그려졌다. 후보는 그 팀이 지금
 // 싣거나 내리는 상자뿐이라 반경을 넓혀도 다른 상자를 잡지 않는다
 const GRIP_CLOSED = .125, GRAB_RADIUS = .25;
+// 빈 집게: 상자(10 cm)를 쥐면 손끝 간격이 0.10~0.12 m인데, 아무것도 없이 끝까지 닫히면 약 0.008 m다.
+// 이보다 좁으면 쥔 것이 없다고 본다(없어진 상자를 빈 집게에 붙여 그리던 것)
+const GRIP_EMPTY = .06;
+// 인식에 실패한 물체(재관측·보유 확인 실패로 복구 중): 작업 관리도 그 물체가 작업대에 있는지 확인하지 못했다.
+// 그 단계(LOAD)를 벗어나거나 끝날 때까지 흐리게 그린다(실제 위치는 화면이 알 수 없다)
+const boxUnseen = {};
 const gripWasOpen = {};                // 팀 -> 직전에 집게가 열려 있었는가
 const boxHold = {};                    // 물품 -> {pos, yaw, key(잡을 때의 작업 상태), held}
 // 팀의 자리(manipulator·transport)에 지금 앉은 로봇. 예비 재배정(Fleet)으로 바뀌면 그 로봇, 아니면 배치 파일의 로봇
@@ -858,7 +864,9 @@ function updateHolds() {
     const holding = tasks.find(t => boxHold[t.object] && boxHold[t.object].held);
     const closing = g.gap < GRIP_CLOSED && gripWasOpen[team];
     gripWasOpen[team] = g.gap >= GRIP_CLOSED;
-    if (g.gap < GRIP_CLOSED) {
+    if (g.gap < GRIP_EMPTY) {                                      // 끝까지 닫혔다: 쥔 것이 없다
+      if (holding) boxHold[holding.object].held = false;
+    } else if (g.gap < GRIP_CLOSED) {
       let t = holding;
       if (!t && closing) {                                         // 막 닫았다: 두 손끝 사이에 있던 상자를 집었다
         let best = GRAB_RADIUS;
@@ -1064,9 +1072,15 @@ function draw(dt) {
     }
     const seen = new Set();
     updateHolds();
+    for (const t of state.tasks) {
+      if (t.state === "RETRY_PENDING" && /인식|보유 확인/.test(t.message || "")) boxUnseen[t.object] = true;
+      if (t.step !== "LOAD" || !["RUNNING", "RETRY_PENDING"].includes(t.state)) delete boxUnseen[t.object];
+    }
     for (const t of state.tasks) { const h = boxHold[t.object], p = h ? null : boxPosition(t); if (!h && !p) continue; seen.add(t.object);
       const m = boxMesh[t.object] || (boxMesh[t.object] = box(BOX, BOX, BOX, 0xc9a26b, 0, -5, 0));
       m.visible = true;
+      const ghost = !!boxUnseen[t.object] && !h;
+      m.material.transparent = ghost; m.material.opacity = ghost ? .3 : 1; m.castShadow = !ghost;
       if (h) { m.position.copy(h.pos); m.rotation.y = h.yaw; }
       else { const target = W(p[0], p[1], p[2]); if (m.position.y < -1) m.position.copy(target); else m.position.lerp(target, Math.min(1, dt * 10)); m.rotation.y = p[3]; }
       m.material.color.setHex(t.state === "COMPLETED" ? 0x4caf7a : 0xc9a26b); }
@@ -1078,6 +1092,8 @@ function draw(dt) {
     v.set(o.p[0], o.p[1], o.p[2]).project(camera); l.el.style.display = ""; l.el.style.left = (v.x * .5 + .5) * w + "px"; l.el.style.top = (-v.y * .5 + .5) * h + "px"; l.el.innerHTML = o.h; }
 }
 const pill = (t, c) => `<span class="pill p-${c}">${esc(t)}</span>`;
+// 실패 사건에 사후 조치(격리 해제)가 기록됐는가: 작업 관리가 post_action 칸에 "사후 조치(요청 ID): … 격리 해제"를 덧붙인다
+const failureActed = f => /사후 조치\(/.test(f.post_action || "");
 const TASK_PILL = {QUEUED: ["대기", "mute"], ASSIGNED: ["배정", "info"], RUNNING: ["진행", "warn"], RETRY_PENDING: ["재시도", "bad"], COMPLETED: ["완료", "ok"], FAILED: ["실패", "bad"], CANCELED: ["취소", "mute"]};
 const RETRY_KO = {reobserve: "재관측", grasp: "집기", motion: "팔 동작", place: "놓기", dock: "정차", reroute: "통로 변경"};
 const STEP_KO = {LOAD: "싣는 중", LOADED: "실림", TRANSPORT: "운송 중", UNLOAD: "내려놓는 중", DONE: "선반에 놓임"};
@@ -1140,7 +1156,9 @@ function renderUI() {
 }
 function renderList() {
   const T = state.tasks, tabs = [["tasks", "작업", T.length], ["robots", "로봇", state.robots.filter(r => r.localized).length], ["stock", "선반", T.filter(t => t.state === "COMPLETED").length], ["agent", "Agent", (state.agent_log || []).filter(e => e.kind === "agent_plan" || e.kind === "agent_proposal").length],
-    ["holds", "보류", (state.holds || []).filter(h => ["HOLD_PENDING", "HELD", "RECHECK"].includes(h.state)).length],
+    // 진행 중인 보류 + 아직 사후 조치가 없는 실패 사건(목록에는 끝난 보류도 보이지만 처리할 것만 센다)
+    ["holds", "보류", (state.holds || []).filter(h => ["HOLD_PENDING", "HELD", "RECHECK"].includes(h.state)).length
+      + (state.failures || []).filter(f => !failureActed(f)).length],
     ["procs", "프로세스", state.supervisor ? state.supervisor.procs.filter(p => p.state !== "READY").length : 0], ["log", "기록", state.events.length]];
   $("#tabs").innerHTML = tabs.map(([k, n, c]) => `<button class="tab ${tab === k ? "on" : ""}" data-t="${k}">${n}<span>${c}</span></button>`).join("");
   let rows = "";
@@ -1169,9 +1187,12 @@ function renderList() {
     rows = head + (agents || `<div class="empty">Agent 상태를 받지 못했다(Agent가 떠 있지 않다)</div>`) + `<div class="row"><div class="t"><b>계획 · 제안 · 결정</b><small>최근 것이 위. 작업 관리의 기록 파일에서 읽는다</small></div></div>` + (log || `<div class="empty">아직 없다</div>`);
   }
   else if (tab === "holds") {
-    const H = (state.holds || []).slice().reverse().map(h => { const [hl, hc] = HOLD_PILL[h.state] || [h.state, "mute"];
+    const actedFailure = new Set((state.failures || []).filter(failureActed).map(f => f.id));
+    const H = (state.holds || []).slice().reverse().map(h => {
+      const [hl, hc] = h.state === "FAILED_ISOLATED" && actedFailure.has(h.failure) ? ["격리 해제(사후 조치)", "ok"]
+        : HOLD_PILL[h.state] || [h.state, "mute"];
       return `<div class="row"><div class="t"><b>${esc(h.id)} · ${esc(h.reason)}</b><small style="white-space:normal">${esc(h.detail)} · 로봇 ${esc(h.robots.join(", ") || "-")}${h.station ? " · 입고 지점 " + esc(h.station) : ""} · 정지 ${h.stop === "CONFIRMED" ? "확인" : h.stop === "NOT_CONFIRMED" ? "미확인" : "-"} · 재판정 ${h.recheck}${h.limit ? "/" + h.limit : ""}${h.failure ? " · 사건 " + esc(h.failure) : ""}</small></div>${pill(hl, hc)}</div>`; }).join("");
-    const F = (state.failures || []).slice().reverse().map(f => `<div class="row"><div class="t"><b>${esc(f.id)} · ${esc(f.cause)}</b><small style="white-space:normal">${esc(f.detail)} · 작업 ${esc(f.tasks.join(", ") || "-")} · 물체 ${esc(f.objects)} · 후속 ${esc(f.follow_up)} · 사후 조치: ${esc(f.post_action)}</small></div>${pill("사후 검토", "bad")}</div>`).join("");
+    const F = (state.failures || []).slice().reverse().map(f => `<div class="row"><div class="t"><b>${esc(f.id)} · ${esc(f.cause)}</b><small style="white-space:normal">${esc(f.detail)} · 작업 ${esc(f.tasks.join(", ") || "-")} · 물체 ${esc(f.objects)} · 후속 ${esc(f.follow_up)} · 사후 조치: ${esc(f.post_action)}</small></div>${failureActed(f) ? pill("사후 조치", "ok") : pill("사후 검토", "bad")}</div>`).join("");
     rows = (state.mode && state.mode.safe_stop ? `<div class="row"><div class="t"><b>전체 정지 중</b><small>${esc(state.mode.reason)}</small></div>${pill("SAFE_STOP", "bad")}</div>` : "")
       + (H || `<div class="empty">보류 없음</div>`) + (F ? `<div class="row"><div class="t"><b>실패 사건(사후 검토 알림)</b></div></div>` + F : "");
   }
@@ -1198,8 +1219,15 @@ function renderList() {
       : e.kind === "trip_resume" ? `회차 이어 감(${e.root}): ${e.robots.join(", ")}, 배정 세대 ${e.generation}`
       : e.kind === "supervisor" ? `감독기 ${e.process}${e.team ? " (" + e.team + ")" : ""} ${({startup: "처음 띄우기", request: "재시작 요청", ready: "준비 확인", failed: "재시작 실패"})[e.phase] || e.phase}: ${e.message}${e.hold_id ? " · " + e.hold_id : ""}`
       : e.kind === "corridor_weight" ? `통로 가중치: ${e.message}` : e.kind === "corridor_wait" ? `통로 대기: 빈 통로 ${e.free.join(", ")}가 모두 폐쇄`
+      : e.kind === "post_action" ? `사후 조치(${e.kind_name || e.kind_ko || ""}${e.target ? " " + e.target : ""}) ${e.accepted ? "해제" : "해제 안 함"}: ${e.message}`
+        + (e.blockers && e.blockers.length ? ` — 남김: ${e.blockers.join("; ")}` : "") + ` · 사유: ${e.reason}`
+      : e.kind === "team_restart" ? `팀 ${e.team} 운송 루프 다시 띄움(사후 조치 뒤, 새 입고만 받음)`
+      : e.kind === "fleet_reinstate" ? `${e.robot} 고장 → 예비(사후 조치) · 사유: ${e.reason}`
+      : e.kind === "safe_stop" ? (e.phase === "enter" ? `전체 정지: ${e.reason}` : e.phase === "release" ? `전체 정지 해제(사후 조치) · 사유: ${e.reason}` : `전체 정지 ${e.phase}`)
       : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;
-    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute")}</div>`; }).join("");
+    const POST_PILL = {post_action: e.accepted ? ["사후 조치", "ok"] : ["사후 조치", "warn"], team_restart: ["팀 재기동", "ok"], fleet_reinstate: ["예비 복귀", "ok"]};
+    const [pl, pc] = POST_PILL[e.kind] || [e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) || (e.kind === "safe_stop" && e.phase === "enter") ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute"];
+    return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(pl, pc)}</div>`; }).join("");
   $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;
 }
 

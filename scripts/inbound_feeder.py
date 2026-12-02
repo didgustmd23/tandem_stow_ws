@@ -82,6 +82,7 @@ class Feeder:
                                     total=starts[-1], stop=starts[-1] - STOP_BEFORE)
         self.start = (sx, sy)
         self.speed, self.interval, self.max, self.queue = args.speed, args.interval, args.max, args.queue
+        self.wait = args.wait
         self.yaw, self.rng = args.yaw, random.Random(args.seed)
         self.node = Node()
         self.poses = {}                 # 모델 이름 -> (x, y, z, 받은 시각): 가제보가 알려 주는 실제 위치
@@ -101,6 +102,13 @@ class Feeder:
             self.receipt_type = ReceiptEvent
             self.receipt_pub = self.ros.create_publisher(ReceiptEvent, '/inbound/receipts', QoSProfile(
                 depth=50, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            # 작업대 점유(1초마다): 실물이라면 작업대의 물체 감지 센서가 낼 값이다. 작업 관리의 사후 조치가 입고 지점 격리를
+            # 풀기 전에 "작업대가 비었다"를 확인하는 데 쓴다(토픽 이름은 task_manager.station_topic과 같다)
+            from std_msgs.msg import Bool
+            self.bool_type = Bool
+            self.occupied_pubs = {team: self.ros.create_publisher(
+                Bool, f'/inbound/{d["name"].lower().replace("-", "_")}/occupied', 10) for team, d in self.docks.items()}
+            self.next_occupied = 0.0
         except Exception as e:          # ROS가 없거나 메시지 패키지를 아직 빌드하지 않았다
             print(f'[유입] 입고 사건을 발행하지 않는다 ({type(e).__name__}: {e})', flush=True)
 
@@ -270,14 +278,39 @@ class Feeder:
         print(f'[유입] box_{self.count:03d} 투입 → {self.docks[team]["name"]}', flush=True)
         return True
 
+    def table_occupied(self, team, max_age=2.0):
+        """작업대 위에 상자가 있는가(최근 max_age초 안에 위치를 본 상자만 센다: 지워진 상자는 위치가 더 오지 않는다)."""
+        px, py = self.docks[team]['pick']
+        now = time.time()
+        with self.lock:
+            return any(name.startswith('box_') and math.hypot(x - px, y - py) < TABLE_RADIUS and z > 0.3 and now - t < max_age
+                       for name, (x, y, z, t) in self.poses.items())
+
+    def publish_occupied(self):
+        """작업대 점유를 1초마다 낸다. 종료 신호로 ROS 문맥이 닫혔으면 False(더 내지 않고 끝낸다)."""
+        if self.receipt_pub is None or time.time() < self.next_occupied:
+            return True
+        if not self.ros.context.ok():
+            return False
+        self.next_occupied = time.time() + 1.0
+        try:
+            for team, pub in self.occupied_pubs.items():
+                pub.publish(self.bool_type(data=self.table_occupied(team)))
+        except Exception:                 # 확인한 뒤에 문맥이 닫힌 경우(종료 신호와 겹침)
+            return False
+        return True
+
     def run(self):
         print(f'[유입] 월드 {self.world}, 속도 {self.speed} m/s, 도크 {[d["name"] for d in self.docks.values()]}, '
               f'도크별 줄 상한 {self.queue}', flush=True)
-        next_try, order = 0.0, 0
+        next_try, order = time.time() + self.wait, 0      # --wait: 첫 상자를 늦게 보낸다(그동안 작업대 점유만 낸다)
         teams = list(self.docks)
         while True:
             now = time.time()
             self.step()
+            if not self.publish_occupied():
+                print('[유입] 종료 신호를 받았다', flush=True)
+                return
             if now >= next_try and (self.max == 0 or self.count - self.first < self.max):
                 next_try = now + self.interval
                 for k in range(len(teams)):             # 도크를 번갈아 가며, 줄에 자리가 있는 곳으로 보낸다
@@ -295,7 +328,11 @@ if __name__ == '__main__':
     ap.add_argument('--start', type=int, default=0, help='상자 번호의 시작(이 값 다음부터). 시뮬레이션에 이미 상자가 있을 때 쓴다')
     ap.add_argument('--queue', type=int, default=4, help='도크 하나로 가는 벨트 위 상자 수 상한')
     ap.add_argument('--only', default='', help='이 그룹(team_1 등)의 도크로만 보낸다')
+    ap.add_argument('--wait', type=float, default=0.0, help='첫 상자를 이 초만큼 늦게 보낸다(그동안 작업대 점유만 낸다)')
     ap.add_argument('--yaw', type=float, nargs=2, default=None, metavar=('MIN', 'MAX'),
                     help='작업대에 놓을 때 상자를 이 범위(도)에서 무작위로 돌려 놓는다. 주지 않으면 돌리지 않는다')
     ap.add_argument('--seed', type=int, default=None, help='--yaw의 무작위 시드(같은 시드면 같은 각도 순서)')
-    Feeder(ap.parse_args()).run()
+    try:
+        Feeder(ap.parse_args()).run()
+    except KeyboardInterrupt:
+        print('[유입] 중단', flush=True)

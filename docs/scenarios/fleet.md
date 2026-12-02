@@ -10,10 +10,11 @@ stateDiagram-v2
   [*] --> ASSIGNED: 팀 자리에 앉음
   AVAILABLE --> ASSIGNED: 같은 역할의 자리를 이어받음(세대 +1)
   ASSIGNED --> FAULT: 고장 판정, 교체됨
-  FAULT --> FAULT: 실행기가 다시 떠도 유지
+  FAULT --> FAULT: 실행기가 다시 떠도 자동 복귀 없음
+  FAULT --> AVAILABLE: 운영자 사후 조치(실제 상태·건전성 확인)
 ```
 
-고장 로봇을 다시 예비로 돌리는 절차는 없다(작업 관리를 새 상태로 띄워야 한다).
+고장 로봇은 운영자 사후 조치로만 예비로 돌아간다([../holds.md](../holds.md)의 5절). 원래 자리로 돌아가지는 않는다.
 
 ## P3 — 4대 활성 중 한 쌍 작업 (통과)
 
@@ -76,7 +77,16 @@ sequenceDiagram
   H->>D: CheckAssignment(robot_2, 옛 실행 ID)
   D-->>H: valid=False, ROBOT_NOT_ASSIGNED:FAULT
   Note over D: /fleet/robots: robot_2 FAULT, robot_4 team_1
+  H->>D: 사후 조치 robot robot_2(사유)
+  alt 실행기·Nav2·게이트 응답, 정지, 적재함 빔
+    D->>D: FAULT → AVAILABLE
+    D->>X2: fault 잠금 해제
+  else 조건 불충족
+    D-->>H: 거절(남은 이유)
+  end
 ```
+
+사후 조치는 3대(robot_1·robot_2·예비 robot_4)로 시험했다(2026-12-02): 실행기가 죽은 채로는 거절, 다시 띄운 뒤 AVAILABLE·잠금 없음. 4대로는 같은 PC의 다른 작업 때문에 메모리가 모자라 끝까지 돌리지 못했다.
 
 ## P4 · E-33 ② — 물품을 실은 운송 로봇 고장 (통과)
 

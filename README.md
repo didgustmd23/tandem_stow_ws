@@ -131,8 +131,12 @@ ros2 service call /fleet/holds/request ts_interfaces/srv/RequestHold "{team_id: 
 ros2 service call /fleet/holds/resume_review ts_interfaces/srv/RequestResumeReview "{hold_id: hold-0001}"
 # 대기 작업 취소(실행 중인 작업은 거절한다)
 ros2 service call /fleet/tasks/cancel ts_interfaces/srv/CancelTask "{task_id: task-0002, reason: 확인}"
-# 전체 정지: 다시 띄울 때까지 풀리지 않는다
+# 전체 정지: 저절로 풀리지 않는다(아래 사후 조치로 푼다)
 ros2 service call /fleet/safe_stop/request ts_interfaces/srv/RequestSafeStop "{request_id: op-1, reason: 확인}"
+# 사후 조치: 현장을 확인한 뒤 사유를 적어 요청한다. 실제 상태를 대조해 맞는 것만 풀고, 남긴 이유를 알려 준다
+python3 scripts/post_action.py list
+python3 scripts/post_action.py safe-stop "현장 확인"
+python3 scripts/post_action.py failure fail-0001 "작업대 비움 확인"
 # 통로 가중치(0~100): 높을수록 덜 쓰고(1당 0.2 m 돌아가는 것으로 친다), 100이면 폐쇄. 다음 허가부터 적용, 재시작해도 유지
 ros2 service call /fleet/corridors/set_weight ts_interfaces/srv/SetCorridorWeight "{request_id: op-2, corridor_id: C-03, weight: 100, reason: 청소}"
 ros2 service call /fleet/corridors/set_weight ts_interfaces/srv/SetCorridorWeight "{request_id: op-3, corridor_id: C-03, weight: 0, reason: 청소 끝}"
@@ -251,6 +255,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `set_rear_lidar.py on\|off\|status` | 후방 라이다를 켜고 끈다 |
 | `trace_gz_gdb.sh` | Gazebo 서버가 메모리를 늘리는 호출 경로를 GDB로 모은다 |
 | `check_*.py` | 각 기능의 점검 스크립트 (시연 스크립트가 호출) |
+| `post_action.py list\|failure\|corridor\|safe-stop\|robot` | 운영자 사후 조치: 실패 사건의 격리, 막힌 통로, 전체 정지, 고장 로봇을 실제 상태 대조 뒤 하나씩 푼다 (사유 필수, [docs/holds.md](docs/holds.md)의 5절) |
+| `inbound_feeder.py` | 입고 장치 모의: 컨베이어로 상자를 작업대에 보내고 `/inbound/<지점>/occupied`(작업대 점유)를 1초마다 낸다. `--wait 초`면 첫 상자를 늦춘다 |
 | `setup_venv.sh [--train]` | ML 라이브러리용 가상환경(`.venv`)을 만든다. `--train`이면 YOLO 학습용(`.venv-train`)도 |
 | `train_yolo.sh` | YOLO11n 학습과 ONNX 내보내기 (시뮬레이션 불필요) |
 | `eval_yolo.py` | 내보낸 ONNX를 로봇이 쓰는 경로(onnxruntime)로 평가: 정밀도·재현율·mAP·처리 시간 |
@@ -320,7 +326,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 
 - Gazebo 서버의 메모리가 실행 내내 늡니다. WSL의 GPU 렌더링 경로에서 생기는 문제라 줄이기만 했고 없애지 못했습니다.
 - 제어 이상 탐지는 NVIDIA 어댑터에서만 평가 기준을 통과합니다. 바퀴 미끄러짐은 탐지가 느립니다(약 18초).
-- 실패 사건으로 격리된 로봇·입고 지점·물품, `BLOCKED_UNKNOWN` 통로, 전체 정지, 적재 이탈·재시작으로 걸린 구동 잠금은 자동으로 풀리지 않습니다(사람이 확인하고 해제하는 절차가 아직 없음). 지금은 상태 파일을 지우고 다시 띄워야 풀립니다.
+- 실패 사건으로 격리된 로봇·입고 지점·물품, `BLOCKED_UNKNOWN` 통로, 전체 정지, 적재 이탈·재시작으로 걸린 구동 잠금은 자동으로 풀리지 않습니다. 사람이 현장을 확인한 뒤 `scripts/post_action.py`로 요청하면 작업 관리가 실제 상태를 대조해 맞는 것만 풉니다([docs/holds.md](docs/holds.md)의 5절). 물체의 재등록(새 ID)은 아직 없습니다.
 - 작업 관리는 재시작하면 상태 파일로 되살아나지만, 일하던 중이었던 팀은 이어 가지 않고 격리합니다([docs/ledger.md](docs/ledger.md)). 실행기에 물어 본 결과는 기록만 합니다. 주행·정차는 실행 ID로 중복을 막지 않습니다.
 - 관제 화면의 통로 가중치 변경에는 로그인이 없습니다(이 PC에서 온 요청만 받음).
 - 운영자 서비스(보류·재검토·취소·전체 정지·통로 가중치), 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다(보안 2단계, [docs/auth-design.md](docs/auth-design.md)).
