@@ -12,12 +12,12 @@ trap 'echo; echo "[수집] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1
 pkill -f inbound_feeder 2>/dev/null
 TAG=${TS_COLLECT_TAG:-}
 for r in robot_1 robot_2; do
-  ros2 run ts_localization_ml localization_monitor --ros-args -r __ns:=/$r -r /tf:=tf -r /tf_static:=tf_static \
+  $(ts_sec judge) ros2 run ts_localization_ml localization_monitor --ros-args -r __ns:=/$r -r /tf:=tf -r /tf_static:=tf_static \
     -p use_sim_time:=true -p csv:="$TS_WS/log/localization_features_$r$TAG.csv" > log/localization_monitor_$r.log 2>&1 &
 done
 sleep 3
 echo "[수집] $MINUTES분 동안 주행 구간을 모은다"
-python3 scripts/collect_legs.py --minutes "$MINUTES" "${EXTRA[@]}"
+$(ts_sec control_injector) python3 scripts/collect_legs.py --minutes "$MINUTES" "${EXTRA[@]}"
 RESULT=$?
 echo "[수집] 끝. 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
 if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi

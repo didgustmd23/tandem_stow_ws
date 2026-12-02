@@ -10,10 +10,10 @@ source "$(dirname "$0")/pick_setup.sh" "$@" --drive 1 || exit 1
 trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
 pkill -f inbound_feeder 2>/dev/null
 mkdir -p models; rm -f models/control_iforest_a200.pkl      # 이번 실행에서 새로 학습한다
-ros2 run ts_control_ml control_monitor --ros-args -r __ns:=/robot_2 -p use_sim_time:=true \
+$(ts_sec judge) ros2 run ts_control_ml control_monitor --ros-args -r __ns:=/robot_2 -p use_sim_time:=true \
   -p csv:="$TS_WS/log/control_features_robot_2.csv" > log/control_monitor_robot_2.log 2>&1 &
 sleep 3
-python3 scripts/check_anomaly.py $TS_ANOMALY_ARGS      # 구간 길이 등을 바꿀 때: TS_ANOMALY_ARGS="--normal 300 --fault 5"
+$(ts_sec control_injector) python3 scripts/check_anomaly.py $TS_ANOMALY_ARGS      # 구간 길이 등을 바꿀 때: TS_ANOMALY_ARGS="--normal 300 --fault 5"
 RESULT=$?
 echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
 if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi

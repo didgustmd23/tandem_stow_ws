@@ -62,8 +62,23 @@ def enclave_of(argv, env):
     return ''
 
 
-def evaluate(env, argv, workspace, check_record):
-    """(상태, 이유 목록, 거버넌스 지문). env: 환경 변수, argv: 명령줄, check_record: 인증 점검 기록 파일 경로."""
+def record_problem(path, tool, fingerprint):
+    """점검 기록이 지금 거버넌스로 통과한 것이 아니면 그 이유, 맞으면 ''."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return f'{tool}을 통과한 기록이 없다'
+    if record.get('result') != 'pass':
+        return f'{tool} 기록이 통과가 아니다({record.get("result")})'
+    if record.get('fingerprint') != fingerprint:
+        return f'{tool}을 지금 거버넌스로 한 것이 아니다(지문이 다르다)'
+    return ''
+
+
+def evaluate(env, argv, workspace, check_record, control_record=None):
+    """(상태, 이유 목록, 거버넌스 지문). env: 환경 변수, argv: 명령줄, check_record: Agent 평면 인증 점검 기록,
+    control_record: 제어 평면 인증 점검 기록(주면 VERIFIED에 둘 다 필요하다)."""
     why = []
     if env.get('ROS_SECURITY_ENABLE', '').lower() != 'true':
         why.append('ROS_SECURITY_ENABLE이 true가 아니다(보안을 켜지 않았다)')
@@ -92,15 +107,12 @@ def evaluate(env, argv, workspace, check_record):
                 why.append(f'{path}를 다른 사용자가 읽을 수 있다(chmod -R go-rwx)')
     if why:
         return NONE, why, fingerprint
-    try:
-        with open(check_record, encoding='utf-8') as f:
-            record = json.load(f)
-    except (OSError, ValueError):
-        return ENFORCED, ['인증 점검(scripts/check_auth.py)을 통과한 기록이 없다'], fingerprint
-    if record.get('result') != 'pass':
-        return ENFORCED, [f'인증 점검 기록이 통과가 아니다({record.get("result")})'], fingerprint
-    if record.get('fingerprint') != fingerprint:
-        return ENFORCED, ['인증 점검을 지금 거버넌스로 한 것이 아니다(지문이 다르다)'], fingerprint
+    why = [record_problem(check_record, 'Agent 평면 인증 점검(scripts/check_auth.py)', fingerprint)]
+    if control_record:
+        why.append(record_problem(control_record, '제어 평면 인증 점검(scripts/check_control_auth.py)', fingerprint))
+    why = [w for w in why if w]
+    if why:
+        return ENFORCED, why, fingerprint
     return VERIFIED, [], fingerprint
 
 

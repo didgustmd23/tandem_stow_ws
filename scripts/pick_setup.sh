@@ -80,7 +80,7 @@ for PS_ARM in "${PS_FLEET[@]}"; do
 [ "$(ps_role "$PS_ARM")" = manipulator ] || continue
 echo "[준비] $PS_ARM의 팔을 접는다"
 for PS_FOLD in 1 2 3; do
-  timeout 30 ros2 action send_goal /$PS_ARM/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1 && break
+  timeout 30 $(ts_sec control_injector) ros2 action send_goal /$PS_ARM/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1 && break
   echo "[준비] 팔 접기 응답이 없어 다시 보낸다 ($PS_FOLD/3)"
 done
 done
@@ -113,13 +113,13 @@ if [ $PS_DRIVE = 1 ]; then
     read -r PS_HX PS_HY PS_HYAW <<<"$(python3 -c "
 import yaml; teams = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']
 print(*next(t['home']['$r'] for t in teams.values() if '$r' in t['home']))")"
-    python3 scripts/check_dock.py "$r" "$PS_HX" "$PS_HY" "$PS_HYAW" --init "$PS_HX" "$PS_HY" "$PS_HYAW" --init-only \
+    $(ts_sec control_injector) python3 scripts/check_dock.py "$r" "$PS_HX" "$PS_HY" "$PS_HYAW" --init "$PS_HX" "$PS_HY" "$PS_HYAW" --init-only \
       && bash scripts/nav_ensure.sh "$r" \
       || { echo "[준비] $r의 주행 준비 실패"; bash scripts/sim_stop.sh >/dev/null 2>&1; return 1 2>/dev/null || exit 1; }
-    ros2 launch ts_docking docking.launch.py namespace:="$r" > "log/docking_$r.log" 2>&1 &
+    $(ts_sec dock_$r) ros2 launch ts_docking docking.launch.py namespace:="$r" > "log/docking_$r.log" 2>&1 &
     # 전원(모의 배터리 + 저전력 감시). 충전 자리는 대기 위치다. 시작 잔량은 환경 변수 TS_BATTERY_<robot_id>로 바꾼다(기본 100).
     PS_BAT="TS_BATTERY_$r"
-    ros2 launch ts_power power.launch.py namespace:="$r" initial_percent:="${!PS_BAT:-100.0}" \
+    $(ts_sec power_$r) ros2 launch ts_power power.launch.py namespace:="$r" initial_percent:="${!PS_BAT:-100.0}" \
       charger_x:="$PS_HX" charger_y:="$PS_HY" > "log/power_$r.log" 2>&1 &
   done
 else
@@ -135,7 +135,7 @@ fi
 # 직접 부르는 시험 하네스만). 실행 원장은 시연마다 새로 시작한다(같은 실행 ID를 다시 하지 않게 남는 기록이다)
 for r in "${PS_FLEET[@]}"; do
   rm -f "log/executor_${r}_ledger.json"
-  ros2 launch ts_executor executor.launch.py namespace:="$r" role:="$(ps_role "$r")"     require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > "log/executor_$r.log" 2>&1 &
+  $(ts_sec executor_$r) ros2 launch ts_executor executor.launch.py namespace:="$r" role:="$(ps_role "$r")"     require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > "log/executor_$r.log" 2>&1 &
 done
 sleep 3
 # 조작 액션 서버(/<로봇>/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.
@@ -145,9 +145,9 @@ sleep 3
 export TS_ARM_SPEED="${TS_ARM_SPEED:-0.5}" TS_INJECT_GRASP_FAILURES="${TS_INJECT_GRASP_FAILURES:-0}" \
   TS_VERIFY_HOLDING="${TS_VERIFY_HOLDING:-true}" TS_GRIPPER_GRASP="${TS_GRIPPER_GRASP:-0.26}" TS_REQUIRE_LEASE="${TS_REQUIRE_LEASE:-true}"
 for PS_M in "${PS_MANIPS[@]}"; do
-  ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/$PS_M/" use_sim_time:=true > "log/moveit_$PS_M.log" 2>&1 &
+  $(ts_sec moveit_$PS_M) ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/$PS_M/" use_sim_time:=true > "log/moveit_$PS_M.log" 2>&1 &
   [ "${TS_MANIP_SUPERVISED:-0}" = 1 ] || \
-  ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/$PS_M/" \
+  $(ts_sec manip_$PS_M) ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/$PS_M/" \
     velocity_scale:="$TS_ARM_SPEED" \
     inject_grasp_failures:="$TS_INJECT_GRASP_FAILURES" verify_holding:="$TS_VERIFY_HOLDING" \
     gripper_grasp:="$TS_GRIPPER_GRASP" require_lease:="$TS_REQUIRE_LEASE" > "log/manipulation_$PS_M.log" 2>&1 &
@@ -163,7 +163,7 @@ PS_FEED_OPTS=()
 [ -n "$TS_FEED_SEED" ] && PS_FEED_OPTS+=(--seed "$TS_FEED_SEED")
 # 팀이 하나면 그 팀 도크로만, 여럿이면 배치 파일의 모든 도크에 번갈아 보낸다(--max는 전체 상자 수)
 [ ${#PS_TEAMS[@]} = 1 ] && PS_FEED_OPTS+=(--only "${PS_TEAMS[0]}")
-[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || python3 scripts/inbound_feeder.py --max "$PS_COUNT" --speed 1.0 --interval 3 \
+[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || $(ts_sec inbound) python3 scripts/inbound_feeder.py --max "$PS_COUNT" --speed 1.0 --interval 3 \
   "${PS_FEED_OPTS[@]}" > log/feeder_test.log 2>&1 &
 sleep 15
 # n번째 상자가 작업대에 도착할 때까지 기다리는 함수

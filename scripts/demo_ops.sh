@@ -70,9 +70,11 @@ if [ "$SUPERVISE" = 1 ]; then
     SUP+=(central_agent)
     [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
   fi
+  # 감독기가 띄우는 조작 서버의 enclave(보안을 끄면 빈 값)
+  export TS_SEC_MANIP_robot_1="$(ts_sec manip_robot_1)" TS_SEC_MANIP_robot_3="$(ts_sec manip_robot_3)"
   export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
   TM_CMD="${TS_SEC_ENV} ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
-  SUP_CMD="ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
+  SUP_CMD="$(ts_sec supervisor) ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
   rm -f log/service_ledger.json log/supervisor_ledger.json
   ros2 run ts_supervisor init_ledger log/service_ledger.json log/supervisor_ledger.json > /dev/null
@@ -99,7 +101,7 @@ else
     fi
   fi
   # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
-  ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
+  $(ts_sec dashboard) ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 fi
 if [ "$AGENT_MODE" != OFF ]; then
   echo "[시연] 중앙 Agent (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
@@ -107,7 +109,7 @@ if [ "$AGENT_MODE" != OFF ]; then
 fi
 echo "[시연] 작업 관리를 띄웠다. 입고 상자 $COUNT개를 기다린다"
 echo "[시연] 관제 화면: http://localhost:8765/"
-python3 scripts/check_ops.py "$COUNT" --timeout $((600 + 500 * ((COUNT + 2) / 3))) $TS_EXPECT
+$(ts_sec judge) python3 scripts/check_ops.py "$COUNT" --timeout $((600 + 500 * ((COUNT + 2) / 3))) $TS_EXPECT
 RESULT=$?
 pkill -f inbound_feeder 2>/dev/null
 echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."

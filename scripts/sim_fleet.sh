@@ -61,7 +61,7 @@ else
   python3 "$TS_WS/scripts/make_gui_config.py" "$CP_GZ/config/gui.config" "$GUI_CFG" || exit 1
   MODE="--gui-config $GUI_CFG"
 fi
-ros2 launch ros_gz_sim gz_sim.launch.py gz_args:="$TS_WS/worlds/$WORLD.sdf -r -v 3 $MODE" &
+$(ts_sec sim_plant) ros2 launch ros_gz_sim gz_sim.launch.py gz_args:="$TS_WS/worlds/$WORLD.sdf -r -v 3 $MODE" &
 PIDS+=($!)
 # 시뮬레이션 시각: 가제보는 물리 한 걸음(0.003초)마다 시각을 내 /clock이 초당 280번 안팎이다. 시뮬레이션 시각을 쓰는
 # 노드 100여 개가 그때마다 깨어나 CPU를 크게 썼다. 다리는 /clock_raw로 내고, clock_throttle이 초당 TS_CLOCK_HZ(기본 100)번까지만
@@ -79,7 +79,7 @@ else
 fi
 # 시계 감시(설계 7.6절, A 공용 감독기의 몫): /clock의 정지·역행·RTF 이탈을 /fleet/time_validity로 낸다. 작업 관리·실행기·
 # 구동 게이트는 이것이 VALID가 아니거나 끊기면 새 실행을 막는다(없으면 무효로 본다). 허용 RTF는 TS_RTF_MIN~TS_RTF_MAX(0.5~1.5)
-ros2 run ts_supervisor time_monitor --ros-args -p rtf_min:="${TS_RTF_MIN:-0.5}" -p rtf_max:="${TS_RTF_MAX:-1.5}" \
+$(ts_sec time_monitor) ros2 run ts_supervisor time_monitor --ros-args -p rtf_min:="${TS_RTF_MIN:-0.5}" -p rtf_max:="${TS_RTF_MAX:-1.5}" \
   > "$TS_WS/log/time_monitor.log" 2>&1 &
 PIDS+=($!)
 sleep 6
@@ -89,7 +89,7 @@ for r in "${ROBOTS[@]}"; do
   ov="TS_POSE_$r"
   if [ -n "${!ov}" ]; then read -r X Y YAW <<<"${!ov}"; else read -r X Y YAW <<<"$(pose_of "$r")" || exit 1; fi
   echo "[sim_fleet] $r 생성: x=$X y=$Y yaw=$YAW"
-  ros2 launch clearpath_gz robot_spawn.launch.py setup_path:="$TS_WS/robots/$r/" world:=$WORLD \
+  $(ts_sec platform_$r) ros2 launch clearpath_gz robot_spawn.launch.py setup_path:="$TS_WS/robots/$r/" world:=$WORLD \
     use_sim_time:=true x:=$X y:=$Y yaw:=$YAW &
   PIDS+=($!)
   sleep 5
@@ -119,7 +119,7 @@ done
 # 로봇이 있는 동안 늘 떠 있어야 한다(Nav2와 정밀 정차 서버는 cmd_vel_request로만 낸다).
 # 고장 주입(inject_*)은 TS_ALLOW_FAULT_INJECTION=true일 때만 받는다(제어 이상 탐지 시연이 켠다). 운용에서는 끈다.
 for r in "${ROBOTS[@]}"; do
-  ros2 run ts_executor drive_gate --ros-args -r __ns:=/$r -p allow_fault_injection:=${TS_ALLOW_FAULT_INJECTION:-false} &
+  $(ts_sec gate_$r) ros2 run ts_executor drive_gate --ros-args -r __ns:=/$r -p allow_fault_injection:=${TS_ALLOW_FAULT_INJECTION:-false} &
   PIDS+=($!)
 done
 # RGB 카메라(FLIR Blackfly)의 주기를 실행 중에 지정한다.
@@ -185,7 +185,7 @@ print(sum(1 for r in sys.argv[1:] for l in yaml.safe_load(open('$TS_WS/robots/' 
 ) &
 if [ "$FEED" = true ]; then
   # 입고 상자를 유입 컨베이어로 흘려보내는 환경 장치
-  python3 "$TS_WS/scripts/inbound_feeder.py" &
+  $(ts_sec inbound) python3 "$TS_WS/scripts/inbound_feeder.py" &
   PIDS+=($!)
 fi
 wait

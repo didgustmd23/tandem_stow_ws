@@ -12,9 +12,9 @@ cleanup() { trap - INT TERM EXIT; for p in "${PIDS[@]}"; do kill -INT "$p" 2>/de
             for p in "${PIDS[@]}"; do kill -9 "$p" 2>/dev/null; done; exit 0; }
 trap cleanup INT TERM EXIT
 
-ros2 launch clearpath_nav2_demos slam.launch.py setup_path:="$SETUP" use_sim_time:=true mode:=mapping &
+$(ts_sec nav_$ROBOT) ros2 launch clearpath_nav2_demos slam.launch.py setup_path:="$SETUP" use_sim_time:=true mode:=mapping &
 PIDS+=($!)
 sleep 5
-ros2 launch "$TS_WS/launch/nav2.launch.py" namespace:="$ROBOT" slam:=true &
+$(ts_sec nav_$ROBOT) ros2 launch "$TS_WS/launch/nav2.launch.py" namespace:="$ROBOT" slam:=true &
 PIDS+=($!)
 wait

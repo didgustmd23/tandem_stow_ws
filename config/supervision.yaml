@@ -38,7 +38,7 @@ processes:
   manipulation_server:
     team: team_1
     command: >-
-      ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_1/
+      ${TS_SEC_MANIP_robot_1} ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_1/
       velocity_scale:=${TS_ARM_SPEED} inject_grasp_failures:=${TS_INJECT_GRASP_FAILURES}
       verify_holding:=${TS_VERIFY_HOLDING} gripper_grasp:=${TS_GRIPPER_GRASP} require_lease:=${TS_REQUIRE_LEASE}
     log: log/manipulation_robot_1.log
@@ -59,7 +59,7 @@ processes:
   manipulation_server_robot_3:
     team: team_2
     command: >-
-      ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_3/
+      ${TS_SEC_MANIP_robot_3} ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_3/
       velocity_scale:=${TS_ARM_SPEED} inject_grasp_failures:=${TS_INJECT_GRASP_FAILURES}
       verify_holding:=${TS_VERIFY_HOLDING} gripper_grasp:=${TS_GRIPPER_GRASP} require_lease:=${TS_REQUIRE_LEASE}
     log: log/manipulation_robot_3.log

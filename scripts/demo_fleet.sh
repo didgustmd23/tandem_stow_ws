@@ -44,12 +44,12 @@ grep -a '"kind": "trip_resume"\|"kind": "hold"' $L | grep -a "ROBOT_FAULT\|trip_
 
 # ── A2. 고장 로봇 복귀(E-33 ③): 실행기를 다시 띄워도 자동으로 돌아오지 않고, 과거 명령은 배정 확인에서 막힌다 ──
 note "A2 robot_2 실행기 다시 띄움"
-R setsid nohup ros2 launch ts_executor executor.launch.py namespace:=robot_2 role:=transport > log/executor_robot_2_restart.log 2>&1 < /dev/null &
+R setsid nohup $(ts_sec executor_robot_2) ros2 launch ts_executor executor.launch.py namespace:=robot_2 role:=transport > log/executor_robot_2_restart.log 2>&1 < /dev/null &
 sleep 20
 R timeout 10 ros2 topic echo --once /fleet/robots 2>/dev/null | grep -a -A3 "robot_id: robot_2\|robot_id: robot_4" | grep -a "robot_id\|availability\|assignment_generation\|team_id" | tee -a $O
 OLD=$(grep -a '"kind": "exec"' $L | grep -a '"robot": "robot_2"' | tail -1 | python3 -c "import sys, json; print(json.loads(sys.stdin.read())['execution_id'])" 2>/dev/null)
 note "A2 robot_2의 과거 실행 $OLD 로 배정 확인 요청"
-R timeout 15 ros2 service call /fleet/assignment_check ts_interfaces/srv/CheckAssignment "{request_id: e33, robot_id: robot_2, execution_id: '$OLD'}" 2>&1 | grep -a "valid\|reason" | tee -a $O
+R timeout 15 $(ts_sec control_injector) ros2 service call /fleet/assignment_check ts_interfaces/srv/CheckAssignment "{request_id: e33, robot_id: robot_2, execution_id: '$OLD'}" 2>&1 | grep -a "valid\|reason" | tee -a $O
 sleep 5
 note "A2 뒤 robot_2 고장 판정 유지? $(grep -a -c '"kind": "substitution"' $L)번 재배정, Fleet 상태는 위"
 stop_all

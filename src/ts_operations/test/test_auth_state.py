@@ -67,6 +67,22 @@ def test_enforced_then_verified_with_matching_check_record(tmp_path):
     assert a.evaluate(env, argv, ws, rec) == (a.VERIFIED, [], fp)
 
 
+def test_verified_needs_control_plane_record_too(tmp_path):
+    ws, env, argv, rec = make(tmp_path)
+    fp = a.evaluate(env, argv, ws, rec)[2]
+    with open(rec, 'w') as f:
+        json.dump(dict(result='pass', fingerprint=fp), f)
+    ctl = os.path.join(str(tmp_path), 'control.json')
+    state, why = a.evaluate(env, argv, ws, rec, ctl)[:2]
+    assert state == a.ENFORCED and any('제어 평면' in w for w in why)    # 제어 평면 점검 기록 없음
+    with open(ctl, 'w') as f:
+        json.dump(dict(result='pass', fingerprint='other'), f)
+    assert a.evaluate(env, argv, ws, rec, ctl)[0] == a.ENFORCED
+    with open(ctl, 'w') as f:
+        json.dump(dict(result='pass', fingerprint=fp), f)
+    assert a.evaluate(env, argv, ws, rec, ctl) == (a.VERIFIED, [], fp)
+
+
 def test_assisted_gate():
     assert a.effective_mode('ASSISTED', a.VERIFIED) == ('ASSISTED', '')
     for state in (a.NONE, a.ENFORCED):

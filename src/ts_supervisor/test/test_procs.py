@@ -50,3 +50,17 @@ def test_ignores_sigint_then_term(tmp_path):
 def test_dead_pid_is_not_alive():
     assert not procs.alive(0, 0)
     assert procs.start_ticks(os.getpid()) is not None
+
+
+def test_child_does_not_inherit_security_credentials(tmp_path, monkeypatch):
+    """감독기의 SROS2 자격(enclave)이 자식에게 새지 않는다. 자식은 명령 앞의 env로 제 자격을 받는다."""
+    monkeypatch.setenv('ROS_SECURITY_ENABLE', 'true')
+    monkeypatch.setenv('ROS_SECURITY_ENCLAVE_OVERRIDE', '/tandem_stow/supervisor')
+    monkeypatch.setenv('TS_KEEP_ME', 'yes')
+    show = 'import os; print(os.environ.get("ROS_SECURITY_ENCLAVE_OVERRIDE"), os.environ.get("ROS_SECURITY_ENABLE"), os.environ.get("TS_KEEP_ME"))'
+    log = tmp_path / 'out.log'
+    procs.spawn([sys.executable, '-c', show], str(log)).wait()
+    assert log.read_text().split() == ['None', 'None', 'yes']
+    log2 = tmp_path / 'out2.log'
+    procs.spawn(['env', 'ROS_SECURITY_ENCLAVE_OVERRIDE=/tandem_stow/dashboard', sys.executable, '-c', show], str(log2)).wait()
+    assert log2.read_text().split() == ['/tandem_stow/dashboard', 'None', 'yes']

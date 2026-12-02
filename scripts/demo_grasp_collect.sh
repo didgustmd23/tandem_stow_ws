@@ -28,7 +28,7 @@ if [ -f "$TS_WS/models/grasp_a200.pkl" ] && [ "${TS_GRASP:-1}" != 0 ]; then
   echo "[수집] 성공 확률 추정 노드를 함께 띄웠다"
 fi
 echo "[수집] $MINUTES분 동안 집기를 되풀이한다"
-python3 scripts/collect_grasps.py --minutes "$MINUTES" "${PASS[@]}"
+$(ts_sec control_injector) python3 scripts/collect_grasps.py --minutes "$MINUTES" "${PASS[@]}"
 RESULT=$?
 echo "[수집] 끝. 시뮬레이션을 종료한다."
 bash scripts/sim_stop.sh | tail -1

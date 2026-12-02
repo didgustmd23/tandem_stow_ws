@@ -49,11 +49,11 @@ RESULT=0
 for n in $(seq 1 "$COUNT"); do
   BOX=$(printf "box_%03d" "$n")
   echo "[시연] $n/$COUNT: $BOX 를 적재함에서 선반으로"
-  python3 scripts/check_unload.py robot_1 robot_2 "$BOX" --slot $((n - 1)) --shelf $((n - 1)) || RESULT=1
+  $(ts_sec control_injector) python3 scripts/check_unload.py robot_1 robot_2 "$BOX" --slot $((n - 1)) --shelf $((n - 1)) || RESULT=1
 done
 echo "[시연] 마지막 확인: 모든 상자가 선반의 놓은 자리에 그대로 있는지"
 for n in $(seq 1 "$COUNT"); do
-  python3 scripts/check_unload.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --shelf $((n - 1)) --verify
+  $(ts_sec control_injector) python3 scripts/check_unload.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --shelf $((n - 1)) --verify
   [ $? = 0 ] || RESULT=1
 done
 echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 전부 통과 || echo 실패 있음)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."

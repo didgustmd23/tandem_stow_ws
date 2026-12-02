@@ -1,13 +1,28 @@
-# 발신자 인증 1단계의 권한 표(docs/auth-design.md 5.3절). enclave마다 보호 토픽(DDS 이름)의 쓰기·읽기를 적는다.
-# 적지 않은 보호 토픽은 거부된다(default DENY). 보호하지 않는 토픽(거버넌스의 *)은 접근 제어 대상이 아니라 적지 않는다.
+# 발신자 인증의 권한 표(docs/auth-design.md 5.3절, docs/control-auth.md). enclave마다 보호 이름(DDS 이름)의 쓰기·읽기를 적는다.
+# 적지 않은 보호 이름은 거부된다(default DENY). 보호하지 않는 이름(거버넌스의 *)은 접근 제어 대상이 아니라 적지 않는다.
 # scripts/security_setup.sh가 이것으로 permissions.xml을 만들어 권한 CA로 서명한다. 비밀이 아니다.
-# ROS 토픽 /x/y는 DDS에서 rt/x/y다. 별표는 '/'를 포함한 아무 글자와 맞는다.
+#
+# 적는 법:
+#   publish / subscribe   DDS 토픽 이름. ROS 토픽 /x/y는 rt/x/y다. 별표는 '/'를 포함한 아무 글자와 맞는다
+#   services              ROS 서비스 이름(앞의 / 없이). 부르는 쪽·받는 쪽 모두 이것으로 적는다
+#                         → rq/<이름>Request, rr/<이름>Reply 를 쓰기·읽기 모두 허용
+#   actions               ROS Action 이름. 보내는 쪽·받는 쪽 모두 → rq|rr|rt/<이름>/_action/* 를 쓰기·읽기 모두 허용
+#   @R@                   이름에 있으면 robots의 로봇마다 enclave를 하나씩 만든다(gate_@R@ → gate_robot_1 …)
+# 서비스·Action은 부르는 쪽이 응답을, 받는 쪽이 요청을 쓸 수 있어야 해서 양쪽을 다 허용한다(그 이름을 쓰는 enclave끼리는
+# 서로 사칭할 수 있다는 뜻이다. 그 밖의 프로세스는 닿지 못한다).
 validity_days: 365            # 권한의 유효 기간. 실행 중에도 지켜진다(만료되는 순간 전달이 끊긴다)
+robots: [robot_1, robot_2, robot_3, robot_4]   # config/fleet.yaml의 robots와 같게
 enclaves:
-  task_manager:               # 작업 관리(D4). Agent 창구가 snapshot·결정·수신 상태를 내고 계획·제안을 받는다
+  # ---- 1단계: Agent 평면 ----
+  task_manager:               # 작업 관리(D4). Agent 창구 + 제어 평면의 지휘
     publish: [rt/fleet/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state, rt/*/agent/snapshot]
-    subscribe: [rt/fleet/agent/*]
-  agent_central:              # 중앙 Agent(E3): 전체 snapshot만 읽고 자기 경로에만 쓴다
+    subscribe: [rt/fleet/agent/*, rt/inbound/*, rt/*/battery_state, rt/*/battery_low, rt/*/amcl_pose,
+                rt/*/actuation_state, rt/*/load_state, rt/fleet/time_validity]
+    services: ['*/set_drive_lock', '*/executor/query', fleet/assignment_check, fleet/safe_stop/request,
+               fleet/holds/request, fleet/holds/resume_review, fleet/tasks/cancel, fleet/corridors/set_weight,
+               fleet/post_action/release, fleet/supervisor/restart]
+    actions: ['*/navigate_to_pose', '*/compute_path_to_pose', '*/dock_at_pose', '*/execute_local_task', '*/battery/charge']
+  agent_central:              # 중앙 Agent(E3): 전체 snapshot만 읽고 자기 경로에만 쓴다. 제어 평면에는 닿지 않는다
     publish: [rt/fleet/agent/agent_central/*]
     subscribe: [rt/fleet/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
   agent_robot_1:              # 조작 로봇 Agent: 그 로봇의 snapshot만 읽는다
@@ -16,9 +31,72 @@ enclaves:
   agent_robot_2:              # 운송 로봇 Agent
     publish: [rt/fleet/agent/agent_robot_2/*]
     subscribe: [rt/robot_2/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
-  dashboard:                  # 관제 화면 중계: Agent 추론·수신 상태를 읽기만 한다(쓰기 없음)
-    publish: []
-    subscribe: [rt/fleet/agent/*/reasoning_state, rt/fleet/agent/receive_state]
-  check_injector:             # 시험 전용(scripts/check_agent.py·check_auth.py의 신뢰 입력 주입기)
-    publish: [rt/fleet/agent/*, rt/*/agent/snapshot]
+  dashboard:                  # 관제 화면 중계: 읽기. 쓰기는 통로 가중치 요청 하나(화면에서 한 번 더 확인한 것)
+    subscribe: [rt/fleet/agent/*/reasoning_state, rt/fleet/agent/receive_state, rt/*/battery_state, rt/*/amcl_pose,
+                rt/*/actuation_state, rt/fleet/time_validity]
+    services: [fleet/corridors/set_weight]
+
+  # ---- 2단계: 제어 평면 ----
+  gate_@R@:                   # 최종 구동 게이트: cmd_vel_request → cmd_vel. 구동 잠금 서비스
+    publish: [rt/@R@/cmd_vel, rt/@R@/actuation_state]
+    subscribe: [rt/@R@/cmd_vel_request, rt/fleet/time_validity]
+    services: ['@R@/set_drive_lock']
+  platform_@R@:               # Clearpath 차체 launch(명령 다중화, Gazebo 중계, 원격 조종, 제어기 spawner)
+    publish: ['rt/@R@/*cmd_vel*']
+    subscribe: ['rt/@R@/*cmd_vel*']
+    services: ['@R@/controller_manager/*']
+  executor_@R@:               # 로컬 실행기: 인계 잠금, 적재 판정, 조작 위임, lease
+    publish: [rt/@R@/load_state, rt/@R@/executor/lease/revoke]
+    subscribe: [rt/*/actuation_state, rt/fleet/time_validity]
+    services: ['@R@/set_drive_lock', '@R@/executor/query', '@R@/executor/lease', fleet/assignment_check]
+    actions: ['@R@/execute_local_task', '@R@/manipulate_object']
+  manip_@R@:                  # 조작 서버: 실행기의 lease로만 팔을 움직인다(MoveIt·집게 제어기)
+    subscribe: [rt/@R@/executor/lease/revoke]
+    services: ['@R@/executor/lease']
+    actions: ['@R@/manipulate_object', '@R@/move_action', '@R@/execute_trajectory', '@R@/arm_0_gripper_controller/gripper_cmd']
+  moveit_@R@:                 # MoveIt move_group: 팔·집게 제어기 Action을 부른다. sequence_move_group은 Pilz 플래너가 연다
+    services: ['@R@/controller_manager/*']
+    actions: ['@R@/move_action', '@R@/execute_trajectory', '@R@/sequence_move_group',
+              '@R@/arm_0_joint_trajectory_controller/follow_joint_trajectory',
+              '@R@/arm_0_gripper_controller/gripper_cmd']
+  dock_@R@:                   # 정밀 정차 서버: cmd_vel_request로만 낸다
+    publish: [rt/@R@/cmd_vel_request]
+    actions: ['@R@/dock_at_pose']
+  power_@R@:                  # 전원 모의(잔량·충전)와 저전력 감시
+    publish: [rt/@R@/battery_state, rt/@R@/battery_low]
+    subscribe: [rt/@R@/battery_state, rt/@R@/amcl_pose]
+    services: ['@R@/battery/reset']
+    actions: ['@R@/battery/charge']
+  nav_@R@:                    # Nav2(위치 추정 포함): 내부 cmd_vel 사슬 → cmd_vel_request, 위치 추정 결과
+    publish: ['rt/@R@/*cmd_vel*', rt/@R@/amcl_pose]
+    subscribe: ['rt/@R@/*cmd_vel*', rt/@R@/initialpose]
+    actions: ['@R@/navigate_to_pose', '@R@/navigate_through_poses', '@R@/follow_path', '@R@/compute_path_to_pose',
+              '@R@/compute_path_through_poses', '@R@/smooth_path', '@R@/spin', '@R@/backup', '@R@/drive_on_heading',
+              '@R@/wait', '@R@/assisted_teleop', '@R@/follow_waypoints', '@R@/follow_gps_waypoints',
+              '@R@/compute_route', '@R@/compute_and_track_route', '@R@/dock_robot', '@R@/undock_robot']
+  sim_plant:                  # 시뮬레이션 전용: Gazebo 프로세스 안의 ros2_control(모든 로봇). 실로봇에서는 로봇마다 차체 enclave
+    publish: ['rt/*cmd_vel*', 'rt/*_controller/joint_trajectory']
+    subscribe: ['rt/*cmd_vel*', 'rt/*_controller/joint_trajectory']
+    services: ['*/controller_manager/*']
+    actions: ['*/arm_0_joint_trajectory_controller/follow_joint_trajectory', '*/arm_0_gripper_controller/gripper_cmd']
+  time_monitor:               # 시계 감시: 시간 유효성
+    publish: [rt/fleet/time_validity]
+  inbound:                    # 입고 장치(시뮬레이션: inbound_feeder.py)
+    publish: [rt/inbound/*]
+  supervisor:                 # 공용 감독기: 재시작 허가를 묻고 Agent의 살아 있음을 본다
+    subscribe: [rt/fleet/agent/*/reasoning_state]
+    services: [fleet/supervisor/restart]
+  operator:                   # 운영자 요청(scripts/op.sh, scripts/post_action.py): 작업 관리의 운영자 서비스만
+    services: [fleet/safe_stop/request, fleet/holds/request, fleet/holds/resume_review, fleet/tasks/cancel,
+               fleet/corridors/set_weight, fleet/post_action/release]
+  judge:                      # 판정·관찰 도구(check_ops.py, inject_fault.py, 이상 탐지 노드): 읽기만
+    subscribe: [rt/*/actuation_state, rt/*/load_state, rt/*/amcl_pose, 'rt/*/cmd_vel_request', rt/*/battery_state,
+                rt/fleet/time_validity, 'rt/*/manipulate_object/_action/*']
+
+  # ---- 시험 전용(실환경에 배포하지 않는다) ----
+  check_injector:             # Agent 통합 점검·인증 점검의 신뢰 입력 주입기
+    publish: [rt/fleet/agent/*, rt/*/agent/snapshot, rt/inbound/*, rt/*/battery_state, rt/*/battery_low]
     subscribe: [rt/fleet/agent/*, rt/*/agent/snapshot]
+  control_injector:           # 제어 평면 시험 도구(check_executor.py, check_pick.py 등, 팔 접기 준비): 모든 보호 이름
+    publish: ['rt/*', 'rq/*', 'rr/*']
+    subscribe: ['rt/*', 'rq/*', 'rr/*']
