@@ -118,11 +118,11 @@ flowchart LR
 | E-20 | 비핵심 노드·D·감독기 종료 | 감독기 시험 | 통과 | 12-02 |
 | E-21 | 인계 중 이동 재관측 | `TS_INJECT_DOCK_SHORT=-0.13` 운송 | 일부 | 집기 전만, 12-02 통과. 물체를 든 채·목적지는 없음([../reobserve.md](../reobserve.md)) |
 | E-22 | boot_id 변경·절전 복귀 | — | 미구현 | 감독기 원장이 boot_id로 신원을 대조하는 것만 있음 |
-| E-23 | Agent ID 사칭 | `demo_agent.sh` `forged`·`robot_forged` | 일부 | 필드 대조만. 실제 인증(SROS2) 없음 |
+| E-23 | Agent ID 사칭 | `demo_agent.sh` `forged`·`robot_forged`, `check_auth.py` | 통과 | 12-02. SROS2 권한(남의 경로 쓰기 거부, 보안 끈 프로세스 차단)과 필드 대조([../agent-auth.md](../agent-auth.md)) |
 | E-24-R | D 규칙의 보류·격리 | `load-lost`, `exhaust`, `demo_fleet.sh` B | 일부 | 무응답(`COMMUNICATION_LOST`) 경로 없음 |
 | E-24-A | Agent 보류·재검토 | — | 미구현 | 인증 후 ASSISTED가 먼저 |
 | E-25 | 후보 의견 없음·지연 | 후보 선호(시험용 모드) | 일부 | 의견이 없으면 기본 전략. 인증 없음 |
-| E-26 | 인증 미완료·shadow | — | 미구현 | 설계만([auth-design.md](../auth-design.md)) |
+| E-26 | 인증 미완료·shadow | `check_auth.py` G1·G2·H | 일부 | 인증 NONE·ENFORCED면 ASSISTED 거절, VERIFIED면 받음(12-02). 격리·shadow 중 ASSISTED 거절은 따로 시험하지 않음 |
 | E-31 | 반복 입고·배치 유실 | 재시작 시험, 판정기 | 일부 | 재전송 입고의 중복 등록 없음. 배치 결과 유실 주입 없음 |
 | E-32 | 지도·지점 변경 | — | 미구현 | |
 | E-33 | 예비 투입·복귀·물품 들고 고장 | `demo_fleet.sh` | 통과 | 운송 로봇만, 12-02 |
@@ -138,7 +138,7 @@ flowchart LR
 | P5 | — | 미구현 | |
 | P6 | `TS_TEAMS="team_1 team_2" demo_ops.sh` | 일부 | 두 팀 동시 운반 3회 통과(통로 겹침 0). 장애·반복·장시간 조건은 안 함 |
 
-합계: TC 18개 중 통과 10·일부 8. E 31개(E-24는 R·A 둘, E-27~30은 설계가 TC-15~18로 합쳤다) 중 통과 12·일부 12·미구현 7(TC와 같은 시험인 E-10~12·E-14 포함). P 5개 중 통과 3·일부 1·미구현 1.
+합계: TC 18개 중 통과 10·일부 8. E 31개(E-24는 R·A 둘, E-27~30은 설계가 TC-15~18로 합쳤다) 중 통과 13·일부 12·미구현 6(TC와 같은 시험인 E-10~12·E-14 포함). P 5개 중 통과 3·일부 1·미구현 1.
 
 ## 3. 다이어그램 읽는 법
 

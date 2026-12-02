@@ -233,6 +233,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_EXPECT` | `demo_ops.sh`가 `check_ops.py`에 넘길 추가 판정 조건 | 없음 |
 | `TS_ETA` | `0`이면 `demo_ops.sh`가 이동시간 예측 기록을 끈다. 모델(`models/eta_a200.pkl`)이 있을 때만 켜진다 | `1` |
 | `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent와 로봇별 Agent를 함께 띄운다. 계획과 제안은 기록만 하고 실행은 규칙대로 | `OFF` |
+| `TS_SECURITY` | `1`이면 작업 관리·Agent·관제 중계를 SROS2(enclave)로 띄워 Agent 평면을 보호한다. 키 저장소가 먼저 있어야 한다(`scripts/security_setup.sh`, [docs/agent-auth.md](docs/agent-auth.md)) | `0` |
+| `TS_KEYSTORE` | SROS2 키 저장소 위치(작업공간 밖) | `~/.ros/tandem_stow_keystore` |
 | `TS_ROBOT_AGENTS` | `0`이면 `TS_AGENT_MODE=ADVISORY`일 때 로봇별 Agent와 집기 후보 게시를 띄우지 않는다 | `1` |
 | `TS_SIM_APPLY_CANDIDATES` | `1`이면 조작 로봇 Agent의 후보 선호를 집기에 반영한다. **발신자 인증 없음, 시뮬레이션 시험 전용**. `observe`는 비교용 대조군(관측만 하고 싣지 않음). `TS_AGENT_MODE=ADVISORY`일 때만 켜진다 | 끔 |
 | `TS_FEED_YAW` | `"최소 최대"`(도). 입고 상자를 작업대에 그 범위에서 돌려 놓는다(`TS_FEED_SEED`로 순서 고정) | 돌리지 않음 |
@@ -257,6 +259,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `set_rear_lidar.py on\|off\|status` | 후방 라이다를 켜고 끈다 |
 | `trace_gz_gdb.sh` | Gazebo 서버가 메모리를 늘리는 호출 경로를 GDB로 모은다 |
 | `check_*.py` | 각 기능의 점검 스크립트 (시연 스크립트가 호출) |
+| `security_setup.sh [--renew]` | 발신자 인증 키 저장소·enclave를 만들고 원본(`config/security`)의 거버넌스·권한을 서명한다 |
+| `check_auth.py` | 발신자 인증 점검 11가지(보안 끈 프로세스·남의 경로·엿듣기·위조 권한·ASSISTED 관문). 통과하면 `log/auth_check.json` |
 | `ros2 run ts_supervisor time_monitor` | 시계 감시: sim time 정지·역행·RTF 이탈을 `/fleet/time_validity`로 낸다(`sim_fleet.sh`가 띄운다, [docs/time.md](docs/time.md)) |
 | `post_action.py list\|failure\|corridor\|safe-stop\|robot` | 운영자 사후 조치: 실패 사건의 격리, 막힌 통로, 전체 정지, 고장 로봇을 실제 상태 대조 뒤 하나씩 푼다 (사유 필수, [docs/holds.md](docs/holds.md)의 5절) |
 | `inbound_feeder.py` | 입고 장치 모의: 컨베이어로 상자를 작업대에 보내고 `/inbound/<지점>/occupied`(작업대 점유)를 1초마다 낸다. `--wait 초`면 첫 상자를 늦춘다 |
