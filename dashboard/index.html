@@ -624,17 +624,23 @@ async function refreshCameras() {
   sel.value = keep;
   setTimeout(refreshCameras, 5000);
 }
-function saveCams() { pref("ts_cams", JSON.stringify(Object.values(camCards).map(c => [c.robot, c.cam, c.kind, c.overlay]))); }
+// 카드는 두 가지다. 로봇 선택 카드(auto): 로봇 이름표·따라가기 버튼으로 연 것, 한 번에 한 로봇 것만 둔다.
+// 직접 추가한 카드: "카메라 → + 추가"로 연 것, 사용자가 닫을 때까지 남는다
+function saveCams() { pref("ts_cams", JSON.stringify(Object.values(camCards).map(c => [c.robot, c.cam, c.kind, c.overlay, !!c.auto]))); }
 function openRobotCams(rid) {
   const mine = cameraList.filter(c => c.robot === rid);
   if (!mine.length) return;
   const pick = mine.find(c => c.label === "손목") || mine.find(c => c.label === "몸통") || mine[0];
-  openCamera(rid, pick.cam);
+  for (const [key, c] of Object.entries(camCards)) if (c.auto && c.robot !== rid) closeCamera(key);   // 앞서 고른 로봇의 카드는 닫는다
+  openCamera(rid, pick.cam, "color", true, true);
+  const card = camCards[camKey(rid, pick.cam)];
+  $("#camCards").prepend(card.el); $("#camCards").scrollTop = 0;                                      // 고른 로봇의 카메라를 맨 위에
   $("#camCards").style.display = ""; $("#camFold").textContent = "접기";
 }
-function openCamera(robot, cam, kind = "color", overlay = true) {
+function openCamera(robot, cam, kind = "color", overlay = true, auto = false) {
   const key = camKey(robot, cam);
-  if (camCards[key]) { camCards[key].el.animate([{boxShadow: "0 0 0 3px var(--acc)"}, {boxShadow: "none"}], 700); return; }
+  if (camCards[key]) { if (!auto) camCards[key].auto = false;                                     // 직접 추가하면 남는 카드가 된다
+    camCards[key].el.animate([{boxShadow: "0 0 0 3px var(--acc)"}, {boxShadow: "none"}], 700); saveCams(); return; }
   const color = CAM_COLORS.find(c => !Object.values(camCards).some(x => x.color === c)) ?? CAM_COLORS[0];
   const el = document.createElement("div"); el.className = "card camcard";
   el.innerHTML = `<div class="camtop"><i style="background:#${color.toString(16).padStart(6, "0")}"></i><b></b><em>연결 중</em></div>
@@ -642,7 +648,7 @@ function openCamera(robot, cam, kind = "color", overlay = true) {
     <div class="camctl"><button data-k="color">컬러</button><button data-k="depth">깊이</button><button data-k="ov">인식 상자</button>
       <span style="flex:1"></span><button data-k="big">크게</button><button data-k="x" title="닫기">×</button></div>`;
   $("#camCards").appendChild(el);
-  const card = camCards[key] = {robot, cam, kind, overlay, big: false, color, el, img: el.querySelector("img"), canvas: el.querySelector("canvas"), boxes: [], cone: null};
+  const card = camCards[key] = {robot, cam, kind, overlay, auto, big: false, color, el, img: el.querySelector("img"), canvas: el.querySelector("canvas"), boxes: [], cone: null};
   card.img.addEventListener("load", () => { el.querySelector(".none").style.display = "none"; });
   el.addEventListener("mouseenter", () => { card.hover = true; }); el.addEventListener("mouseleave", () => { card.hover = false; });
   el.querySelector(".camctl").addEventListener("click", e => {
@@ -758,7 +764,7 @@ function initCameras() {
   $("#camAdd").addEventListener("change", e => { const [r, c] = e.target.value.split("/"); e.target.value = ""; if (r && c) openCamera(r, c); });
   $("#camFold").addEventListener("click", () => { const box = $("#camCards"), hide = box.style.display !== "none"; box.style.display = hide ? "none" : ""; $("#camFold").textContent = hide ? "펴기" : "접기"; });
   refreshCameras().then(() => {
-    try { for (const [r, c, k, o] of JSON.parse(pref("ts_cams") || "[]")) if (camOf(r, c)) openCamera(r, c, k, o); } catch (e) { /* 저장된 것이 없거나 깨졌다 */ }
+    try { for (const [r, c, k, o, a] of JSON.parse(pref("ts_cams") || "[]")) if (camOf(r, c)) openCamera(r, c, k, o, a === undefined || !!a); /* 표시 없이 저장된 예전 카드는 로봇 선택 카드로 본다 */ } catch (e) { /* 저장된 것이 없거나 깨졌다 */ }
   });
   pollOverlays();
 }
@@ -810,8 +816,14 @@ let motion = null;
 const GRIP_CLOSED = .125, GRAB_RADIUS = .15;            // 화면의 상자 위치는 추론값이라 실제와 몇 cm 다를 수 있다
 const gripWasOpen = {};                // 팀 -> 직전에 집게가 열려 있었는가
 const boxHold = {};                    // 물품 -> {pos, yaw, key(잡을 때의 작업 상태), held}
+// 팀의 자리(manipulator·transport)에 지금 앉은 로봇. 예비 재배정(Fleet)으로 바뀌면 그 로봇, 아니면 배치 파일의 로봇
+function seatOf(teamId, role) {
+  const want = role === "manipulator" ? "manipulator" : "transport";
+  const r = state && state.robots.find(x => x.fleet && x.fleet.availability === "BUSY" && x.fleet.team === teamId && x.role === want);
+  return r ? r.id : layout.teams[teamId] && layout.teams[teamId][want];
+}
 function gripOf(team) {                // 그 팀 조작 로봇의 손끝 사이 중점과 간격(화면 좌표)
-  const rid = layout.teams[team] && layout.teams[team].manipulator, m = robotMesh[rid];
+  const rid = seatOf(team, "manipulator"), m = robotMesh[rid];
   if (!m || !m.userData.arm || !(motion && motion.arms[rid])) return null;
   const l = m.userData.arm.pads[0].getWorldPosition(new THREE.Vector3()), r = m.userData.arm.pads[1].getWorldPosition(new THREE.Vector3());
   return {gap: l.distanceTo(r), mid: l.add(r).multiplyScalar(.5), yaw: m.rotation.y};
@@ -947,7 +959,9 @@ function buildDynamic() {
       addLabel(() => { const r = robotOf(rid); if (!r || !r.localized) return null;
         return {p: [r.x, role === "manipulator" ? 1.35 : 1.0, -r.y], h: `<b>${rid}</b> <em>${role === "manipulator" ? "조작" : "운송"} · ${robotStatus(r)}</em>${fleetTag(r)}${r.battery == null ? "" : ` <span style="font-weight:700;color:${r.charging ? "#2f6fdb" : r.battery < 30 ? "#d64545" : r.battery < 60 ? "#c98a00" : "#2e9e6a"}">${r.charging ? "⚡" : "▮"} ${r.battery.toFixed(0)}%</span>`}`}; });
       const lab = labels[labIndex].el; lab.classList.add("click"); lab.title = "눌러서 이 로봇의 카메라 보기";
-      lab.addEventListener("click", () => openRobotCams(rid));
+      // 이름표 내용은 매 프레임 다시 쓰여 click이 성립하지 않는다(누른 글자 요소가 사라짐). 누르는 순간 연다.
+      // 화면 끌기(장면의 pointerdown)로 넘어가지 않게 막는다
+      lab.addEventListener("pointerdown", e => { e.stopPropagation(); if (e.button === 0) openRobotCams(rid); });
     }
   }
 }
@@ -971,6 +985,8 @@ const corridorState = cid =>(state && state.corridors.find(c => c.id === cid)) |
 const robotOf = rid => state && state.robots.find(r => r.id === rid);
 function teamTasks(tid) { return state ? state.tasks.filter(t => t.team === tid) : []; }
 function robotStatus(r) {
+  // 팀 자리에 앉지 않은 로봇(예비·고장)은 팀의 작업 단계를 따르지 않는다
+  if (r.fleet && r.fleet.availability !== "BUSY") return r.fleet.availability === "FAULT" ? "멈춤" : "대기";
   const c = state.corridors.find(c => c.owner === r.id);
   if (c) return c.state === "OCCUPIED" ? `통로 ${c.id} 통과 중` : `통로 ${c.id} 허가 받음`;
   const active = teamTasks(r.team).filter(t => t.state === "RUNNING");
@@ -989,7 +1005,7 @@ function boxPosition(t) {
     return [layout.rack_x - 0.40 + SHELF_INSET, layout.slots[rack].y + SHELF_LATERAL[+index], layout.shelf_top_z[+level.slice(1) - 1] + BOX / 2, 0];
   }
   if (t.state === "RUNNING" && ["LOADED", "TRANSPORT", "UNLOAD"].includes(t.step)) {
-    const carrier = robotOf(team.transport); if (!carrier) return null;
+    const carrier = robotOf(seatOf(t.team, "transport")); if (!carrier) return null;
     // 이번 회차에 실린 순서 = 적재함 자리 번호
     const loaded = state.tasks.filter(x => x.team === t.team && x.destination.split("/")[0] === t.destination.split("/")[0] && x.state !== "QUEUED");
     const i = Math.max(0, loaded.findIndex(x => x.id === t.id)) % 3, f = TRAY_FORWARD[i], l = -TRAY_LATERAL, c = Math.cos(carrier.yaw), s = Math.sin(carrier.yaw);
