@@ -26,6 +26,7 @@
 | `OPERATOR_HOLD` | 운영자·시험 하네스 | 재검토 요청이 와야 재판정. 30분(`operator_hold_limit`)을 넘기면 실패 |
 | `SAFE_STOP` | 전체 정지 요청 | 자동으로는 풀지 않는다. 운영자 사후 조치로만 해제(5절) |
 | `NODE_RESTART` | 공용 감독기가 맡은 노드가 죽어 재시작을 요청함 | 다시 떠서 준비되면 풀린다. 재시작 실패·예산 소진이면 실패([supervisor.md](supervisor.md)) |
+| `TIME_INVALID` | 시간 유효성(`/fleet/time_validity`)이 VALID가 아니거나 3초 넘게 끊김(sim time 정지·역행·RTF 이탈) | 다시 유효해지고 구동 상태·적재 판정을 새로 받으면 풀린다. 600초를 넘기면 실패([time.md](time.md)) |
 | `ROBOT_FAULT` | 로봇의 실행기·Nav2·구동 게이트가 2초 넘게 응답하지 않음 | 같은 역할의 예비로 바꾸면 풀린다. 바꿀 수 없으면(물품 보유, 통로 안 등) `SUBSTITUTION_REFUSED`로 실패([fleet.md](fleet.md)) |
 
 ## 2. 실패 사건과 후속 작업

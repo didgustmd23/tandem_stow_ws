@@ -55,6 +55,7 @@ uint16 ERROR_UNAVAILABLE = 11        # 필요한 하위 기능(구동 게이트�
 uint16 ERROR_ASSIGNMENT_INVALID = 12 # 작업 관리가 이 실행의 배정을 유효하다고 확인하지 않았다(시작 전) 또는 실행 중 권한을 잃어 중단시켰다
 uint16 ERROR_DUPLICATE_REQUEST = 13  # 같은 execution_id가 실행 중이거나, 같은 ID에 다른 인자가 왔다
 uint16 ERROR_UNCERTAIN = 14          # 결과를 확정할 수 없다(실행기가 실행 도중 다시 떴다 등). 물리 동작이 있었을 수 있다
+uint16 ERROR_TIME_INVALID = 15       # 시간 유효성(/fleet/time_validity)이 무효이거나 끊겨 새 실행(조작·잠금 해제)을 시작하지 않았다
 
 uint8 status
 uint16 error_code

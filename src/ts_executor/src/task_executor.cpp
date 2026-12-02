@@ -26,6 +26,8 @@
 //   - 조작 lease: 조작 서버가 첫 물리 동작 전에 받고 실행 중 갱신한다(/<robot>/executor/lease). 기한은 상한과 남은
 //     작업 관리 권한 중 짧은 쪽이다. 철회는 /<robot>/executor/lease/revoke로 알리고 조작 취소를 함께 보낸다
 //   - require_assignment:=false(시험 하네스가 작업 관리 없이 실행기를 직접 부를 때만)면 배정 확인을 하지 않는다
+#include <time.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -54,6 +56,7 @@
 #include <ts_interfaces/action/manipulate_object.hpp>
 #include <ts_interfaces/msg/actuation_state.hpp>
 #include <ts_interfaces/msg/execution_lease_revoke.hpp>
+#include <ts_interfaces/msg/time_validity.hpp>
 #include <ts_interfaces/msg/load_state.hpp>
 #include <ts_interfaces/srv/check_assignment.hpp>
 #include <ts_interfaces/srv/execution_lease.hpp>
@@ -64,6 +67,7 @@ using ts_interfaces::action::ExecuteLocalTask;
 using ts_interfaces::action::ManipulateObject;
 using ts_interfaces::msg::ActuationState;
 using ts_interfaces::msg::ExecutionLeaseRevoke;
+using ts_interfaces::msg::TimeValidity;
 using ts_interfaces::msg::LoadState;
 using ts_interfaces::srv::CheckAssignment;
 using ts_interfaces::srv::ExecutionLease;
@@ -80,9 +84,12 @@ const char * const HANDOVER = "handover";
 const char * const PROTECTION_LOAD = "protection:load";
 enum class Seen {INVALID, EMPTY, IN_AREA, OUT_OF_AREA};
 
+// 감독용 단조 시계(CLOCK_BOOTTIME): 절전 시간도 센다(설계 6절). 이름은 예전 그대로 둔다
 double steadyNow()
 {
-  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  timespec ts{};
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
 
 std::string randomHex(size_t n)
@@ -137,6 +144,11 @@ public:
     require_assignment_ = declare_parameter<bool>("require_assignment", true);
     assignment_period_ = declare_parameter<double>("assignment_period", 1.0);   // 조작 중 배정 확인 주기(s)
     lease_cap_ = declare_parameter<double>("lease_cap", 2.0);                   // lease 한 번의 상한(s)
+    // 시간 유효성(설계 7.6절 "A 실행 계층은 만료·이상 상태에서 새 실행 권한을 제한한다"): /fleet/time_validity가 VALID가
+    // 아니거나 time_validity_timeout초 넘게 끊기면 새 조작·잠금 해제와 첫 lease를 주지 않는다. 진행 중 조작의 lease 갱신은
+    // 막지 않는다(조작 서버는 단계 사이에서만 멈춘다). 잠금 걸기와 적재 확인은 안전을 높이거나 관측뿐이라 받는다
+    require_time_ = declare_parameter<bool>("require_time_validity", true);
+    time_timeout_ = declare_parameter<double>("time_validity_timeout", 3.0);
     {
       const char * ws = std::getenv("TS_WS");
       std::string def = std::string(ws ? ws : ".") + "/log/executor_" + robot_id_ + "_ledger.json";
@@ -160,6 +172,13 @@ public:
     group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     rclcpp::SubscriptionOptions opts;
     opts.callback_group = group_;
+    time_sub_ = create_subscription<TimeValidity>(
+      "/fleet/time_validity", 10, [this](TimeValidity::ConstSharedPtr m) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        time_state_ = m->state;
+        time_detail_ = m->detail;
+        time_at_ = steadyNow();
+      }, opts);
     own_state_sub_ = create_subscription<ActuationState>(
       "actuation_state", 10, [this](ActuationState::ConstSharedPtr m) {onState(robot_id_, *m);}, opts);
     lock_client_ = create_client<SetDriveLock>("set_drive_lock", rclcpp::ServicesQoS(), group_);
@@ -381,6 +400,20 @@ private:
     return auth_deadline_ - steadyNow();
   }
 
+  // 시간이 무효인 이유(유효하면 빈 문자열)
+  std::string timeInvalid()
+  {
+    if (!require_time_) {return "";}
+    std::lock_guard<std::mutex> guard(mutex_);
+    const double age = steadyNow() - time_at_;
+    if (time_at_ < 0.0) {return "시간 유효성을 받지 못했다(시계 감시 없음)";}
+    if (age > time_timeout_) {return "시간 유효성이 " + std::to_string(static_cast<int>(age)) + "초 끊겼다";}
+    if (time_state_ != TimeValidity::STATE_VALID) {
+      return "시간 유효성 무효(상태 " + std::to_string(time_state_) + ": " + time_detail_ + ")";
+    }
+    return "";
+  }
+
   // ── 조작 lease(조작 서버) ──────────────────────────────────────────────
   void onLease(const ExecutionLease::Request & req, ExecutionLease::Response & res)
   {
@@ -397,6 +430,8 @@ private:
       res.reason = "GOAL_MISMATCH";
     } else if (left <= 0.0) {
       res.reason = "ASSIGNMENT_INVALID";
+    } else if (req.kind == ExecutionLease::Request::KIND_FIRST && !timeInvalid().empty()) {
+      res.reason = "TIME_INVALID";                       // 새 실행 권한을 주지 않는다(설계 7.6절)
     } else if (req.kind == ExecutionLease::Request::KIND_FIRST) {
       if (active_->generation > 0) {
         // 이미 이 Goal에 lease를 준 적이 있다(응답 유실 뒤 재동기화). 그 세대로 물리 동작이 나갔는지 확인할 수단이
@@ -515,6 +550,25 @@ private:
       return false;
     }
     return true;
+  }
+
+  // 시간 무효 중의 조건 판정: 받은 구동 상태가 분명히 조건을 어기는가(인계 잠금이 풀렸거나 움직이고 있다).
+  // 상태가 오래됐거나 정지 여부가 UNKNOWN인 것은 어긴 것으로 보지 않는다(시계가 멈추면 표본도 멈춘다)
+  bool brokenWhileTimeInvalid(const std::string & robot, std::string & why)
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    auto it = states_.find(robot);
+    if (it == states_.end()) {return false;}
+    const ActuationState & s = it->second.msg;
+    if (std::find(s.lock_holders.begin(), s.lock_holders.end(), HANDOVER) == s.lock_holders.end()) {
+      why = robot + "의 구동이 인계 잠금 상태가 아니다";
+      return true;
+    }
+    if (s.motion == ActuationState::MOTION_MOVING) {
+      why = robot + "가 움직이고 있다";
+      return true;
+    }
+    return false;
   }
 
   bool setLock(const std::string & holder, bool locked)
@@ -641,6 +695,15 @@ private:
     if (!busy_.compare_exchange_strong(expected, true)) {
       finish(handle, result, Result::STATUS_REJECTED, Result::ERROR_BUSY, "다른 로컬 작업을 실행 중이다");
       return;
+    }
+    // 시간 유효성: 조작과 잠금 해제(물리 동작을 여는 것)는 시간이 유효할 때만 시작한다
+    if (goal->kind == ExecuteLocalTask::Goal::KIND_MANIPULATE || goal->kind == ExecuteLocalTask::Goal::KIND_UNLOCK) {
+      const std::string bad = timeInvalid();
+      if (!bad.empty()) {
+        finish(handle, result, Result::STATUS_REJECTED, Result::ERROR_TIME_INVALID, bad + " — 시작하지 않았다");
+        busy_ = false;
+        return;
+      }
     }
     // 배정 유효성: 물리 동작 전에 작업 관리에 확인한다
     std::string why;
@@ -811,6 +874,19 @@ private:
         canceled = true;
         revokeLease("작업 관리의 취소 요청");
         manip_client_->async_cancel_goal(manip);
+      } else if (!timeInvalid().empty()) {
+        // 시간 무효(시뮬레이션 일시정지 등): 오도메트리가 멈춰 구동 상태가 UNKNOWN·오래됨이 된다. 그것만으로 조작을 끊지 않는다
+        // (모든 구동 게이트가 시간 무효 동안 주행을 막는다). 받은 상태가 분명히 조건을 어길 때만 끊는다
+        if (brokenWhileTimeInvalid(robot_id_, why) ||
+          (!goal->partner_robot_id.empty() && brokenWhileTimeInvalid(goal->partner_robot_id, why)))
+        {
+          tripped = true;
+          code = Result::ERROR_INTERLOCK_TRIPPED;
+          RCLCPP_ERROR(get_logger(), "[%s] 실행 조건이 깨졌다(시간 무효 중): %s — 조작을 중단시킨다", goal->task_id.c_str(),
+            why.c_str());
+          revokeLease(why);
+          manip_client_->async_cancel_goal(manip);
+        }
       } else if (!ready(robot_id_, why, code) ||
         (!goal->partner_robot_id.empty() && !ready(goal->partner_robot_id, why, code)))
       {
@@ -1006,6 +1082,11 @@ private:
   std::atomic<uint64_t> assign_seq_{0};
   std::optional<ActiveManip> active_;
   std::map<std::string, ExecutionLease::Response> lease_cache_;
+  bool require_time_{true};
+  double time_timeout_{3.0}, time_at_{-1.0};
+  uint8_t time_state_{TimeValidity::STATE_UNKNOWN};
+  std::string time_detail_;
+  rclcpp::Subscription<TimeValidity>::SharedPtr time_sub_;
   rclcpp::Client<CheckAssignment>::SharedPtr assign_client_;
   rclcpp::Service<QueryExecution>::SharedPtr query_srv_;
   rclcpp::Service<ExecutionLease>::SharedPtr lease_srv_;

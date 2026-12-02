@@ -8,6 +8,7 @@
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>ts_interfaces</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
 

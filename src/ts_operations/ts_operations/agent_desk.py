@@ -35,6 +35,7 @@ from ts_interfaces.msg import (AgentDecision, AgentPlan, AgentProposal, AgentRec
                                GroupTask, LoadState, SlotState)
 from ts_operations.plan_validator import SCHEMA_VERSION, destinations_of, rule_plan, validate
 from ts_operations.proposal_validator import ACTIONS, HoldBudget, validate_proposal
+from ts_operations.time_gate import boottime
 
 MODES = {'OFF': FleetSnapshot.MODE_OFF, 'ADVISORY': FleetSnapshot.MODE_ADVISORY, 'ASSISTED': FleetSnapshot.MODE_ASSISTED}
 CENTRAL = 'agent_central'                      # 전체 계획을 낼 수 있는 Agent. 로봇별 Agent는 팀 구성에서 등록한다(agent_<robot_id>)
@@ -98,7 +99,7 @@ class AgentDesk:
 
     # ── 로봇별 관측 ─────────────────────────────────────────────────────
     def on_candidates(self, robot, msg):
-        self.candidates[robot] = (json.loads(json.dumps(message_to_ordereddict(msg))), time.monotonic())
+        self.candidates[robot] = (json.loads(json.dumps(message_to_ordereddict(msg))), boottime())
 
     def on_load(self, robot, msg):
         load = json.loads(json.dumps(message_to_ordereddict(msg)))
@@ -136,7 +137,7 @@ class AgentDesk:
         if p is None or p['robot'] != robot:
             return None, 'NO_OPINION'
         held = self.candidates.get(robot)
-        if not held or not held[0]['valid'] or time.monotonic() - held[1] > CANDIDATE_MAX_AGE:
+        if not held or not held[0]['valid'] or boottime() - held[1] > CANDIDATE_MAX_AGE:
             return None, 'NO_CURRENT_CANDIDATE_SET'
         if (held[0]['candidate_set_id'], int(held[0]['scene_revision'])) != (p['candidate_set_id'], p['scene_revision']):
             return None, 'CANDIDATE_SET_CHANGED'
@@ -154,7 +155,7 @@ class AgentDesk:
                       missing_sources=[m for m in snapshot['missing_sources'] if m.startswith(f'{robot}/')])
         held = self.candidates.get(robot)
         if agent['role'] == 'MANIPULATOR':
-            if held and held[0]['valid'] and time.monotonic() - held[1] <= CANDIDATE_MAX_AGE:
+            if held and held[0]['valid'] and boottime() - held[1] <= CANDIDATE_MAX_AGE:
                 scoped['candidate_sets'] = [dict(held[0], object_id=self.candidate_object(robot, team, held[0], held[1]))]
             else:
                 scoped['missing_sources'].append(f'{robot}/grasp_candidates')
@@ -268,9 +269,13 @@ class AgentDesk:
     def gate(self, agent, msg):
         """계획·제안이 내용 검증으로 넘어가도 되는가. 되면 ('', ''), 아니면 (사유 코드, 구체 사유)."""
         r = self.receivers[agent]
-        now = time.monotonic()
+        now = boottime()
         if r['state'] != AgentReceiveState.ACTIVE:
             return 'RECEIVER_NOT_ACTIVE', ''
+        late = self.node.time_invalid()
+        if late:
+            # 시간이 무효인 동안 온 계획·제안은 받지 않는다(설계 E-16: 단조 시계 기한·상태 revision으로 거절, 만료 상태의 재개 없음)
+            return 'TIME_INVALID', late
         if msg.sender_agent_id != agent or not msg.agent_session_id:
             return 'AUTH_FAILED', f'SENDER:{msg.sender_agent_id}'
         if msg.agent_receive_generation != r['generation']:
@@ -331,7 +336,7 @@ class AgentDesk:
             self.preferences[msg.task_id] = dict(
                 agent=agent_id, robot=agent['robot_id'], proposal_id=msg.proposal_id,
                 candidate_set_id=msg.candidate.candidate_set_id, candidate_id=msg.candidate.candidate_id,
-                scene_revision=int(msg.candidate.scene_revision), received=time.monotonic())
+                scene_revision=int(msg.candidate.scene_revision), received=boottime())
         log = self.node.get_logger()
         if ok:
             what = (f'{msg.candidate.candidate_id}' + ('' if fields.get('same_as_default') else f' (기본은 {fields.get("default_candidate")})')

@@ -25,6 +25,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/PostActionRelease.srv"
   "msg/SupervisedProcess.msg"
   "msg/SupervisorStatus.msg"
+  "msg/TimeValidity.msg"
   "msg/HoldStatus.msg"
   "msg/HoldStatusList.msg"
   "msg/FailureEvent.msg"

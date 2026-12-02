@@ -13,4 +13,4 @@ uint32 lease_generation          # RENEW: 갖고 있는 세대
 bool granted
 uint32 lease_generation
 float32 lease_s
-string reason                    # 거절 사유(NO_ACTIVE_GOAL, GOAL_MISMATCH, ASSIGNMENT_INVALID, LEASE_REVOKED, LEASE_RESYNC_UNCERTAIN 등)
+string reason                    # 거절 사유(NO_ACTIVE_GOAL, GOAL_MISMATCH, ASSIGNMENT_INVALID, LEASE_REVOKED, LEASE_RESYNC_UNCERTAIN, TIME_INVALID 등)

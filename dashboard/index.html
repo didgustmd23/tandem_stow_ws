@@ -1137,9 +1137,14 @@ function renderUI() {
   const slots = Object.values(layout.teams).reduce((n, team) => n + team.slots.length * SHELF_LATERAL.length, 0);
   const failed = count("FAILED"), blocked = state.corridors.filter(c => c.state === "BLOCKED_UNKNOWN").length;
   const safeStop = state.mode && state.mode.safe_stop, activeHolds = (state.holds || []).filter(h => ["HOLD_PENDING", "HELD", "RECHECK"].includes(h.state)).length;
-  $("#sys").textContent = safeStop ? "전체 정지" : failed || blocked ? "확인 필요" : activeHolds ? `보류 ${activeHolds}건` : "정상 운영";
-  $("#sysDot").style.background = safeStop || failed || blocked ? "var(--bad)" : activeHolds ? "var(--warn)" : "var(--ok)";
-  $("#clock").textContent = "시뮬레이션 " + mmss(state.sim_time);
+  // 시간 유효성(설계 7.6절): VALID가 아니거나 끊기면 새 실행이 막혀 있다(보류 TIME_INVALID)
+  const tv = state.time_validity, TV_NAMES = {UNKNOWN: "시간 판정 중", PAUSED: "시간 정지", REVERSED: "시간 역행", RTF_OUT_OF_RANGE: "실시간 배율 이탈"};
+  const timeBad = !tv || tv.stale || tv.state !== "VALID";
+  const timeText = !tv ? "시간 유효성 없음" : tv.stale ? "시간 유효성 끊김" : TV_NAMES[tv.state] || tv.state;
+  $("#sys").textContent = safeStop ? "전체 정지" : timeBad ? timeText : failed || blocked ? "확인 필요" : activeHolds ? `보류 ${activeHolds}건` : "정상 운영";
+  $("#sysDot").style.background = safeStop || failed || blocked ? "var(--bad)" : timeBad || activeHolds ? "var(--warn)" : "var(--ok)";
+  $("#clock").textContent = "시뮬레이션 " + mmss(state.sim_time) + (tv && !tv.stale && tv.rtf >= 0 ? ` · RTF ${tv.rtf.toFixed(2)}` : "");
+  $("#clock").parentElement.title = tv ? `시간 유효성 ${tv.state}${tv.stale ? "(끊김)" : ""}: ${tv.detail}` : "시간 유효성을 받지 못했다(시계 감시 없음)";
   $("#kpis").innerHTML = [["대기", count("QUEUED"), "입고됐고 아직 싣지 않음"], ["진행", count("ASSIGNED") + count("RUNNING"), "배정 · 싣기 · 운송 · 내려놓기"],
     ["완료", count("COMPLETED"), "선반에 놓인 것이 확인됨"], ["실패", failed, failed ? "사람이 확인해야 한다" : "없음"], ["선반 재고", count("COMPLETED"), `자리 ${slots}곳 중`]]
     .map(([h, v, s]) => `<div class="card kpi"><h4>${h}</h4><div class="v">${v}<small>${h === "선반 재고" ? "/ " + slots : "건"}</small></div><div class="s">${s}</div></div>`).join("");
@@ -1224,8 +1229,11 @@ function renderList() {
       : e.kind === "team_restart" ? `팀 ${e.team} 운송 루프 다시 띄움(사후 조치 뒤, 새 입고만 받음)`
       : e.kind === "fleet_reinstate" ? `${e.robot} 고장 → 예비(사후 조치) · 사유: ${e.reason}`
       : e.kind === "safe_stop" ? (e.phase === "enter" ? `전체 정지: ${e.reason}` : e.phase === "release" ? `전체 정지 해제(사후 조치) · 사유: ${e.reason}` : `전체 정지 ${e.phase}`)
+      : e.kind === "time_validity" ? (e.valid ? `시간 다시 유효: ${e.detail}` : `시간 무효: ${e.detail} — 새 단계를 막는다`)
+      : e.kind === "time_rejected" ? `${e.robot} ${e.kind_name || e.kind} 시작 거절(시간 무효) — 시간이 돌아오면 다시 보낸다`
       : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;
-    const POST_PILL = {post_action: e.accepted ? ["사후 조치", "ok"] : ["사후 조치", "warn"], team_restart: ["팀 재기동", "ok"], fleet_reinstate: ["예비 복귀", "ok"]};
+    const POST_PILL = {post_action: e.accepted ? ["사후 조치", "ok"] : ["사후 조치", "warn"], team_restart: ["팀 재기동", "ok"], fleet_reinstate: ["예비 복귀", "ok"],
+                       time_validity: e.valid ? ["시간 유효", "ok"] : ["시간 무효", "warn"], time_rejected: ["시간 무효", "warn"]};
     const [pl, pc] = POST_PILL[e.kind] || [e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) || (e.kind === "safe_stop" && e.phase === "enter") ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute"];
     return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(pl, pc)}</div>`; }).join("");
   $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;
