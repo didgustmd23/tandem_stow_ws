@@ -61,7 +61,7 @@ from ts_operations import urdf_visuals
 from ts_interfaces.msg import (AgentReasoningState, AgentReceiveState, CorridorState, CorridorStateList, FailureEventList,
                                FleetRobotList, GroupTask, GroupTaskList, HoldStatus, HoldStatusList, OperationMode,
                                SupervisedProcess,
-                               SupervisorStatus)
+                               SupervisorStatus, TimeValidity)
 
 TASK_STATES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSIGNED', GroupTask.STATE_RUNNING: 'RUNNING',
                GroupTask.STATE_COMPLETED: 'COMPLETED', GroupTask.STATE_FAILED: 'FAILED', GroupTask.STATE_CANCELED: 'CANCELED',
@@ -140,6 +140,9 @@ class DashboardBridge(Node):
         self.create_subscription(HoldStatusList, '/fleet/holds', self.on_holds, latched)
         self.create_subscription(FailureEventList, '/fleet/failures/history', self.on_failures, latched)
         self.create_subscription(OperationMode, '/fleet/mode', self.on_mode, latched)
+        # 시간 유효성(설계 7.6절, ts_supervisor/time_monitor): 화면에 상태·RTF를 보인다. 3초 넘게 없으면 끊김으로 보인다
+        self.time_validity = None
+        self.create_subscription(TimeValidity, '/fleet/time_validity', self.on_time_validity, 10)
         for team_id, team in self.layout['teams'].items():
             for role, robot in (('manipulator', team['manipulator']), ('transport', team['transport'])):
                 self.robots[robot] = dict(team=team_id, role=role, home=team['home'][robot], amcl=None, odom_at_amcl=None, odom=None,
@@ -242,6 +245,12 @@ class DashboardBridge(Node):
         with self.lock:
             self.mode = dict(agent_mode=msg.agent_mode, safe_stop=msg.system_state == OperationMode.SYSTEM_SAFE_STOP,
                              reason=msg.safe_stop_reason)
+
+    def on_time_validity(self, msg):
+        names = {0: 'UNKNOWN', 1: 'VALID', 2: 'PAUSED', 3: 'REVERSED', 4: 'RTF_OUT_OF_RANGE'}
+        with self.lock:
+            self.time_validity = dict(state=names.get(msg.state, str(msg.state)), rtf=round(float(msg.rtf), 2),
+                                      detail=msg.detail, at=time.monotonic())
 
     def on_odom(self, robot, msg):
         p = msg.pose.pose
@@ -691,6 +700,10 @@ class DashboardBridge(Node):
                 supervisor = dict({k: v for k, v in self.supervisor.items() if k != 'at'},
                                   stale=time.monotonic() - self.supervisor['at'] > 5.0)
             now = time.monotonic()
+            clock = None
+            if self.time_validity:
+                clock = dict({k: v for k, v in self.time_validity.items() if k != 'at'},
+                             stale=now - self.time_validity['at'] > 3.0)
             plans = {r: pts for r, (at, pts) in self.plans.items() if now - at <= PLAN_STALE_S and len(pts) >= 2}
         events, agent_log = [], []
         try:                                   # 기록 파일: 마지막 80줄, Agent 기록은 전부에서 마지막 60건
@@ -704,7 +717,7 @@ class DashboardBridge(Node):
             pass
         return dict(sim_time=round(self.get_clock().now().nanoseconds / 1e9, 1), tasks=tasks, corridors=corridors,
                     robots=robots, events=events, agents=agents, agent_log=agent_log[-60:], holds=holds, failures=failures,
-                    mode=mode, plans=plans, supervisor=supervisor)
+                    mode=mode, plans=plans, supervisor=supervisor, time_validity=clock)
 
     # ── HTTP ────────────────────────────────────────────────────────────
     def handler(self):

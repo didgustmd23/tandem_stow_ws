@@ -7,7 +7,7 @@
                 복구 미지원(terminal_cause) 또는 예산 소진 → FAILED_ISOLATED
   RELEASED / FAILED_ISOLATED  끝. 어느 쪽도 구동·인계·통로 잠금을 푸는 명령이 아니다
 
-FAILED_ISOLATED의 영향 범위(로봇, 입고 지점, 물체)는 격리된 채 남는다. 다시 띄울 때까지 자동으로 풀리지 않는다(사후 조치 절차는 아직 없다).
+FAILED_ISOLATED의 영향 범위(로봇, 입고 지점, 물체)는 격리된 채 남는다. 자동으로 풀리지 않는다(운영자 사후 조치로만, post_action.py).
 """
 PENDING, HELD, RECHECK, RELEASED, FAILED = 1, 2, 3, 4, 5        # ts_interfaces/HoldStatus의 STATE_*와 같다
 STOP_UNKNOWN, STOP_CONFIRMED, STOP_NOT_CONFIRMED = 0, 1, 2

@@ -18,5 +18,6 @@ setup(
     license='Apache-2.0',
     entry_points={'console_scripts': ['supervisor = ts_supervisor.supervisor:main',
                                       'service_wrapper = ts_supervisor.service_wrapper:main',
-                                      'init_ledger = ts_supervisor.restart_ledger:init_main']},
+                                      'init_ledger = ts_supervisor.restart_ledger:init_main',
+                                      'time_monitor = ts_supervisor.time_monitor:main']},
 )

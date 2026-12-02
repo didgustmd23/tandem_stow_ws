@@ -218,6 +218,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_REQUIRE_ASSIGNMENT` | `false`면 실행기가 실행 ID와 작업 관리의 배정 확인을 요구하지 않는다. 실행기를 직접 부르는 `demo_executor.sh`만 끈다. 운용에서는 켠다([docs/lease.md](docs/lease.md)) | `true` |
 | `TS_REQUIRE_LEASE` | `false`면 조작 서버가 실행 ID와 실행기의 lease를 요구하지 않는다. 조작 서버를 직접 부르는 시연(`demo_pick.sh` 등)이 끈다. 운용에서는 켠다 | `true` |
 | `TS_CLOCK_HZ` | 시뮬레이션 시각(`/clock`)을 내는 최대 횟수(초당). 가제보는 물리 한 걸음마다(초당 약 280번) 시각을 내는데, 시뮬레이션 시각을 쓰는 노드 100여 개가 그때마다 깨어나 CPU를 크게 썼다. `clock_throttle`이 이 횟수까지만 낸다. `0`이면 줄이지 않는다 | `100` |
+| `TS_RTF_MIN`·`TS_RTF_MAX` | 시간 유효성의 허용 RTF. 벗어나면 새 실행을 막고 팀을 보류한다([docs/time.md](docs/time.md)) | `0.5`·`1.5` |
 | `TS_ARM_SPEED` | 팔의 속도·가속도 배율(MoveIt 최대값 대비). 실물에서는 낮춰 시작한다 | `0.5` |
 | `TS_INJECT_LOST_RESPONSES` | 시험용. N을 주면 `demo_ops.sh`의 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(실행 ID 조회로 이어 가는지 본다) | `0` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
@@ -255,6 +256,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `set_rear_lidar.py on\|off\|status` | 후방 라이다를 켜고 끈다 |
 | `trace_gz_gdb.sh` | Gazebo 서버가 메모리를 늘리는 호출 경로를 GDB로 모은다 |
 | `check_*.py` | 각 기능의 점검 스크립트 (시연 스크립트가 호출) |
+| `ros2 run ts_supervisor time_monitor` | 시계 감시: sim time 정지·역행·RTF 이탈을 `/fleet/time_validity`로 낸다(`sim_fleet.sh`가 띄운다, [docs/time.md](docs/time.md)) |
 | `post_action.py list\|failure\|corridor\|safe-stop\|robot` | 운영자 사후 조치: 실패 사건의 격리, 막힌 통로, 전체 정지, 고장 로봇을 실제 상태 대조 뒤 하나씩 푼다 (사유 필수, [docs/holds.md](docs/holds.md)의 5절) |
 | `inbound_feeder.py` | 입고 장치 모의: 컨베이어로 상자를 작업대에 보내고 `/inbound/<지점>/occupied`(작업대 점유)를 1초마다 낸다. `--wait 초`면 첫 상자를 늦춘다 |
 | `setup_venv.sh [--train]` | ML 라이브러리용 가상환경(`.venv`)을 만든다. `--train`이면 YOLO 학습용(`.venv-train`)도 |

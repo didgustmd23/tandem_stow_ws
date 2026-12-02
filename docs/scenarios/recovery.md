@@ -59,19 +59,28 @@ sequenceDiagram
   Note over D: 예산은 물품 ID로 이어받는다(초기화 없음)
 ```
 
-## E-16 — sim time 정지·역행 (미구현)
+## E-16 — sim time 정지·역행·RTF 이탈 (통과)
 
-시간 유효성 감시(설계 7.6절)가 없다. 아래는 설계가 기대하는 흐름이다.
+운송 중 가제보 일시정지 20초와 물리 배율 0.3 20초를 넣은 운송 2상자가 통과했다(2026-12-02). 역행은 가짜 `/clock`으로 시험했다. 자세한 것은 [../time.md](../time.md). 실행 직전 상태 revision 재검사는 없다.
 
 ```mermaid
 sequenceDiagram
   participant G as 가제보 /clock
+  participant M as 시계 감시
   participant D as 작업 관리
+  participant A as 실행기·구동 게이트
   participant E as Agent
-  G--xD: 시각 정지·역행·RTF 이탈
-  D->>D: 단조 시계로 감지, 새 실행 차단
-  E->>D: 늦게 온 제안
-  D-->>E: 거절(기한·revision)
+  G--xM: 정지·역행·RTF 이탈
+  M->>D: TimeValidity(PAUSED 등), 1초마다
+  M->>A: TimeValidity
+  A->>A: 주행 차단(time), 새 조작·잠금 해제·첫 lease 거절
+  D->>D: 보류 TIME_INVALID, 새 단계 막음
+  E->>D: 무효 중 계획·제안
+  D-->>E: 거절(TIME_INVALID)
+  G->>M: 다시 진행
+  M->>M: 측정 창 5초를 새로 채움(UNKNOWN)
+  M->>D: VALID
+  D->>D: 구동 상태·적재 판정을 새로 받은 뒤 RELEASED
 ```
 
 ## E-17 — 같은 시도의 재전송 (통과)

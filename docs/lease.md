@@ -33,6 +33,8 @@ Action 필드: `ExecuteLocalTask` goal에 `assignment_generation`, 결과 코드
 
 매개변수: `require_assignment`(기본 `true`), `assignment_period`(1.0초), `lease_cap`(2.0초), `ledger`(원장 경로).
 
+시간 유효성이 무효이거나 끊기면 새 조작·잠금 해제를 `ERROR_TIME_INVALID`로 시작하지 않고, 첫 lease를 `TIME_INVALID`로 거절한다. 진행 중 조작의 갱신은 막지 않는다([time.md](time.md)).
+
 ## 3. 조작 서버(C)
 
 - 실행 ID가 없으면 goal을 받지 않는다(`require_lease`가 켜져 있을 때). 같은 ID가 실행 중이거나 인자가 다르면 받지 않는다. 끝난 ID면 움직이지 않고 기록된 결과를 돌려준다.

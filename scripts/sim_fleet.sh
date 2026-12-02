@@ -77,6 +77,11 @@ else
   ros2 run ts_executor clock_throttle --ros-args -p rate_hz:="${TS_CLOCK_HZ:-100}" > "$TS_WS/log/clock_throttle.log" 2>&1 &
   PIDS+=($!)
 fi
+# 시계 감시(설계 7.6절, A 공용 감독기의 몫): /clock의 정지·역행·RTF 이탈을 /fleet/time_validity로 낸다. 작업 관리·실행기·
+# 구동 게이트는 이것이 VALID가 아니거나 끊기면 새 실행을 막는다(없으면 무효로 본다). 허용 RTF는 TS_RTF_MIN~TS_RTF_MAX(0.5~1.5)
+ros2 run ts_supervisor time_monitor --ros-args -p rtf_min:="${TS_RTF_MIN:-0.5}" -p rtf_max:="${TS_RTF_MAX:-1.5}" \
+  > "$TS_WS/log/time_monitor.log" 2>&1 &
+PIDS+=($!)
 sleep 6
 for r in "${ROBOTS[@]}"; do
   # 시작 위치는 배치 파일의 home 값. 환경 변수 TS_POSE_<robot_id>="x y yaw" 로 바꿀 수 있다

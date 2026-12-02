@@ -10,10 +10,16 @@
 //      정지 기준 아래로 일정 시간 유지돼야 STOPPED로 낸다. 오도메트리가 오래되면 UNKNOWN이다.
 //   3. 명령 끊김 감시: 주행 명령이 끊기면(보내던 쪽이 죽음) 0을 내보내 차체를 세운다.
 //   4. 속도 상한: 상한을 넘는 명령은 잘라 낸다.
+//   5. 시간 유효성(설계 7.6절, 계약 4절 "시뮬레이션 시간이 무효이면 drive_allowed false"): /fleet/time_validity가 VALID가
+//      아니거나 3초 넘게 끊기면 잠금과 같이 주행 명령을 막는다(구동 상태의 잠금 주체에 "time"으로 보인다).
+//      시계 감시가 없어도 정상으로 추정하지 않는다. 실제 정지(STOPPED) 보고는 그대로 한다.
+//   기한은 CLOCK_BOOTTIME(절전 시간 포함)으로 잰다(설계 6절).
 //
 // 이 프로젝트의 주행 명령 발행자(Nav2의 충돌 감시 출력, 정밀 정차 서버)는 모두 cmd_vel_request로 낸다.
 // cmd_vel에 직접 쓰는 것은 이 노드뿐이다. 다만 사람이 cmd_vel에 직접 쓰는 것까지 막지는 못한다
 // (차체 쪽 twist_mux가 표준 부품이라 그 안에 넣지 않았다).
+#include <time.h>
+
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -28,10 +34,12 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <ts_interfaces/msg/actuation_state.hpp>
+#include <ts_interfaces/msg/time_validity.hpp>
 #include <ts_interfaces/srv/set_drive_lock.hpp>
 
 using geometry_msgs::msg::TwistStamped;
 using ts_interfaces::msg::ActuationState;
+using ts_interfaces::msg::TimeValidity;
 using ts_interfaces::srv::SetDriveLock;
 
 class DriveGate : public rclcpp::Node
@@ -82,6 +90,14 @@ public:
       "cmd_vel_request", 10, [this](TwistStamped::ConstSharedPtr msg) {onRequest(*msg);});
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       "platform/odom/filtered", rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {onOdom(*msg);});
+    require_time_ = declare_parameter<bool>("require_time_validity", true);
+    time_timeout_ = declare_parameter<double>("time_validity_timeout", 3.0);
+    time_sub_ = create_subscription<TimeValidity>(
+      "/fleet/time_validity", 10, [this](TimeValidity::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        time_state_ = msg->state;
+        time_at_ = nowSec();
+      });
     lock_srv_ = create_service<SetDriveLock>(
       "set_drive_lock",
       [this](const std::shared_ptr<SetDriveLock::Request> req, std::shared_ptr<SetDriveLock::Response> res) {onLock(*req, *res);});
@@ -91,7 +107,19 @@ public:
   }
 
 private:
-  double nowSec() {return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+  // 감독용 단조 시계(CLOCK_BOOTTIME): 절전 시간도 센다(설계 6절)
+  static double nowSec()
+  {
+    timespec ts{};
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+  }
+
+  // 시간 유효성이 무효인가(mutex_를 쥔 채 부른다)
+  bool timeBlocked(double now) const
+  {
+    return require_time_ && (time_state_ != TimeValidity::STATE_VALID || now - time_at_ > time_timeout_);
+  }
 
   void onLock(const SetDriveLock::Request & req, SetDriveLock::Response & res)
   {
@@ -122,12 +150,13 @@ private:
     std::lock_guard<std::mutex> guard(mutex_);
     last_input_ = nowSec();
     bool nonzero = std::abs(msg.twist.linear.x) > 1e-4 || std::abs(msg.twist.angular.z) > 1e-4;
-    if (!holders_.empty()) {
+    const bool time_blocked = timeBlocked(last_input_);
+    if (!holders_.empty() || time_blocked) {
       if (nonzero) {
         ++blocked_;
         RCLCPP_WARN_THROTTLE(
-          get_logger(), *get_clock(), 5000, "구동이 잠겨 있어 주행 명령을 차단한다 (누적 %u건, 잠금: %s)", blocked_,
-          holders_.begin()->c_str());
+          get_logger(), steady_, 5000, "구동이 잠겨 있어 주행 명령을 차단한다 (누적 %u건, 잠금: %s)", blocked_,
+          holders_.empty() ? "time(시간 유효성 무효)" : holders_.begin()->c_str());
       }
       return;                                  // 0은 타이머가 계속 내보낸다
     }
@@ -220,11 +249,21 @@ private:
       publishZero();
       passing_ = false;
     }
+    const bool time_blocked = timeBlocked(now_s);
+    if (time_blocked != time_blocked_) {
+      time_blocked_ = time_blocked;
+      if (time_blocked) {
+        RCLCPP_WARN(get_logger(), "시간 유효성 무효(상태 %u, %.1f초 전 수신): 주행 명령을 막는다", time_state_,
+          time_at_ > 0.0 ? now_s - time_at_ : -1.0);
+      } else {
+        RCLCPP_INFO(get_logger(), "시간 유효성 VALID: 주행 명령 차단을 푼다");
+      }
+    }
     while (!delayed_.empty() && delayed_.front().first <= now_s) {
-      if (holders_.empty()) {out_pub_->publish(delayed_.front().second);}   // 잠겼으면 밀린 명령도 버린다
+      if (holders_.empty() && !time_blocked) {out_pub_->publish(delayed_.front().second);}   // 잠겼으면 밀린 명령도 버린다
       delayed_.pop_front();
     }
-    if (!holders_.empty()) {
+    if (!holders_.empty() || time_blocked) {
       publishZero();                           // 잠겨 있는 동안 계속 0을 낸다
       passing_ = false;
     } else if (passing_ && now_s - last_input_ > input_timeout_) {
@@ -242,11 +281,12 @@ private:
     } else if (stopped_) {
       state.motion = ActuationState::MOTION_STOPPED;
     } else {
-      state.motion = holders_.empty() ? ActuationState::MOTION_MOVING : ActuationState::MOTION_STOPPING;
+      state.motion = holders_.empty() && !time_blocked ? ActuationState::MOTION_MOVING : ActuationState::MOTION_STOPPING;
     }
-    state.drive_locked = !holders_.empty() || tampered_;
+    state.drive_locked = !holders_.empty() || tampered_ || time_blocked;
     state.lock_holders.assign(holders_.begin(), holders_.end());
     if (tampered_) {state.lock_holders.push_back("tamper");}
+    if (time_blocked) {state.lock_holders.push_back("time");}
     state.linear_speed_mps = static_cast<float>(linear_);
     state.angular_speed_radps = static_cast<float>(angular_);
     state.blocked_command_count = blocked_;
@@ -261,6 +301,11 @@ private:
   std::deque<std::pair<double, TwistStamped>> delayed_;
   double last_input_{0.0}, last_odom_{0.0}, below_since_{-1.0}, linear_{0.0}, angular_{0.0};
   bool stopped_{false}, passing_{false}, allow_fault_injection_{false}, tampered_{false};
+  bool require_time_{true}, time_blocked_{false};
+  double time_timeout_{3.0}, time_at_{-1e9};
+  uint8_t time_state_{TimeValidity::STATE_UNKNOWN};
+  rclcpp::Clock steady_{RCL_STEADY_TIME};
+  rclcpp::Subscription<TimeValidity>::SharedPtr time_sub_;
   uint32_t blocked_{0};
   unsigned tick_{0}, check_tick_{0};
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
