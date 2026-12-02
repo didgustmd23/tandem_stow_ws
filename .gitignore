@@ -35,3 +35,5 @@ models/control_normal_*.csv
 datasets/
 runs/
 models/*.onnx
+# 아키파이 구성도 작업 폴더(후보·검증 영수증·결과 HTML). 다시 만들 수 있다
+.archify/
