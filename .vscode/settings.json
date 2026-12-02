@@ -30,5 +30,6 @@
         "**/install/**": true,
         "**/log/**": true,
         "**/.venv/**": true
-    }
+    },
+    "cmake.sourceDirectory": "${workspaceFolder}/src/ts_docking"
 }
