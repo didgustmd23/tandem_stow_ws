@@ -90,7 +90,7 @@ PLAN_STALE_S = 3.0          # 이보다 오래 새 계획이 없으면 주행이
 PLAN_STEP_M = 0.10          # 경로 점을 이 간격으로 솎는다
 CORRECTION_S = 0.5          # 위치 추정 보정을 나눠 반영하는 시간
 CORRECTION_MAX_M = 1.0      # 이보다 큰 보정은 재위치로 보고 바로 반영한다
-CAM_LINGER_S = 5.0                          # 마지막으로 보던 사람이 떠난 뒤 구독을 유지하는 시간
+CAM_LINGER_S = 30.0                         # 마지막으로 보던 사람이 떠난 뒤 구독을 유지하는 시간(로봇을 오가며 볼 때 바로 나오게)
 DEPTH_RANGE = (0.2, 3.0)                    # 깊이 색 지도의 범위(m). 가까울수록 따뜻한 색
 DETECTION_MAX_AGE_S = 1.5                   # 이보다 오래된 인식 결과는 겹쳐 그리지 않는다
 SCAN_TOPICS = ('lidar2d_0', 'lidar2d_1')   # Clearpath 구성의 앞·뒤 2D 라이다
@@ -386,6 +386,8 @@ class DashboardBridge(Node):
                 if f['viewers'] == 0 and f['sub'] is not None and now - f['idle_since'] > CAM_LINGER_S:
                     self.destroy_subscription(f['sub'])
                     f['sub'] = None
+                    # 마지막 사진도 버린다: 다시 볼 때 옛 장면을 먼저 보내지 않고 새 장면을 기다린다
+                    f['jpeg'], f['times'] = None, []
                     self.get_logger().info(f'카메라 {"/".join(key)} 구독을 끊었다(보는 사람 없음)')
 
     def camera_list(self):
