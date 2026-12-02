@@ -28,7 +28,7 @@ for TRY in 1 2 3; do
   [ $NAV_OK = 1 ] && break
   echo "[준비] 위치 추정이 켜지지 않았다 — 다시 띄운다 ($TRY/3)"
   kill -TERM $NAV 2>/dev/null; sleep 6
-  pgrep -af "__ns:=/$ROBOT( |$)" | grep -E "nav2_|opennav_" | awk '{print $1}' | xargs -r kill -9 2>/dev/null
+  pgrep -af "__ns:=/$ROBOT( |$)" | grep -E "nav2_|opennav_|localization_container" | awk '{print $1}' | xargs -r kill -9 2>/dev/null
   sleep 2
 done
 [ $NAV_OK = 1 ] || { echo "[준비] 위치 추정 시작 실패 — log/nav_$ROBOT.log 확인"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 1; }

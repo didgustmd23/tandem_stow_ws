@@ -83,6 +83,5 @@ def generate_launch_description():
     # Create LaunchDescription
     ld = LaunchDescription()
     ld.add_action(launch_arg_prefix)
-    ld.add_action(node_imu_0_gz_bridge)
     ld.add_action(node_imu_0_static_tf)
     return ld
