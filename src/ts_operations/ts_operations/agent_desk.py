@@ -52,10 +52,11 @@ STATE = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=D
 
 class AgentDesk:
     def __init__(self, node, mode):
-        """node는 TaskManager. mode는 'ADVISORY'(또는 'ASSISTED': ADVISORY로 낮춰 뜬다)."""
+        """node는 TaskManager. mode는 'ADVISORY' 또는 'ASSISTED'. ASSISTED는 작업 관리가 발신자 인증 VERIFIED를 확인한 뒤에만
+        준다(auth_state.effective_mode). ASSISTED에서 실행에 반영하는 것은 조작 로봇 Agent의 집기 후보 선호뿐이다(ACCEPTED).
+        중앙 계획과 보류 요청은 ASSISTED에서도 기록만 한다(작업 관리의 실행이 계획 형식이 아니고, 보류 반영은 아직 없다)."""
         self.node = node
-        if mode == 'ASSISTED':
-            node.get_logger().error('ASSISTED는 지원하지 않는다(발신자 인증이 검증되지 않았다). ADVISORY로 뜬다')
+        if mode not in ('ADVISORY', 'ASSISTED'):
             mode = 'ADVISORY'
         self.mode = mode
         self.snapshot_id, self.digest, self.snapshot = 0, None, None
@@ -310,8 +311,11 @@ class AgentDesk:
         if ok:
             self.note_session(agent_id, msg)
         decision = AgentDecision.REJECTED
-        if ok:
-            # ADVISORY: 기록만 한다. 보류 요청도 실제로 단계를 막지 않고, 후보 선호도 조작 쪽에 전달하지 않는다
+        if ok and self.mode == 'ASSISTED' and action == 'PREFER_CANDIDATE':
+            # ASSISTED(발신자 인증 VERIFIED): 검증을 통과한 후보 선호는 다음 집기 Goal에 실린다(조작 서버가 다시 확인하고 정한다)
+            decision, reason, detail = AgentDecision.ACCEPTED, 'OK', ''
+        elif ok:
+            # ADVISORY(그리고 ASSISTED의 보류 요청): 기록만 한다. 보류 요청은 실제로 단계를 막지 않는다
             decision, reason = AgentDecision.RECORDED_ONLY, 'MODE_RECORD_ONLY'
             detail = f'SAME_AS:{hold_id}' if merged else hold_id
         self.decision_pub.publish(AgentDecision(
@@ -320,7 +324,8 @@ class AgentDesk:
         fields = dict(agent=agent_id, robot=agent['robot_id'], role=agent['role'], proposal_id=msg.proposal_id,
                       action=action, task_id=msg.task_id, proposal_reason=msg.reason_code, snapshot_id=msg.snapshot_id,
                       current_snapshot_id=snapshot['snapshot_id'], evidence=list(msg.evidence_state_ids),
-                      decision='RECORDED_ONLY' if ok else 'REJECTED', reason=reason, detail=detail, hold_id=hold_id,
+                      decision=('ACCEPTED' if decision == AgentDecision.ACCEPTED else 'RECORDED_ONLY') if ok else 'REJECTED',
+                      reason=reason, detail=detail, hold_id=hold_id, mode=self.mode,
                       explanation=msg.explanation[:300])
         if action == 'PREFER_CANDIDATE':
             # 조작 쪽이 의견 없이 고를 후보(기본 순위의 첫째)와 견준다
@@ -341,7 +346,8 @@ class AgentDesk:
         if ok:
             what = (f'{msg.candidate.candidate_id}' + ('' if fields.get('same_as_default') else f' (기본은 {fields.get("default_candidate")})')
                     if action == 'PREFER_CANDIDATE' else msg.reason_code)
-            log.info(f'[Agent {agent_id}] 제안 {msg.proposal_id} 기록(ADVISORY): {action} {what} {detail}'.rstrip())
+            done = '반영(ASSISTED)' if decision == AgentDecision.ACCEPTED else f'기록({self.mode})'
+            log.info(f'[Agent {agent_id}] 제안 {msg.proposal_id} {done}: {action} {what} {detail}'.rstrip())
         else:
             log.warn(f'[Agent {agent_id}] 제안 {msg.proposal_id} 거절: {reason} {detail}')
             if reason in VIOLATIONS:

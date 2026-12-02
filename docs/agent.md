@@ -19,9 +19,9 @@
 |---|---|
 | OFF | 기본값. Agent 창구가 뜨지 않고 snapshot도 내지 않는다 |
 | ADVISORY | 구현함. 계획을 받아 검증·기록하고, 규칙 계획·실제 배정과 견준다 |
-| ASSISTED | 지원하지 않는다. 요청하면 ADVISORY로 뜬다 |
+| ASSISTED | 발신자 인증이 `VERIFIED`일 때만 뜬다(아니면 ADVISORY로 낮춘다). 반영은 조작 로봇 Agent의 집기 후보 선호뿐이다([agent-auth.md](agent-auth.md)) |
 
-ASSISTED를 막아 둔 이유: 설계는 실제 발신자 인증(SROS2)이 검증되기 전의 ASSISTED를 금지한다. 지금은 인증이 없다.
+ASSISTED의 조건: 설계는 실제 발신자 인증(SROS2)이 검증되기 전의 ASSISTED를 금지한다. Agent 평면의 SROS2(1단계)와 인증 점검을 넣었다(2026-12-02, [agent-auth.md](agent-auth.md)).
 
 **추론 백엔드는 둘이다**(`src/ts_agent/ts_agent/backend.py`).
 
@@ -542,7 +542,7 @@ TS_OLLAMA_URL=http://<Windows 쪽 주소>:11434 ros2 run ts_agent central_agent 
 |---|---|---|
 | 추론 모델 | 미정(외부 API 또는 로컬 서버) | 모의 LLM(기본)과 Ollama의 로컬 LLM. 로컬 LLM은 시뮬레이션 없이 상황 24개로만 쟀다. 노드에 붙여 운송 시나리오에서 돌려 보지 않았다 |
 | 발신자 인증 | SROS2 권한 + 필드 대조 | 토픽과 `sender_agent_id` 대조뿐. 실제 인증이 아니다. 구현 방안: [auth-design.md](auth-design.md) |
-| ASSISTED | 검증된 계획을 D가 반영 | 없음. 계획은 어떤 경우에도 실행에 쓰이지 않는다 |
+| ASSISTED | 검증된 계획을 D가 반영 | 인증 `VERIFIED`일 때만 뜬다. 후보 선호만 반영하고, 계획은 어떤 경우에도 실행에 쓰이지 않는다 |
 | 실행 직전 재검증 | 전송 전과 단계 실행 직전에 다시 검증 | 없음(실행에 쓰지 않으므로) |
 | 로봇별 Agent | 조작·운송 로봇 Agent의 제안(`AgentProposal`) | 첫 단계: 후보 선호와 보류 요청을 받아 검증·기록한다. 실행에 반영하지 않는다([로봇별 Agent](#로봇별-agent)) |
 | 보류 접수 예산 | 작업별·Agent별 상한, 복구 문맥별 누적 | 작업마다 Agent당 1건·합계 2건만 센다. 접수한 보류는 단계를 막지 않는다. 복구 문맥(`recovery_context_id`)은 없다 |
@@ -561,4 +561,4 @@ TS_OLLAMA_URL=http://<Windows 쪽 주소>:11434 ros2 run ts_agent central_agent 
 1. 로컬 LLM으로 중앙 Agent 노드를 실제로 띄워 운송 시나리오(ADVISORY)에서 돌려 본다. WSL에서 Windows의 Ollama에 닿게 하는 설정이 먼저다. 다른 모델과 견주고, 세 Agent가 함께 쓸 때의 지연을 줄일 방법(동시 처리 수, 짧은 답)을 정한다.
 2. 관제 화면에 Agent 상태(추론 상태, 최근 계획과 결정, 격리)를 표시한다.
 3. 작업 관리의 실행을 계획 형식(`rule_plan`)을 따라가도록 바꾼다. ASSISTED로 가려면 먼저 필요하다.
-4. 발신자 인증(SROS2)을 넣어 ASSISTED를 연다. 시뮬레이션 시험용 모드에서 후보 선호 반영의 효과를 확인했다(위 절).
+4. 발신자 인증(SROS2) 1단계와 ASSISTED 관문은 넣었다([agent-auth.md](agent-auth.md)). 남은 것: 제어 평면 보호(2단계), ASSISTED에서 보류 요청 반영(E-24-A), 운영 중 상향 요청(D-18).

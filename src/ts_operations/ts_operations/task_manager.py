@@ -49,6 +49,7 @@
 import json
 import math
 import os
+import sys
 import threading
 import time
 import types
@@ -77,6 +78,7 @@ from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList,
                                FleetRobotList, RobotSummary, TimeValidity)
 from ts_interfaces.srv import (CancelTask, CheckAssignment, PostActionRelease, QueryExecution, RequestHold, RequestResumeReview,
                                RequestSafeStop, SetCorridorWeight, SetDriveLock, SupervisorRestart)
+from ts_operations import auth_state
 from ts_operations import corridor_policy
 from ts_operations import fleet as fleet_mod
 from ts_operations import holds as hb
@@ -198,7 +200,23 @@ class TaskManager(Node):
         self.halted = {}
         self.book = hb.HoldBook()
         self.review_lock = threading.Lock()
+        # 발신자 인증 상태(설계 7.6절, docs/agent-auth.md): ASSISTED는 VERIFIED일 때만 받는다. 아니면 ADVISORY로 낮춰 뜬다
+        ws = os.environ.get('TS_WS') or os.getcwd()
+        check_record = self.declare_parameter('auth_check_record', os.path.join(ws, 'log', 'auth_check.json')).value
+        self.auth_state, auth_why, self.auth_fingerprint = auth_state.evaluate(os.environ, sys.argv, ws, check_record)
+        self.record('auth_state', state=self.auth_state, why=auth_why, fingerprint=self.auth_fingerprint, requested_mode=agent_mode)
+        if self.auth_state == auth_state.NONE:
+            self.get_logger().info(f'발신자 인증 {self.auth_state}: {"; ".join(auth_why)}')
+        else:
+            self.get_logger().info(f'발신자 인증 {self.auth_state}' + (f': {"; ".join(auth_why)}' if auth_why else '')
+                                   + f' (거버넌스 {self.auth_fingerprint[:12]})')
+        mode, downgrade = auth_state.effective_mode(agent_mode, self.auth_state)
+        if downgrade:
+            self.get_logger().error(downgrade)
+            self.record('agent_mode_downgrade', requested=agent_mode, effective=mode, why=downgrade)
+        agent_mode = mode
         self.agent_mode_name = agent_mode
+        self.assisted = agent_mode == 'ASSISTED'
         self.safe_stop = ''                           # 전체 정지(SAFE_STOP) 사유. 비어 있지 않으면 새 작업을 시작하지 않는다
         self.actuation = {}                           # 로봇 -> (ActuationState, 받은 단조 시각)
         self.arm_busy = {}                            # 로봇 -> 조작을 맡겨 결과를 기다리는 중
@@ -2351,7 +2369,9 @@ class TaskManager(Node):
                 try:
                     target = PICK_FROM_TABLE
                     while True:
-                        before = (lambda: self.observe_for_preference(m, task, target)) if self.sim_apply else None
+                        # 후보 선호 반영: ASSISTED(발신자 인증 VERIFIED) 또는 시뮬레이션 시험용 모드(인증 없음, ADVISORY에서만)
+                        before = ((lambda: self.observe_for_preference(m, task, target)) if self.sim_apply or self.assisted
+                                  else None)
                         ok, why, safe = self.pick(m, task, target, perception=True, before=before)
                         if why != NEED_MOVE:
                             break
