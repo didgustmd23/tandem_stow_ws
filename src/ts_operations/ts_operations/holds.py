@@ -49,15 +49,38 @@ class HoldBook:
         return [h for h in self.active() if robot in h['robot_ids']]
 
     def isolated(self):
-        """실패로 끝난 보류가 격리한 범위: (로봇, 입고 지점, 물체) 집합."""
+        """실패로 끝난 보류가 격리한 범위: (로봇, 입고 지점, 물체) 집합. 사후 조치로 푼 것(released)은 뺀다."""
         robots, stations, objects = set(), set(), set()
         for h in self.holds.values():
             if h['state'] == FAILED:
-                robots.update(h['robot_ids'])
-                objects.update(h['object_ids'])
-                if h['station_id']:
+                rel = h.get('released', {})
+                robots.update(set(h['robot_ids']) - set(rel.get('robots', [])))
+                objects.update(set(h['object_ids']) - set(rel.get('objects', [])))
+                if h['station_id'] and not rel.get('station'):
                     stations.add(h['station_id'])
         return robots, stations, objects
+
+    def release(self, hold, now, request_id, reason, robots=(), objects=(), station=False):
+        """사후 조치로 실패 사건의 격리 일부를 푼다(post_action.py가 판정한 것만). 보류 상태는 FAILED_ISOLATED 그대로다:
+        실패를 지우지 않고(설계 9.5절 "사후 수동 복구 후 재실행은 별도 회차이며 이전 실패를 지우지 않는다") 푼 범위만 남긴다.
+        실패 사건의 post_action에 누가 무엇을 풀었는지 덧붙인다. 남은 격리 범위를 돌려준다."""
+        rel = hold.setdefault('released', dict(robots=[], objects=[], station=False, log=[]))
+        rel['robots'] = sorted(set(rel['robots']) | set(robots))
+        rel['objects'] = sorted(set(rel['objects']) | set(objects))
+        rel['station'] = rel['station'] or bool(station)
+        what = list(robots) + list(objects) + ([hold['station_id']] if station else [])
+        rel['log'].append(dict(time=now, request_id=request_id, reason=reason, released=what))
+        event = next((e for e in self.failures if e['failure_event_id'] == hold.get('failure_event_id')), None)
+        if event is not None and what:
+            note = f'사후 조치({request_id or "요청 ID 없음"}): {", ".join(what)} 격리 해제 — {reason}'
+            event['post_action'] = (event['post_action'] + ' / ' if event['post_action'] else '') + note
+        return dict(robots=sorted(set(hold['robot_ids']) - set(rel['robots'])),
+                    objects=sorted(set(hold['object_ids']) - set(rel['objects'])),
+                    station=hold['station_id'] if hold['station_id'] and not rel['station'] else '')
+
+    def by_failure(self, failure_event_id):
+        """실패 사건 ID로 그 사건을 만든 보류를 찾는다(없으면 None)."""
+        return next((h for h in self.holds.values() if h.get('failure_event_id') == failure_event_id), None)
 
     def request_review(self, hold_id):
         """재검토 요청(REQUEST_RESUME_REVIEW). 재개 명령이 아니다. 결과: (받았는가, 설명)."""

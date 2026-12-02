@@ -22,6 +22,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/CancelTask.srv"
   "srv/SetCorridorWeight.srv"
   "srv/SupervisorRestart.srv"
+  "srv/PostActionRelease.srv"
   "msg/SupervisedProcess.msg"
   "msg/SupervisorStatus.msg"
   "msg/HoldStatus.msg"

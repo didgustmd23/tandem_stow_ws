@@ -77,22 +77,38 @@ sequenceDiagram
   end
   OP->>D: 전체 정지(SafeStop)
   D->>R2: safe_stop 잠금(모든 로봇)
-  Note over D: /fleet/mode SAFE_STOP, 해제 절차 없음
+  Note over D: /fleet/mode SAFE_STOP
+  OP->>D: 사후 조치 safe-stop(사유)
+  alt 모든 로봇 실제 정지
+    D->>R2: safe_stop 잠금만 해제
+    D->>D: NORMAL, 새 작업 승인
+  else 움직이거나 확인 못 함
+    D-->>OP: 거절(남은 이유)
+  end
 ```
 
-## TC-18 — 알림 수신자 부재 (일부)
+## TC-18 — 알림 수신자 부재·사후 조치 (통과)
 
-실패 처리는 사람의 응답을 기다리지 않는다. 사후 조치(사람이 확인하고 격리를 풀거나 다시 등록하는 절차)는 없다.
+실패 처리는 사람의 응답을 기다리지 않는다. 사람이 나중에 현장을 확인하고 사후 조치를 요청하면, 작업 관리가 실제 상태를 대조해 맞는 것만 푼다([../holds.md](../holds.md)의 5절). 다 쓴 예산은 다시 주지 않고, 다시 운반하는 것은 새 회차다. `demo_recovery.sh exhaust` 뒤 `scripts/post_action.py`로 시험했다(2026-12-02). 재등록(물체에 새 ID를 주고 위치를 다시 확인)은 아직 없다.
 
 ```mermaid
 sequenceDiagram
   participant D as 작업 관리
   participant N as 알림
-  participant OP as 운영자(없음)
-  D->>N: 실패 사건
+  participant OP as 운영자
+  participant S as 작업대 센서
+  D->>N: 실패 사건(POST_REVIEW_REQUIRED)
   Note over OP: 응답 없음
   D->>D: 실패 종료 완료, 격리 유지
-  Note over D,OP: 사후 조치·재등록 절차 미구현(상태 파일을 지우고 다시 띄움)
+  OP->>D: 사후 조치 failure fail-0001(사유)
+  D->>S: 점유 값 확인
+  alt 값 없음·물체 있음
+    D-->>OP: 입고 지점 남김(이유)
+  else false
+    D->>D: 로봇·입고 지점 격리 해제, 사건에 사후 조치 기록
+    D->>D: 팀 루프 다시 띄움(새 입고만)
+  end
+  Note over D: 실패한 작업은 FAILED 그대로
 ```
 
 ## E-05 — 보유 상태 불명확 (일부)
@@ -185,4 +201,5 @@ sequenceDiagram
   D->>A: 종료·인계 잠금 확인(풀지 않음)
   K->>D: 완전 이탈 관측
   D->>K: 그 통로만 해제
+  Note over D,K: 막힌 통로(BLOCKED_UNKNOWN)는 운영자 사후 조치로만 FREE(모든 로봇이 밖일 때)
 ```

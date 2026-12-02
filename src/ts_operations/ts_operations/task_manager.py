@@ -74,13 +74,14 @@ from ts_interfaces.action import Charge, DockAtPose, ExecuteLocalTask, Manipulat
 from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList, FailureEvent, FailureEventList, GroupTask,
                                GroupTaskList, HoldStatus, HoldStatusList, LoadState, OperationMode, ReceiptEvent,
                                FleetRobotList, RobotSummary)
-from ts_interfaces.srv import (CancelTask, CheckAssignment, QueryExecution, RequestHold, RequestResumeReview, RequestSafeStop,
-                               SetCorridorWeight, SetDriveLock, SupervisorRestart)
+from ts_interfaces.srv import (CancelTask, CheckAssignment, PostActionRelease, QueryExecution, RequestHold, RequestResumeReview,
+                               RequestSafeStop, SetCorridorWeight, SetDriveLock, SupervisorRestart)
 from ts_operations import corridor_policy
 from ts_operations import fleet as fleet_mod
 from ts_operations import holds as hb
 from ts_operations import input_guard
 from ts_operations import ledger_store
+from ts_operations import post_action as pa
 from ts_operations.agent_desk import AgentDesk
 from ts_operations.site import SHELF_APPROACH, Site
 
@@ -103,6 +104,11 @@ LOCAL_KIND_NAMES = {ExecuteLocalTask.Goal.KIND_LOCK: 'LOCK', ExecuteLocalTask.Go
                     ExecuteLocalTask.Goal.KIND_CONFIRM_LOAD: 'CONFIRM_LOAD', ExecuteLocalTask.Goal.KIND_MANIPULATE: 'MANIPULATE'}
 CORRIDOR_NAMES = {CorridorState.STATE_FREE: 'FREE', CorridorState.STATE_RESERVED: 'RESERVED',
                   CorridorState.STATE_OCCUPIED: 'OCCUPIED', CorridorState.STATE_BLOCKED_UNKNOWN: 'BLOCKED_UNKNOWN'}
+
+
+def station_topic(station_id):
+    """입고 지점 작업대 점유 토픽(std_msgs/Bool). ROS 이름에는 '-'를 쓸 수 없어 IB-01 → /inbound/ib_01/occupied."""
+    return f'/inbound/{station_id.lower().replace("-", "_")}/occupied'
 
 
 class TaskManager(Node):
@@ -182,6 +188,11 @@ class TaskManager(Node):
         self.actuation = {}                           # 로봇 -> (ActuationState, 받은 단조 시각)
         self.arm_busy = {}                            # 로봇 -> 조작을 맡겨 결과를 기다리는 중
         self.last_load = {}                           # 팀 -> 마지막 적재 판정
+        # 사후 조치(post_action.py)의 실제 상태 대조에 쓰는 관측. 모두 (값, 받은 단조 시각)
+        self.load_of = {}                             # 운송 로봇 -> 적재 판정(팀에 앉지 않은 로봇 것도 받는다)
+        self.in_hand = {}                             # 조작 로봇 -> 집게 보유 감시(hand_monitor)
+        self.station_occupied = {}                    # 입고 지점 -> 작업대 점유(시뮬레이션에서는 입고 장치가 낸다)
+        self.team_running = set()                     # 운송 루프가 돌고 있는 팀(사후 조치 뒤 다시 띄울 때 둘이 되지 않게)
         self.operator_hold_limit = float(self.declare_parameter('operator_hold_limit', 1800.0).value)
         # 비핵심 노드 재시작(설계 9.8절): 공용 감독기가 다시 띄우기 전에 묻는다. 작업 관리 쪽 예산(프로세스마다 창 안의 횟수)과
         # 재시작 보류의 시간 예산. 예산 기록은 상태 파일에 남아 작업 관리가 다시 떠도 유지된다
@@ -244,6 +255,18 @@ class TaskManager(Node):
                 # 적재 판정은 그 로봇이 지금 앉은 팀으로 보낸다(예비·고장 로봇의 판정은 쓰지 않는다)
                 self.create_subscription(LoadState, f'/{robot}/load_state', lambda m, r=robot: self.on_load_of(r, m), 10,
                                          callback_group=self.group)
+            else:
+                # 집게 보유 감시: 사후 조치가 "집게에 물체가 없다"를 확인하는 데 쓴다(운송 판정에는 쓰지 않는다)
+                self.create_subscription(Bool, f'/{robot}/perception/in_hand',
+                                         lambda m, r=robot: self.in_hand.__setitem__(r, (m.data, time.monotonic())), 10,
+                                         callback_group=self.group)
+        # 입고 지점의 작업대 점유(사후 조치가 입고 지점 격리를 풀 때 확인한다). 실물에서는 작업대 센서, 시뮬레이션에서는
+        # 입고 장치(scripts/inbound_feeder.py)가 낸다
+        for team in self.site.layout['teams'].values():
+            sid = team['dock']
+            self.create_subscription(Bool, station_topic(sid),
+                                     lambda m, s=sid: self.station_occupied.__setitem__(s, (m.data, time.monotonic())), 10,
+                                     callback_group=self.group)
         for team_id in self.team_ids:
             self.set_partners(team_id)
         if agent_mode not in ('OFF', 'ADVISORY', 'ASSISTED'):
@@ -276,6 +299,7 @@ class TaskManager(Node):
         self.create_service(CancelTask, '/fleet/tasks/cancel', self.on_cancel, callback_group=self.group)
         self.create_service(SetCorridorWeight, '/fleet/corridors/set_weight', self.on_corridor_weight, callback_group=self.group)
         self.create_service(CheckAssignment, '/fleet/assignment_check', self.on_assignment_check, callback_group=self.group)
+        self.create_service(PostActionRelease, '/fleet/post_action/release', self.on_post_action, callback_group=self.group)
         self.create_timer(1.0, self.publish, callback_group=self.group)
         self.create_timer(1.0, self.check_sources, callback_group=self.group)
         self.create_timer(1.0, self.review_holds, callback_group=self.group)
@@ -318,6 +342,7 @@ class TaskManager(Node):
         self.partner[team['manipulator']], self.partner[team['transport']] = team['transport'], team['manipulator']
 
     def on_load_of(self, robot, msg):
+        self.load_of[robot] = (msg, time.monotonic())
         team_id = self.robot_team(robot)
         if team_id is not None:
             self.on_load(team_id, msg)
@@ -357,6 +382,8 @@ class TaskManager(Node):
         now = time.monotonic()
         for rid, r in list(self.fleet.robots.items()):
             if r['state'] == fleet_mod.FAULT or rid in self.faulting:
+                # 고장 판정은 다시 하지 않지만 응답은 계속 본다: 사후 조치가 "실행기가 다시 응답한다"를 확인한다
+                self.ping_executor(rid)
                 continue
             self.ping_executor(rid)
             up, missing = self.robot_up(rid)
@@ -583,7 +610,8 @@ class TaskManager(Node):
         if reason == 'OPERATOR_HOLD':
             return True, '운영자 재검토'
         if reason == 'SAFE_STOP':
-            return False, '전체 정지의 해제 절차는 아직 없다(다시 띄울 때까지 유지)'
+            # 사후 조치(on_post_action, KIND_SAFE_STOP)가 실제 정지를 확인하고 전체 정지를 풀었을 때만 해소된다
+            return (not self.safe_stop), ('사후 조치로 전체 정지를 풀었다' if not self.safe_stop else '전체 정지 중')
         if reason == 'ROBOT_FAULT':
             spare = hold.get('substituted')
             return (bool(spare), f'예비 {spare}로 바꿨다' if spare else '예비 재배정을 판단하는 중')
@@ -650,7 +678,8 @@ class TaskManager(Node):
             corridor_ids=corridors, object_states=object_states,
             attempts=', '.join(f'{t["id"]}: {t["budget"]}' for t in tasks if t['budget']) + f' / 재판정 {hold["recheck_count"]}회',
             follow_up=(f'막힘: {", ".join(queued)}(격리된 로봇·입고 지점을 쓴다)' if queued else '막힌 대기 작업 없음'),
-            post_action='실제 물체 위치·적재·팔 상태를 확인하고 원인을 고친 뒤 다시 띄워 재등록한다(자동 해제 없음)',
+            post_action='실제 물체 위치·적재·팔 상태를 확인하고 원인을 고친 뒤 사후 조치 도구(scripts/post_action.py)로 해제를 '
+                        '요청한다(작업 관리가 실제 상태를 대조해 맞는 것만 푼다. 자동 해제 없음)',
             detail=f'{hold["detail"]} — {hold["note"]}')
         for task in tasks:
             self.set_task(task, state=GroupTask.STATE_FAILED, message=f'{hold["detail"]} ({event["failure_event_id"]})')
@@ -715,6 +744,182 @@ class TaskManager(Node):
         response.message = '전체 정지 진입을 받았다(정지 완료가 아니다. /fleet/holds의 정지 확인을 본다)' if first else \
             f'이미 전체 정지 중이다: {self.safe_stop}'
         return response
+
+    # ── 사후 조치(설계 9.5·9.6·9.10절, post_action.py) ──────────────────────────────
+    def fresh(self, table, key, max_age=3.0):
+        """(값, 단조 시각)으로 든 관측의 값. 없거나 max_age초보다 오래됐으면 None."""
+        entry = table.get(key)
+        return entry[0] if entry is not None and time.monotonic() - entry[1] <= max_age else None
+
+    def robot_facts(self, robot):
+        """사후 조치가 대조할 로봇의 실제 상태(post_action.robot_blockers의 f)."""
+        role = 'manipulator' if self.fleet.robots[robot]['role'] == 'MANIPULATOR' else 'transport'
+        pose = None if robot in self.pose_bad or robot not in self.poses else tuple(self.poses[robot][:2])
+        f = dict(robot=robot, role=role, stopped=self.stopped_now(robot),
+                 executor=time.monotonic() - self.ping_ok.get(robot, -1e9) <= 3.0, pose=pose,
+                 in_corridor='' if pose is None else next(
+                     (cid for cid in self.site.corridors if self.in_band(robot, cid) and not self.outside(robot, cid)), ''),
+                 cargo=None, in_hand=None, healthy=self.robot_up(robot)[0])
+        if role == 'transport':
+            load = self.fresh(self.load_of, robot)
+            if load is not None:
+                f['cargo'] = [f'자리 {i}' for i, s in enumerate(load.slot_states) if s != LoadState.SLOT_EMPTY]
+        else:
+            f['in_hand'] = self.fresh(self.in_hand, robot)
+        return f
+
+    def corridor_where(self, robot, cid):
+        """통로에 대한 로봇의 위치: 'inside' / 'outside' / None(위치를 모르거나 믿지 않는다)."""
+        if robot in self.pose_bad or robot not in self.poses:
+            return None
+        return 'inside' if self.in_band(robot, cid) and not self.outside(robot, cid) else 'outside'
+
+    def unlock_gate(self, robot, holder, timeout=3.0):
+        """구동 게이트에서 그 주체의 잠금 하나를 푼다(다른 주체의 잠금은 그대로). 응답을 받았으면 True."""
+        cli = self.gate_lock[robot]
+        if not cli.service_is_ready():
+            return False
+        future = cli.call_async(SetDriveLock.Request(holder=holder, locked=False))
+        end = time.monotonic() + timeout
+        while not future.done() and time.monotonic() < end:
+            time.sleep(0.05)
+        return future.done() and future.result() is not None
+
+    def gate_holders(self, robot):
+        state = self.fresh(self.actuation, robot)
+        return list(state.lock_holders) if state is not None else []
+
+    def maybe_restart_team(self, team_id):
+        """사후 조치로 멈췄던 팀의 로봇이 모두 풀렸으면 운송 루프를 다시 띄운다. 실패한 작업은 FAILED 그대로고,
+        새 입고(새 회차)만 받는다(설계 9.5절 "사후 수동 복구 후 재실행은 별도 회차")."""
+        robots = self.team_robots(team_id)
+        if team_id not in self.stopped or any(r in self.halted for r in robots):
+            return False
+        with self.lock:
+            reason = self.stopped.pop(team_id)
+        self.record('team_restart', team=team_id, robots=robots, after=reason)
+        self.get_logger().warn(f'[{team_id}] 사후 조치로 로봇이 풀려 운송 루프를 다시 띄운다(새 입고만 받는다)')
+        return self.start_team(team_id)
+
+    def on_post_action(self, request, response):
+        """운영자 사후 조치(PostActionRelease.srv). 실제 상태를 대조해 조건이 맞는 것만 푼다(자동으로 부르지 않는다)."""
+        reason = request.reason.strip()
+        request_id = request.request_id or f'post-{uuid.uuid4().hex[:8]}'
+        kind, target = request.kind, request.target_id.strip()
+        response.released, response.blockers = [], []
+        if not reason:
+            response.accepted, response.message = False, '사유가 필요하다(사람이 무엇을 확인했는지 기록에 남긴다)'
+            return response
+        handler = {pa.FAILURE_EVENT: self.release_failure, pa.CORRIDOR: self.release_corridor,
+                   pa.SAFE_STOP: self.release_safe_stop, pa.ROBOT_FAULT: self.release_fault}.get(kind)
+        if handler is None:
+            response.accepted, response.message = False, f'모르는 종류 {kind}'
+            return response
+        try:
+            released, blockers, message = handler(target, request_id, reason)
+        except Exception as e:                        # 판정 오류로 작업 관리가 죽지 않게 한다(아무것도 풀지 않는다)
+            import traceback
+            self.get_logger().error(f'사후 조치 처리 중 오류:\n{traceback.format_exc()}')
+            released, blockers, message = [], [f'처리 중 오류: {e}'], '처리 중 오류로 아무것도 풀지 않았다'
+        response.accepted, response.released, response.blockers = bool(released), released, blockers
+        response.message = message
+        self.record('post_action', request_id=request_id, kind_name=pa.KIND_NAMES.get(kind, str(kind)), target=target,
+                    reason=reason, accepted=bool(released), released=released, blockers=blockers, message=message)
+        line = (f'[사후 조치 {request_id}] {pa.KIND_NAMES.get(kind)} {target}: {message}'
+                + (f' — 남김: {"; ".join(blockers)}' if blockers else ''))
+        # rclpy는 한 호출 위치에서 로그 등급이 바뀌면 오류를 낸다(작업 관리가 죽었다): 등급마다 호출 위치를 나눈다
+        if released:
+            self.get_logger().warn(line)
+        else:
+            self.get_logger().info(line)
+        self.publish_holds()
+        return response
+
+    def release_failure(self, target, request_id, reason):
+        hold = self.book.by_failure(target)
+        if hold is None or hold['state'] != hb.FAILED:
+            return [], [f'실패 사건 {target}이 없거나 실패로 끝난 보류가 아니다'], '아무것도 풀지 않았다'
+        rel = hold.get('released', {})
+        blockers, robots, objects, station = [], [], [], False
+        for robot in hold['robot_ids']:
+            if robot in rel.get('robots', []):
+                continue
+            out = pa.robot_blockers(self.robot_facts(robot))
+            (blockers.extend(out) if out else robots.append(robot))
+        carrying = {o: team for team, slots in self.carrying.items() for o in slots.values()}
+        for obj in hold['object_ids']:
+            if obj in rel.get('objects', []):
+                continue
+            out = pa.object_blockers(obj, carrying.get(obj, ''))
+            (blockers.extend(out) if out else objects.append(obj))
+        if hold['station_id'] and not rel.get('station'):
+            out = pa.station_blockers(hold['station_id'], self.fresh(self.station_occupied, hold['station_id']))
+            (blockers.extend(out) if out else None)
+            station = not out
+        if not (robots or objects or station):
+            return [], blockers, '조건이 맞는 것이 없어 아무것도 풀지 않았다'
+        with self.lock:
+            left = self.book.release(hold, time.monotonic(), request_id, reason, robots, objects, station)
+        # 그 사건 때문에 걸린 구동 잠금만 푼다(전체 정지·고장 잠금은 각자의 경로로만)
+        unlocked = []
+        for robot in robots:
+            for holder in pa.EVENT_LOCKS:
+                if holder in self.gate_holders(robot) and self.unlock_gate(robot, holder):
+                    unlocked.append(f'{robot}:{holder}')
+        team_id = hold['team_id']
+        if team_id and not left['robots'] and self.in_handover.get(team_id):
+            self.in_handover[team_id] = False         # 두 로봇이 모두 서 있고 비어 있음을 확인했다: 인계는 끝난 것이다
+        self.refresh_halted()
+        restarted = bool(team_id) and self.maybe_restart_team(team_id)
+        released = robots + objects + ([hold['station_id']] if station else [])
+        message = (f'{target}: {", ".join(released)} 격리 해제' + (f', 구동 잠금 해제 {", ".join(unlocked)}' if unlocked else '')
+                   + (f', {team_id} 운송 루프 다시 띄움' if restarted else ''))
+        return released, blockers, message
+
+    def release_corridor(self, target, request_id, reason):
+        c = self.corridors.get(target)
+        if c is None:
+            return [], [f'통로 {target}이 없다'], '아무것도 풀지 않았다'
+        if c['state'] != CorridorState.STATE_BLOCKED_UNKNOWN:
+            return [], [f'{target}은 막힌 상태(BLOCKED_UNKNOWN)가 아니다({CORRIDOR_NAMES[c["state"]]})'], '아무것도 풀지 않았다'
+        blockers = pa.corridor_blockers(target, {r: self.corridor_where(r, target) for r in self.fleet.robots})
+        if blockers:
+            return [], blockers, '통로 안에 로봇이 없는 것을 확인하지 못해 풀지 않았다'
+        self.set_corridor(target, CorridorState.STATE_FREE)
+        return [target], [], f'{target} FREE(모든 로봇이 통로 밖. 장애물 제거는 관측하지 않았다: 운영자 사유로 기록)'
+
+    def release_safe_stop(self, target, request_id, reason):
+        if not self.safe_stop:
+            return [], ['전체 정지 중이 아니다'], '아무것도 풀지 않았다'
+        robots = [r for team_id in self.team_ids for r in self.team_robots(team_id)]
+        blockers = pa.safe_stop_blockers({r: self.stopped_now(r) for r in robots})
+        if blockers:
+            return [], blockers, '모든 로봇의 실제 정지를 확인하지 못해 풀지 않았다'
+        with self.lock:
+            was, self.safe_stop = self.safe_stop, ''
+            for hold in self.book.find_active(reason_code='SAFE_STOP'):
+                hold['review_requested'] = True
+        unlocked = [r for r in robots if 'safe_stop' in self.gate_holders(r) and self.unlock_gate(r, 'safe_stop')]
+        self.record('safe_stop', phase='release', request_id=request_id, reason=reason, was=was, unlocked=unlocked)
+        return ['SAFE_STOP'], [], (f'전체 정지 해제(새 작업 승인 가능). 구동 잠금 safe_stop 해제: {", ".join(unlocked) or "없음"}. '
+                                  '다른 잠금은 그대로')
+
+    def release_fault(self, target, request_id, reason):
+        r = self.fleet.robots.get(target)
+        if r is None or r['state'] != fleet_mod.FAULT:
+            return [], [f'{target}은 고장 상태가 아니다'], '아무것도 풀지 않았다'
+        blockers = pa.fault_blockers(self.robot_facts(target))
+        if blockers:
+            return [], blockers, f'{target}의 실제 상태가 조건에 맞지 않아 예비로 되돌리지 않았다'
+        with self.lock:
+            self.fleet.reinstate(target)
+            self.fault_since.pop(target, None)
+            self.faulting.discard(target)             # 다시 건전성 판정을 받는다(또 응답이 끊기면 고장)
+        unlocked = 'fault' in self.gate_holders(target) and self.unlock_gate(target, 'fault')
+        self.refresh_halted()
+        self.publish_fleet()
+        self.record('fleet_reinstate', robot=target, request_id=request_id, reason=reason)
+        return [target], [], f'{target} 고장 → 예비(AVAILABLE)' + (', 구동 잠금 fault 해제' if unlocked else '')
 
     def on_assignment_check(self, request, response):
         """배정 유효성(설계 7.11절, 계약 5.3절). 그 실행이 이 작업 관리가 보내고 아직 끝나지 않은 것이고(원장에
@@ -1064,7 +1269,23 @@ class TaskManager(Node):
                         corridors={cid: CORRIDOR_NAMES[c['state']] for cid, c in self.corridors.items()})
             self.publish_holds()
         for team_id in self.team_ids:
-            threading.Thread(target=self.team_loop, args=(team_id,), daemon=True).start()
+            self.start_team(team_id)
+
+    def start_team(self, team_id):
+        """팀의 운송 루프를 띄운다. 이미 돌고 있으면 띄우지 않는다(사후 조치 뒤 다시 띄울 때 루프가 둘이 되지 않게)."""
+        with self.lock:
+            if team_id in self.team_running:
+                return False
+            self.team_running.add(team_id)
+
+        def run():
+            try:
+                self.team_loop(team_id)
+            finally:
+                with self.lock:
+                    self.team_running.discard(team_id)
+        threading.Thread(target=run, daemon=True).start()
+        return True
 
     def lock_gates(self, robots, holder):
         """구동 게이트에 잠금을 건다(이미 걸려 있으면 그대로). 서비스가 없으면 기록을 남긴다."""

@@ -7,7 +7,8 @@
 상태
   AVAILABLE  예비. 어느 팀에도 앉지 않았다
   ASSIGNED   팀의 자리에 앉았다
-  FAULT      고장으로 자리에서 내렸다. 자동으로 돌아오지 않는다(사람의 사후 확인 절차는 아직 없다)
+  FAULT      고장으로 자리에서 내렸다. 자동으로 돌아오지 않는다. 사람의 사후 조치(post_action.py, reinstate)로만
+             예비(AVAILABLE)가 된다
 
 재배정(substitute)은 작업 관리가 아래 조건을 모두 확인한 뒤에만 한다(substitution_blockers가 하나라도 내면 하지 않는다).
   - 고장 로봇의 실제 정지(구동 게이트의 정지 판정)와 구동 잠금
@@ -91,6 +92,15 @@ class Fleet:
         r = self.robots[rid]
         if r['state'] == AVAILABLE:
             r.update(state=FAULT, fault=reason)
+
+    def reinstate(self, rid):
+        """고장 로봇을 예비(AVAILABLE)로 되돌린다. 사후 조치에서 작업 관리가 실제 상태를 확인한 뒤에만 부른다
+        (post_action.fault_blockers). 자리로 바로 돌아가지 않는다: 예비로서 다음 재배정을 기다린다.
+        배정 세대는 그대로 둔다(옛 세대의 명령은 계속 거절된다)."""
+        r = self.robots.get(rid)
+        if r is None or r['state'] != FAULT:
+            raise FleetError(f'{rid}는 고장 상태가 아니다({r["state"] if r else "없는 로봇"})')
+        r.update(state=AVAILABLE, team='', seat='', fault='')
 
     def to_dict(self):
         return dict(robots=copy.deepcopy(self.robots), seats=copy.deepcopy(self.seats),
