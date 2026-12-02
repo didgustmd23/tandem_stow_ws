@@ -84,7 +84,7 @@ from ts_operations import input_guard
 from ts_operations import ledger_store
 from ts_operations import post_action as pa
 from ts_operations.agent_desk import AgentDesk
-from ts_operations.site import SHELF_APPROACH, Site
+from ts_operations.site import SHELF_APPROACH, Site, reobserve_park
 from ts_operations.time_gate import Freshness, boottime
 
 LATCHED = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -96,8 +96,11 @@ CHARGE_TARGET = 90.0                         # 저전력이면 이 잔량(%)까�
 LOAD_UNKNOWN_HOLD = 3.0                      # 운송 중 적재 판정 불가가 이만큼 이어지면 팀을 세운다(벽시계 초)
 TERMINAL_EXEC = ('SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELED', 'UNCERTAIN')   # 실행기 원장의 끝난 상태
 HANDOVER_GRACE = 2.0                         # 인계 잠금을 푼 뒤 이만큼은 적재 대조를 하지 않는다(그 전에 보낸 판정이 늦게 올 수 있다)
-LIMITS = {'reobserve': 3, 'grasp': 2, 'motion': 2, 'place': 2, 'dock': 2, 'reroute': 2}
-KIND_NAMES = {'reobserve': '재관측', 'grasp': '집기 재시도', 'motion': '동작 재시도', 'place': '놓기 재시도'}
+LIMITS = {'reobserve': 3, 'grasp': 2, 'motion': 2, 'place': 2, 'dock': 2, 'reroute': 2, 'reobserve_move': 2}
+KIND_NAMES = {'reobserve': '재관측', 'grasp': '집기 재시도', 'motion': '동작 재시도', 'place': '놓기 재시도',
+              'reobserve_move': '재관측 이동'}
+NEED_MOVE = 'NEED_REOBSERVATION_MOVE'        # pick()의 실패 사유: 차체를 옮긴 뒤 다시 봐야 한다(설계 9.7절)
+REOBSERVE_MOVE_MAX = 0.35                     # 재관측 이동으로 옮길 수 있는 최대 거리(m). 넘으면 옮기지 않는다
 HOLDING_NAMES = {ManipulateObject.Result.HOLDING_YES: '물고 있음', ManipulateObject.Result.HOLDING_NO: '물고 있지 않음',
                  ManipulateObject.Result.HOLDING_UNKNOWN: '알 수 없음'}
 OPERATION_NAMES = {ManipulateObject.Goal.OPERATION_PICK: 'PICK', ManipulateObject.Goal.OPERATION_PLACE: 'PLACE',
@@ -215,6 +218,10 @@ class TaskManager(Node):
         # 조작 로봇 -> (물체 ID, 시작한 단조 시각): 작업대에서 인식으로 집는 중인 물체. 그동안 그 로봇이 낸 집기 후보
         # 묶음이 어느 물체의 것인지 Agent 창구가 정하는 데 쓴다(인식만으로는 물체 ID를 모른다)
         self.picking = {}
+        self.move_hint = {}                           # 조작 로봇 -> (인식 위치, 예상 지점): 재관측 이동 요구의 근거
+        # 로봇 -> 정밀 정차가 끝난 자리(x, y, yaw): 정차 목표 + 정차 서버가 잰 오차. 정밀 정차 뒤에는 위치 추정(amcl_pose)이
+        # 갱신되지 않을 수 있어(움직인 거리가 작다) 재관측 이동은 이것을 지금 자리로 쓴다. 다시 주행하면 지운다
+        self.docked_at = {}
         self.in_handover, self.load_unknown_since, self.transfer_count = {}, {}, 0
         self.stopped = {}                             # 팀 -> 멈춘 사유. 들어 있으면 그 팀은 더 움직이지 않는다
         # 이동시간 예측(설계 4.4절): 모델 파일을 주면 주행 구간마다 출발 전 예측과 실제 걸린 시간을 기록한다.
@@ -238,6 +245,10 @@ class TaskManager(Node):
         self.d_session = uuid.uuid4().hex[:12]
         # 시험용 주입: 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(응답 유실 시험 E-04). 운용에서는 0
         self.lost_responses_left = int(self.declare_parameter('inject_lost_responses', 0).value)
+        # 시험용 주입(설계 9.7절 재관측 이동 시험): 첫 회차에 조작 로봇이 입고 도크에서 이만큼(m) 덜 들어가 선다(음수면 더 들어간다).
+        # 작업 관리의 계획은 원래 자리 그대로다: 실제 정차가 어긋난 것과 같다. 운용에서는 0
+        self.inject_dock_short = float(self.declare_parameter('inject_dock_short', 0.0).value)
+        self.dock_short_used = set()
         pose_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for robot in sorted(self.fleet.robots):          # Fleet의 모든 로봇(예비 포함): 바꿔 앉혔을 때 바로 부를 수 있게
             self.nav[robot] = ActionClient(self, NavigateToPose, f'/{robot}/navigate_to_pose', callback_group=self.group)
@@ -1854,6 +1865,7 @@ class TaskManager(Node):
         goal.pose.pose.position.x, goal.pose.pose.position.y = float(pose[0]), float(pose[1])
         goal.pose.pose.orientation.z, goal.pose.pose.orientation.w = math.sin(pose[2] / 2), math.cos(pose[2] / 2)
         attempt = 0
+        self.docked_at.pop(robot, None)
         while attempt < attempts:
             if not self.wait_clear(robot):
                 return False
@@ -1905,6 +1917,11 @@ class TaskManager(Node):
                 continue                              # 보류로 세웠다: 풀리면 지금 자리에서 다시 정차한다
             ok = (response is not None and response != 'stopped' and response.status == GoalStatus.STATUS_SUCCEEDED
                   and response.result.status == DockAtPose.Result.STATUS_SUCCEEDED)
+            if ok:
+                # 정차 서버가 잰 오차(along: 양수면 목표에 못 미침, cross: 양수면 접근선의 왼쪽)로 실제 자리를 정한다
+                res, c, s = response.result, math.cos(target[2]), math.sin(target[2])
+                self.docked_at[robot] = (target[0] - res.along_error_m * c - res.cross_error_m * s,
+                                         target[1] - res.along_error_m * s + res.cross_error_m * c, target[2])
             if not ok:
                 self.record('dock_failed', robot=robot, location=goal.location_id, halted=bool(self.held(robot)),
                             response='없음' if response is None else response if isinstance(response, str)
@@ -2001,7 +2018,8 @@ class TaskManager(Node):
             return dict(unknown, message=f'실행기: {r.message}')
         ok = response.status == GoalStatus.STATUS_SUCCEEDED and r.status == ExecuteLocalTask.Result.STATUS_SUCCEEDED
         return dict(ok=ok, answered=True, error=r.manipulation_error_code, phase=r.failed_phase, holding=r.tool_holding, message=r.message,
-                    candidate=r.grasp_candidate, grasp_yaw=r.grasp_yaw_rad)
+                    candidate=r.grasp_candidate, grasp_yaw=r.grasp_yaw_rad,
+                    object=(r.object_pose.pose.position.x, r.object_pose.pose.position.y) if r.object_pose.header.frame_id else None)
 
     def local_task(self, robot, kind, task_id='ops', **fields):
         """조작이 아닌 로컬 작업(잠금·해제·적재 확인)을 로봇의 실행기에 맡긴다. 결과: (성공, 설명)."""
@@ -2109,6 +2127,13 @@ class TaskManager(Node):
                 return True, '', False
             if not r['answered']:
                 return False, r['message'], False
+            # 관측 단계에서 멈췄다(집으러 들어가지 않았다): 기동 직후라 보유 상태가 '알 수 없음'이어도 집게는 이 물체에 닿지 않았다
+            if (r['error'] == R.ERROR_NEED_REOBSERVATION_MOVE and r['object'] and r['phase'] == 'DETECT'
+                    and r['holding'] in (R.HOLDING_NO, R.HOLDING_UNKNOWN)):
+                # 인식한 물체가 예상 지점에서 벗어났다(차체 정차가 어긋남). 집으러 들어가지 않았다: 팔을 접고 돌려보내면
+                # 팀 루프가 인계를 멈추고 차체를 옮긴 뒤 다시 본다(재관측 이동, 설계 9.7절)
+                self.move_hint[robot] = (r['object'], target)
+                return False, NEED_MOVE, self.stow(robot, task)
             if r['holding'] != R.HOLDING_NO:
                 # 물고 있거나 알 수 없다: 물체가 어디 있는지 확정할 수 없으므로 자동으로 다시 하지 않는다
                 return False, f'{r["message"]} (보유 상태: {HOLDING_NAMES.get(r["holding"], "?")})', False
@@ -2204,6 +2229,54 @@ class TaskManager(Node):
         return self.together(manip_job, transport_job)
 
     # ── 팀 한 조의 작업 흐름 ─────────────────────────────────────────────
+    def reobserve_move(self, team_id, task, m, source):
+        """재관측 이동(설계 9.7절 "재관측에 차체 이동이 필요하면 … D가 종료·물체 지지·팔 안전 상태를 확인한 뒤 주행하며,
+        정차·정지 확인 후 새 재관측·조작 Action을 시작한다. 인계 잠금 중에는 인계 중단·잠금 해제 절차를 먼저 적용한다").
+        조작은 끝났고(pick이 결과를 받았다) 집게는 비었으며(HOLDING_NO) 팔은 접혔다(pick이 접었다). 순서:
+          1. 예산(재관측 이동 2회, 재관측·정차와 따로 센다)과 옮길 거리(REOBSERVE_MOVE_MAX)를 본다
+          2. 두 로봇의 인계 잠금을 명시적으로 푼다(실행기가 팔이 접힌 것을 확인해야 풀린다)
+          3. 실제 위치(위치 추정)와 인식 위치로 새 정차 자리를 정해 조작 로봇만 다시 정차한다(운송 로봇은 그대로)
+          4. 다시 인계 잠금(두 로봇의 실제 정지 확인)
+        결과: (새 정차 자리와 기준선, 새 예상 지점) / False(옮기지 않았다: 잠금은 그대로) / None(절차 중 실패)."""
+        detected, expected = self.move_hint.pop(m, (None, None))
+        park, edge = source[m]
+        pose = self.docked_at.get(m)                  # 정밀 정차가 끝난 자리(없으면 위치 추정)
+        if pose is None and m not in self.pose_bad:
+            pose = self.poses.get(m)
+        if detected is None or pose is None:
+            task['move_why'] = '재관측 이동: 인식 위치나 조작 로봇의 위치를 몰라 옮기지 않았다'
+            return False
+        dx, dy = detected[0] - expected[0], detected[1] - expected[1]       # 조작 로봇 차체 기준
+        new_park, target, shift = reobserve_park(pose, park[2], detected, expected)
+        if shift > REOBSERVE_MOVE_MAX:
+            task['move_why'] = f'재관측 이동: 상자가 {shift:.2f} m 벗어나 옮길 수 있는 거리({REOBSERVE_MOVE_MAX} m)를 넘는다'
+            return False
+        if not self.spend(task, 'reobserve_move'):
+            task['move_why'] = f'재관측 이동 예산 {LIMITS["reobserve_move"]}회를 다 썼다'
+            return False
+        used = task['budget']['reobserve_move']
+        self.set_task(task, state=GroupTask.STATE_RETRY_PENDING,
+                      message=f'{KIND_NAMES["reobserve_move"]} {used}/{LIMITS["reobserve_move"]}: 상자가 예상 지점에서 '
+                              f'({dx:+.2f}, {dy:+.2f}) m — 인계를 멈추고 {m}를 옮긴다')
+        self.record('reobserve_move', team=team_id, task_id=task['id'], robot=m, offset=[round(dx, 3), round(dy, 3)],
+                    from_pose=[round(pose[0], 3), round(pose[1], 3)], park=[round(v, 3) for v in new_park], phase='start')
+        self.get_logger().warn(f'[{team_id}] 재관측 이동: 상자가 ({dx:+.2f}, {dy:+.2f}) m 벗어났다 — 인계 잠금을 풀고 {m}를 '
+                               f'({new_park[0]:.2f}, {new_park[1]:.2f})로 옮긴다')
+        if not self.handover(team_id, False):
+            self.record('reobserve_move', team=team_id, task_id=task['id'], robot=m, phase='unlock_failed')
+            return None
+        if not self.arrive(m, new_park, edge):
+            self.record('reobserve_move', team=team_id, task_id=task['id'], robot=m, phase='dock_failed')
+            return None
+        if not self.handover(team_id, True):
+            self.record('reobserve_move', team=team_id, task_id=task['id'], robot=m, phase='relock_failed')
+            return None
+        self.set_task(task, state=GroupTask.STATE_RUNNING, message='')
+        after = self.docked_at.get(m) or self.poses.get(m)
+        self.record('reobserve_move', team=team_id, task_id=task['id'], robot=m, phase='done',
+                    pose=[round(v, 3) for v in after] if after else None, target=[round(v, 3) for v in target])
+        return (new_park, edge), target
+
     def team_loop(self, team_id):
         docked, resume = False, False
         while rclpy.ok():
@@ -2238,7 +2311,15 @@ class TaskManager(Node):
                 continue
             if not docked:
                 self.get_logger().info(f'[{team_id}] 입고 도크로 간다')
-                if not self.arrive_pair(m, source[m], t, source[t]):
+                m_park = source[m]
+                if self.inject_dock_short and team_id not in self.dock_short_used:
+                    self.dock_short_used.add(team_id)
+                    (px, py, pyaw), edge = source[m]
+                    d = self.inject_dock_short
+                    m_park = ((px - d * math.cos(pyaw), py - d * math.sin(pyaw), pyaw), edge)
+                    self.record('inject_dock_short', team=team_id, robot=m, short_m=d)
+                    self.get_logger().warn(f'[시험용] {m}가 입고 도크에서 {d:.2f} m 덜 들어가 선다(계획은 원래 자리)')
+                if not self.arrive_pair(m, m_park, t, source[t]):
                     if self.fleet.generation[team_id] != seat_gen:
                         # 가는 도중 한 로봇을 예비로 바꿨다(실은 것 없음, 작업은 아직 배정 전): 새 로봇으로 같은 회차를 다시 한다
                         self.get_logger().warn(f'[{team_id}] 예비로 바꿨다: 새 로봇으로 입고 도크부터 다시 간다')
@@ -2268,8 +2349,24 @@ class TaskManager(Node):
                 with self.lock:
                     self.picking[m] = (task['object'], boottime())
                 try:
-                    before = (lambda: self.observe_for_preference(m, task, PICK_FROM_TABLE)) if self.sim_apply else None
-                    ok, why, safe = self.pick(m, task, PICK_FROM_TABLE, perception=True, before=before)
+                    target = PICK_FROM_TABLE
+                    while True:
+                        before = (lambda: self.observe_for_preference(m, task, target)) if self.sim_apply else None
+                        ok, why, safe = self.pick(m, task, target, perception=True, before=before)
+                        if why != NEED_MOVE:
+                            break
+                        if not safe:                 # 팔을 접지 못했다: 옮기지 않는다
+                            why = '재관측 이동 앞에서 팔을 접지 못했다'
+                            break
+                        moved = self.reobserve_move(team_id, task, m, source)
+                        if moved is None:
+                            ok, why, safe = False, '재관측 이동을 하지 못했다(인계 해제·정차·다시 잠금 중 실패)', False
+                            break
+                        if moved is False:
+                            ok, why, safe = False, task.get('move_why', '재관측 이동 예산을 다 썼다'), True
+                            break
+                        source[m], target = moved
+                        tray_at_source = self.site.tray(source[m][0], source[t][0])
                 finally:
                     with self.lock:
                         self.picking.pop(m, None)

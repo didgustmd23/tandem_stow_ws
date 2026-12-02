@@ -53,6 +53,7 @@ SIM_APPLY=()
 [ "${TS_SIM_APPLY_CANDIDATES:-0}" = 1 ] && SIM_APPLY=(-p sim_apply_candidates:=true)
 # TS_SIM_APPLY_CANDIDATES=observe: 비교 시험의 대조군. 관측 단계와 의견 선택은 같게 하고 집기에는 싣지 않는다
 [ "${TS_SIM_APPLY_CANDIDATES:-0}" = observe ] && SIM_APPLY=(-p sim_apply_candidates:=true -p sim_observe_only:=true)
+# TS_INJECT_DOCK_SHORT=m: 시험용. 첫 회차에 조작 로봇이 입고 도크에서 m만큼 덜 들어가 선다(음수면 더 들어간다, docs/reobserve.md).
 # TS_INJECT_LOST_RESPONSES=N: 시험용. 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(응답 유실 E-04).
 # 실행 ID로 실행기에 결과를 묻고 이어 가야 한다(같은 동작을 두 번 하지 않는다)
 # 집기 후보 게시(조작 쪽, Agent를 켤 때): 성공 확률 모델이 있으면 후보마다 확률이 붙는다
@@ -70,7 +71,7 @@ if [ "$SUPERVISE" = 1 ]; then
     [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
   fi
   export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
-  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
+  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
   SUP_CMD="ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
   rm -f log/service_ledger.json log/supervisor_ledger.json
@@ -82,7 +83,7 @@ if [ "$SUPERVISE" = 1 ]; then
   echo "[시연] 프로세스 감독: 작업 관리·감독기는 시험 하네스가, ${SUP[*]}는 공용 감독기가 띄운다"
 else
   ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
-    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" \
+    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p inject_dock_short:="${TS_INJECT_DOCK_SHORT:-0.0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" \
     > log/task_manager.log 2>&1 &
   if [ "$AGENT_MODE" != OFF ]; then
     ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \

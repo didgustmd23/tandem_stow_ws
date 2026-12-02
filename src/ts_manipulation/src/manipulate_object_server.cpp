@@ -8,6 +8,8 @@
 //
 // 동작(operation)별 단계:
 //   PICK   [관측 자세로 이동 → 인식 결과 대기]* → 집게 열기 → 집을 곳 위로 이동 → 직선 하강
+//          (* 인식한 상자가 예상 지점에서 reobserve_move_offset_m 넘게 벗어나면 집지 않고 ERROR_NEED_REOBSERVATION_MOVE로
+//             끝낸다: 차체를 옮기는 것은 작업 관리다, docs/reobserve.md)
 //          → 집게 닫기 → 직선 상승               (* use_perception일 때만)
 //   PLACE  운반 자세로 이동 → 놓을 곳 위로 직선 이동 → 직선 하강 → 집게 열기 → 직선 상승
 //          → 운반 자세로 직선 후퇴 → 접은 자세
@@ -115,6 +117,12 @@ public:
     observe_height_ = param<double>("observe_height", 0.50);
     observe_dwell_ = param<double>("observe_dwell", 2.5);     // OBSERVE: 인식 결과를 받은 뒤 관측 자세에 머무는 시간(초)
     detection_timeout_ = param<double>("detection_timeout", 15.0);
+    // 재관측 이동 요구(설계 9.7절 "재관측에 차체 이동이 필요하면 C는 NEED_REOBSERVATION_MOVE와 관측 요구를 A에 보고하고
+    // 로컬 Action을 종료한다"): 작업대에서 인식한 상자가 예상 지점에서 이만큼(수평, m) 넘게 벗어나면 집으러 들어가지 않는다.
+    // 차체 정차가 어긋난 것이다. 0이면 끈다. C가 이동을 직접 부르지 않는다(작업 관리가 옮긴다)
+    reobserve_move_offset_ = param<double>("reobserve_move_offset_m", 0.10);
+    // 인식한 물체의 높이가 예상 지점과 이만큼 넘게 다르면 상자로 보지 않는다(재관측 이동을 요구하지 않는다)
+    reobserve_height_tolerance_ = param<double>("reobserve_height_tolerance_m", 0.15);
     // 집을 때 공구의 방향(공구 x축이 차체 x축과 이루는 각). 집게는 180도 돌려도 같으므로 0과 π는 잡는 모양이 같다.
     // π로 두는 이유: 집게 카메라가 공구의 y축 쪽에 달려 있는데, π일 때 그쪽이 차체의 왼쪽(운송 로봇이 서는 쪽)이다.
     // 0으로 두면 적재함을 볼 때 손목을 180도 돌려야 하고, 그 동작의 경로 계획이 자주 실패했다.
@@ -550,6 +558,7 @@ private:
     const uint16_t gripper = ManipulateObject::Result::ERROR_GRIPPER;
 
     std::optional<geometry_msgs::msg::Pose> carry;     // 단계들이 실행 시점에 참조하므로 여기서 선언한다
+    double move_offset = -1.0;                          // 재관측 이동이 필요해 멈췄으면 예상 지점과의 수평 거리(m)
     std::optional<geometry_msgs::msg::PoseStamped> measured_container;
     std::vector<Step> steps;
     if (is_observe) {
@@ -603,6 +612,20 @@ private:
         steps.push_back({"DETECT", "상자 인식 결과 대기", ManipulateObject::Result::ERROR_NO_DETECTION,
             [&] {
               if (!waitForDetection(object, box_yaw)) {
+                return false;
+              }
+              const double off = std::hypot(object[0] - t.x, object[1] - t.y);
+              if (reobserve_move_offset_ > 0.0 && std::abs(object[2] - t.z) > reobserve_height_tolerance_) {
+                // 높이가 맞지 않는다: 작업대 위의 상자가 아니라 다른 것을 잡았다(카메라에 바닥이 많이 들면 바닥 위 물체를
+                // 상자로 본다). 이 위치로 차체를 옮기지 않는다: 인식 실패로 끝낸다
+                RCLCPP_WARN(log_, "인식한 물체의 높이 %.3f가 예상 %.3f와 %.2f m 넘게 달라 상자로 보지 않는다", object[2], t.z,
+                  reobserve_height_tolerance_);
+                return false;
+              }
+              if (reobserve_move_offset_ > 0.0 && off > reobserve_move_offset_) {
+                move_offset = off;
+                RCLCPP_WARN(log_, "인식한 상자가 예상 지점에서 %.3f m 벗어났다(기준 %.2f m): 집지 않고 재관측 이동을 요구한다",
+                  off, reobserve_move_offset_);
                 return false;
               }
               candidate = selectCandidate(*goal, box_yaw, tool_yaw);
@@ -691,6 +714,12 @@ private:
         if (require_lease_ && !leaseValid(lease_why)) {     // lease를 잃어 동작을 멈춘 것이다
           result->error_code = ManipulateObject::Result::ERROR_LEASE;
           result->message = std::string(steps[i].what) + " 단계 도중 멈췄다: " + lease_why;
+        }
+        if (move_offset >= 0.0) {
+          result->error_code = ManipulateObject::Result::ERROR_NEED_REOBSERVATION_MOVE;
+          char text[160];
+          snprintf(text, sizeof(text), "인식한 상자가 예상 지점에서 %.3f m 벗어나 차체를 옮긴 뒤 다시 봐야 한다", move_offset);
+          result->message = text;
         }
         RCLCPP_ERROR(log_, "[단계 %zu/%zu] %s 실패 — 중단", i + 1, steps.size(), steps[i].what);
         break;
@@ -1318,7 +1347,8 @@ private:
   std::atomic<bool> busy_{false};
   std::thread worker_;
   std::string group_, ee_link_, base_frame_, stow_state_, gripper_action_;
-  double observe_height_{0.55}, detection_timeout_{15.0}, observe_dwell_{2.5};
+  double observe_height_{0.55}, detection_timeout_{15.0}, observe_dwell_{2.5}, reobserve_move_offset_{0.10};
+  double reobserve_height_tolerance_{0.15};
   double grasp_yaw_{M_PI}, tcp_offset_{0.2}, approach_height_{0.12}, align_min_yaw_{0.087};
   double carry_radius_{0.45}, carry_lift_{0.15}, carry_max_tool_z_{0.99};
   std::optional<Eigen::Vector3d> arm_base_;

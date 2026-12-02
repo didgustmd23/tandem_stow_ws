@@ -138,3 +138,18 @@ class Site:
     @staticmethod
     def rack_of(slot_id):
         return slot_id.split('/')[0]
+
+
+def reobserve_park(pose, yaw, detected, expected):
+    """재관측 이동(설계 9.7절)의 새 정차 자리. 판정만 한다.
+    pose: 조작 로봇의 지금 실제 위치(x, y, 지도), yaw: 정차 자리의 방향(rad),
+    detected·expected: 인식한 물체와 예상 지점(조작 로봇 차체 기준, (x, y[, z])).
+    결과: (새 정차 자리 (x, y, yaw), 새 자리 기준의 다음 예상 지점 (x, y[, z]), 옮길 거리 m).
+    지금 자리에서 (인식 - 예상)만큼 옮기면 물체가 예상 지점에 온다. 방향은 그대로 둔다."""
+    dx, dy = detected[0] - expected[0], detected[1] - expected[1]
+    c, s = math.cos(yaw), math.sin(yaw)
+    new_park = (pose[0] + c * dx - s * dy, pose[1] + s * dx + c * dy, yaw)
+    world = (pose[0] + c * detected[0] - s * detected[1], pose[1] + s * detected[0] + c * detected[1])
+    bx, by = world[0] - new_park[0], world[1] - new_park[1]
+    target = (c * bx + s * by, -s * bx + c * by) + tuple(expected[2:])
+    return new_park, target, math.hypot(dx, dy)
