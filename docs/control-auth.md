@@ -14,7 +14,7 @@
 | 구동 | `rt/*cmd_vel*` | Nav2 내부 사슬(`cmd_vel_nav`, `cmd_vel_smoothed`), `cmd_vel_request`(게이트 입력), `cmd_vel`(게이트 출력), `platform/cmd_vel`, 원격 조종 입력 |
 | 상태·입력 | `rt/*/actuation_state`, `rt/*/load_state`, `rt/inbound/*`, `rt/*/amcl_pose`, `rt/*/initialpose`, `rt/*/battery_state`, `rt/*/battery_low`, `rt/fleet/time_validity`, `rt/*_controller/joint_trajectory` | 구동 상태(정지 확인), 적재 판정, 입고, 위치 추정과 초기 위치, 잔량, 시간 유효성, 궤적 제어기의 직접 입력 |
 | Action 전부 | `*/_action/*` | 실행(`execute_local_task`), 조작(`manipulate_object`), 정차(`dock_at_pose`), 충전, Nav2 전체, MoveIt(`move_action`, `execute_trajectory`), 팔·집게 제어기 |
-| 서비스 | `rq`·`rr` 각각: `*/set_drive_lock*`, `fleet/assignment_check*`, `*/controller_manager/*`(MoveIt의 `moveit_simple_controller_manager` 매개변수 서비스와 겹치지 않게 빗금을 넣는다), `*/battery/reset*`, 운영자 요청 6개, `fleet/supervisor/restart*`. 그리고 `r?/*/executor/*` | 구동 잠금, 실행 조회·lease(와 lease 회수 토픽), 배정 확인, 제어기 관리자(켜기·끄기·바꾸기), 잔량 초기화, 전체 정지·보류·재검토·작업 취소·통로 가중치·사후 조치, 재시작 허가 |
+| 서비스 | `rq`·`rr` 각각: `*/set_drive_lock*`, `fleet/assignment_check*`, `*/controller_manager/*`(MoveIt의 `moveit_simple_controller_manager` 매개변수 서비스와 겹치지 않게 빗금을 넣는다), `*/battery/reset*`, 운영자 요청 6개, `fleet/supervisor/restart*`. 그리고 `r?/*/executor/*`, `r?/*/_container/*` | 구동 잠금, 실행 조회·lease(와 lease 회수 토픽), 배정 확인, 제어기 관리자(켜기·끄기·바꾸기), 잔량 초기화, 전체 정지·보류·재검토·작업 취소·통로 가중치·사후 조치, 재시작 허가, 노드 컨테이너의 적재(`load_node` 등. 막지 않으면 아무 프로세스나 Nav2·위치 추정 컨테이너에 노드를 넣어 그 enclave의 구동 권한을 얻는다. Nav2 enclave만 쓴다) |
 
 ## 2. enclave
 
