@@ -45,6 +45,27 @@ processes:
     ready: {node: /robot_1/manipulation_server, action: /robot_1/manipulate_object}
     ready_timeout_s: 180
 
+  # team_2의 조작 로봇(robot_3): 두 팀 동시 운영(설계 13.2절 P6, TS_TEAMS="team_1 team_2")에서만 켠다
+  box_detector_robot_3:
+    team: team_2
+    command: ros2 run ts_perception box_detector --ros-args -r __ns:=/robot_3 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
+    log: log/box_detector_robot_3.log
+    ready: {node: /robot_3/box_detector}
+  tray_detector_robot_3:
+    team: team_2
+    command: ros2 run ts_perception tray_detector --ros-args -r __ns:=/robot_3 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
+    log: log/tray_detector_robot_3.log
+    ready: {node: /robot_3/tray_detector}
+  manipulation_server_robot_3:
+    team: team_2
+    command: >-
+      ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_3/
+      velocity_scale:=${TS_ARM_SPEED} inject_grasp_failures:=${TS_INJECT_GRASP_FAILURES}
+      verify_holding:=${TS_VERIFY_HOLDING} gripper_grasp:=${TS_GRIPPER_GRASP} require_lease:=${TS_REQUIRE_LEASE}
+    log: log/manipulation_robot_3.log
+    ready: {node: /robot_3/manipulation_server, action: /robot_3/manipulate_object}
+    ready_timeout_s: 180
+
   # E(ML) 집기 후보 게시
   grasp_candidates:
     team: team_1

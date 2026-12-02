@@ -98,28 +98,42 @@ for _robot in FLEET:
     node.create_subscription(ActuationState, f'/{_robot}/actuation_state', lambda m, r=_robot: gates.__setitem__(r, m), 10)
 
 
+# 운영하는 팀: TS_TEAMS(기본 team_1). 팀이 여럿이면 모든 팀이 끝나야 끝이다(설계 13.2절 P6)
+TEAMS = os.environ.get('TS_TEAMS', 'team_1').split()
+
+
 def team_finished():
-    """기록 파일의 마지막 팀 사건: 회차가 끝났거나 팀이 멈췄으면 그 종류, 아니면 None."""
-    last = None
+    """팀마다 기록 파일의 마지막 팀 사건(회차 끝, 팀 멈춤, 입고 지점 보류)."""
+    last = {}
     try:
         for line in open(ledger):
             entry = json.loads(line)
             if entry['wall_time'] >= t0 - 5 and entry['kind'] in ('trip_done', 'team_stopped', 'station_hold'):
-                last = entry
+                last[entry.get('team', '')] = entry
     except (OSError, ValueError):
         pass
     return last
+
+
+def summarize(last):
+    """판정에 쓸 하나의 사건: 멈춘 팀이 있으면 그것, 모든 팀이 대기 위치로 돌아왔으면 마지막 복귀, 아니면 None."""
+    stopped = [e for e in last.values() if e['kind'] in ('team_stopped', 'station_hold')]
+    if stopped:
+        return stopped[0]
+    if all(t in last and last[t].get('returned_to') == 'home' for t in TEAMS):
+        return max((last[t] for t in TEAMS), key=lambda e: e['wall_time'])
+    return None
 
 
 finished = None
 while time.time() - t0 < timeout:
     rclpy.spin_once(node, timeout_sec=0.5)
     terminal = [t for t in tasks.values() if t.state in (GroupTask.STATE_COMPLETED, GroupTask.STATE_FAILED, GroupTask.STATE_CANCELED)]
-    finished = team_finished()
+    finished = summarize(team_finished())
     # 팀이 멈췄거나 입고 지점을 보류했으면(대기 작업이 남아 있어도) 끝이다
     if finished and finished['kind'] in ('team_stopped', 'station_hold'):
         break
-    # 작업이 모두 끝났어도 대기 위치로 돌아온 것이어야 끝이다(입고 도크로 돌아왔으면 다음 회차가 이어진다)
+    # 작업이 모두 끝났어도 모든 팀이 대기 위치로 돌아온 것이어야 끝이다(입고 도크로 돌아왔으면 다음 회차가 이어진다)
     if len(tasks) >= expected and len(terminal) == len(tasks) and finished and finished.get('returned_to') == 'home':
         break
     finished = None
@@ -178,6 +192,32 @@ wrong = [f'{cid}={CORRIDOR.get(state, "?")}' for cid, (state, _) in sorted(corri
 print('[결과] 통로: ' + ', '.join(f'{cid} {CORRIDOR.get(state, "?")}' for cid, (state, _) in sorted(corridors.items()))
       + (' — 판정하지 않음(로봇이 선 자리 그대로)' if any_corridor else ' — 기대한 대로' if not wrong else ' — 기대와 다름: ' + ', '.join(wrong)) + f'; 동시에 허가된 통로 수의 최대 {max_busy[0]}')
 ok = ok and (not wrong or any_corridor)
+# 팀별 완료 수(팀이 여럿일 때만): 팀마다 기대한 만큼 끝났는지는 위의 작업별 판정이 본다. 여기서는 나눠 보인다
+if len(TEAMS) > 1:
+    per = {t: sum(1 for x in tasks.values() if x.team_id == t and x.state == GroupTask.STATE_COMPLETED) for t in TEAMS}
+    print('[결과] 팀별 완료: ' + ', '.join(f'{t} {n}개' for t, n in per.items()))
+    idle = [t for t, n in per.items() if n == 0]
+    if idle:
+        print(f'[결과] 일하지 않은 팀이 있다: {", ".join(idle)}'); ok = False
+# 통로 단일 점유(기록 기준): 한 통로가 FREE로 돌아오기 전에 다른 로봇이 그 통로를 받은 적이 있는가
+owner, overlap = {}, []
+try:
+    for line in open(ledger):
+        entry = json.loads(line)
+        if entry['wall_time'] < t0 - 5:
+            continue
+        if entry['kind'] == 'corridor':
+            cid, state, who = entry['corridor'], entry['state'], entry.get('owner', '')
+            if state == 'FREE' or not who:
+                owner.pop(cid, None)
+            elif owner.get(cid) and owner[cid] != who:
+                overlap.append(f'{cid}: {owner[cid]}·{who}')
+            else:
+                owner[cid] = who
+except (OSError, ValueError):
+    pass
+print('[결과] 통로 단일 점유: ' + ('겹침 없음' if not overlap else '겹침 ' + ', '.join(overlap)))
+ok = ok and not overlap
 retries = {}
 try:
     for line in open(ledger):

@@ -5,7 +5,7 @@
 | [progress.md](progress.md) | 진행 현황: 끝난 것, 한계가 있는 것, 아직 안 한 것, 다음에 할 것 |
 | [scenarios/](scenarios/README.md) | 설계 13절 시나리오(TC·E·P) 대조표와 유즈케이스, 시나리오별 시퀀스 다이어그램(Mermaid) |
 | [supervisor.md](supervisor.md) | 프로세스 감독(설계 5-B): 공용 감독기, 시험 하네스, 재시작 원장, E-20 결과, 한계 |
-| [fleet.md](fleet.md) | Fleet과 역할별 예비 재배정(설계 5-C): 4대 구성, 재배정 조건, 1·2·4대 부하(P2), 4대 운영(P3), E-33 결과, 한계 |
+| [fleet.md](fleet.md) | Fleet과 역할별 예비 재배정(설계 5-C): 4대 구성, 재배정 조건, 1·2·4대 부하(P2), 4대 운영(P3), E-33 결과, 두 팀 동시 운영(P6), 한계 |
 | [agent.md](agent.md) | E 계층(LLM Agent): 지금 있는 것, 실행, 구조, 작업 관리의 검증, 검증 결과, 설계와 다른 점 |
 | [ml.md](ml.md) | ML 항목: 이동시간 예측(XGBoost)과 위치 이상 탐지(Isolation Forest)의 구성, 평가 결과, 한계. 가상환경과 자료 수집 |
 | [experiments.md](experiments.md) | 실험 기록: 가제보 메모리 누수 조사, 렌더링 어댑터 비교, 제어 이상 탐지기 조정 |
