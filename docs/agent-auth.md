@@ -1,6 +1,6 @@
 # 발신자 인증 1단계: Agent 평면 SROS2와 ASSISTED 관문 (설계 5.1·7.6절, 계약 D-18, E-23·E-26)
 
-[auth-design.md](auth-design.md)의 1단계(5~7절)를 구현했다. 작업 관리·Agent·관제 중계만 SROS2로 띄우고, Agent 토픽(계획·제안·추론 상태·snapshot)만 보호한다(혼합 구성). 로봇 제어 경로(구동 잠금, 속도 명령, 조작 Action 등)는 이 단계의 보호 밖이다(2단계, [auth-design.md](auth-design.md) 9.4절).
+[auth-design.md](auth-design.md)의 1단계(5~7절)를 구현했다. 작업 관리·Agent·관제 중계만 SROS2로 띄우고, Agent 토픽(계획·제안·추론 상태·snapshot)만 보호한다(혼합 구성). 로봇 제어 경로(구동 잠금, 속도 명령, 조작 Action 등)는 2단계에서 보호한다([control-auth.md](control-auth.md)). `TS_SECURITY=1`은 두 단계를 함께 켠다.
 
 ## 1. 구성
 
@@ -60,7 +60,7 @@ TS_SECURITY=1 TS_AGENT_MODE=ASSISTED bash scripts/demo_ops.sh --headless 2
 | F2 기간이 지난 권한 | 노드가 뜨지 못함 |
 | G1 보안을 끈 작업 관리의 ASSISTED 요청 | `NONE`, ADVISORY로 낮춤 |
 | G2 점검 기록이 없는 보안 작업 관리의 ASSISTED 요청 | `ENFORCED`, ADVISORY로 낮춤 |
-| H 점검 통과 뒤 ASSISTED 요청 | `VERIFIED`, ASSISTED로 뜸 |
+| H 점검 통과 뒤 ASSISTED 요청 | `VERIFIED`, ASSISTED로 뜸(2단계 뒤로는 제어 평면 점검 기록도 필요하다. 이 점검은 그 조건을 끄고 Agent 평면만 본다) |
 
 회귀: 아래 표(4절)에 이어 적는다.
 
@@ -75,7 +75,7 @@ TS_SECURITY=1 TS_AGENT_MODE=ASSISTED bash scripts/demo_ops.sh --headless 2
 
 ## 5. 설계와 다른 점, 한계
 
-- **로봇 제어 경로는 보호 밖이다.** 구동 잠금 서비스, 속도 명령, 조작·정차 Action, 팔·집게 제어기는 같은 도메인의 아무 프로세스가 부를 수 있다(0단계의 감지·차단은 있다). 2단계(제어 평면 보호, 1~2주)가 남았다.
+- **로봇 제어 경로는 이 단계의 보호 밖이었다.** 2단계([control-auth.md](control-auth.md))에서 구동 잠금 서비스, 속도 명령, 조작·정차 Action, 팔·집게 제어기, 운영자 요청을 보호 이름에 넣었다. 작업 관리의 `VERIFIED`에는 두 점검 기록(`log/auth_check.json`, `log/control_auth_check.json`)이 모두 필요하다.
 - 거버넌스가 인증되지 않은 참여자를 받아들인다(혼합 구성). 디스커버리 자체는 보호하지 않는다.
 - ASSISTED의 반영 범위는 후보 선호뿐이다. 운영 중 상향 요청(D-18)은 받지 않는다(시작할 때만 정한다).
 - 인증서(신원)의 유효 기간은 `ros2 security` 기본(10년)이고 권한만 365일이다. 폐기 목록(CRL)은 만들지 않았다.

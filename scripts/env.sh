@@ -42,6 +42,13 @@ if [ "${TS_SECURITY:-0}" = 1 ]; then
 else
   export TS_SEC_ENV=""
 fi
+# 2단계(제어 평면, docs/control-auth.md): 남의 launch(Gazebo, Clearpath, Nav2, MoveIt)가 띄우는 노드에는 --enclave를 줄 수
+# 없으므로 프로세스의 환경으로 enclave를 준다. 그 launch가 띄우는 모든 노드가 같은 enclave가 된다.
+#   $(ts_sec gate_robot_1) ros2 run ...     # 보안을 끄면 빈 값
+ts_sec() {
+  [ "${TS_SECURITY:-0}" = 1 ] && echo "$TS_SEC_ENV ROS_SECURITY_ENCLAVE_OVERRIDE=/tandem_stow/$1"
+  return 0
+}
 # 이 작업공간에서 빌드한 패키지(colcon build)를 불러온다
 [ -f "$TS_WS/install/setup.bash" ] && source "$TS_WS/install/setup.bash"
 # 프로젝트 전용 가상환경(scripts/setup_venv.sh)에 넣은 파이썬 패키지(xgboost 등)를 노드가 찾게 한다.

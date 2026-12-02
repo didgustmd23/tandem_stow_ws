@@ -43,18 +43,18 @@ for d in box_detector tray_detector; do
 done
 : > log/ops_ledger.jsonl
 rm -f log/ops_ledger_state.json   # 시연은 빈 상태에서 시작한다(작업 관리는 상태 파일이 있으면 되살린다)
-ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true > log/task_manager.log 2>&1 &
-ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
+$(ts_sec task_manager) ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true > log/task_manager.log 2>&1 &
+$(ts_sec dashboard) ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 echo "[시연] 시나리오 '$SCENARIO'. 관제 화면: http://localhost:8765/"
 if [ "$SCENARIO" = retry ]; then
-  python3 scripts/inject_fault.py block-corridor C-01
+  $(ts_sec judge) python3 scripts/inject_fault.py block-corridor C-01
   echo "[고장 주입] 첫 집기는 헛집기가 된다(조작 서버의 시험용 주입 1회)"
 elif [ "$SCENARIO" = load-lost ]; then
-  python3 scripts/inject_fault.py remove-in-transit box_001 &
+  $(ts_sec judge) python3 scripts/inject_fault.py remove-in-transit box_001 &
 else
-  python3 scripts/inject_fault.py remove-on-descend box_002 &
+  $(ts_sec judge) python3 scripts/inject_fault.py remove-on-descend box_002 &
 fi
-python3 scripts/check_ops.py 2 --timeout 1500 "${EXPECT[@]}"
+$(ts_sec judge) python3 scripts/check_ops.py 2 --timeout 1500 "${EXPECT[@]}"
 RESULT=$?
 pkill -f inbound_feeder 2>/dev/null; pkill -f inject_fault 2>/dev/null
 echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."

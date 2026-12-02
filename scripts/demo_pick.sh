@@ -42,11 +42,11 @@ for n in $(seq 1 "$COUNT"); do
       --req "name: \"$BOX\", position: {${SHIFT_POS[$((n - 1))]}, z: 0.553}" >/dev/null
     echo "[시연] $BOX 를 예상 위치에서 어긋나게 옮겼다 (${SHIFT_POS[$((n - 1))]})"; sleep 2
   fi
-  python3 scripts/check_pick.py robot_1 robot_2 "$BOX" $CAMERA --slot $((n - 1)) || RESULT=1
+  $(ts_sec control_injector) python3 scripts/check_pick.py robot_1 robot_2 "$BOX" $CAMERA --slot $((n - 1)) || RESULT=1
 done
 echo "[시연] 마지막 확인: 모든 상자가 놓은 자리에 그대로 있는지"
 for n in $(seq 1 "$COUNT"); do
-  python3 scripts/check_pick.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --verify | grep -E "^\[결과\] 상자|종합"
+  $(ts_sec control_injector) python3 scripts/check_pick.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --verify | grep -E "^\[결과\] 상자|종합"
   [ "${PIPESTATUS[0]}" = 0 ] || RESULT=1
 done
 pkill -f inbound_feeder 2>/dev/null

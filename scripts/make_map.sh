@@ -37,7 +37,7 @@ done
 [ $NAV_OK = 1 ] || { echo "[지도] Nav2 시작 실패 — log/map_slam.log 확인. 기존 지도는 그대로 둔다"; exit 1; }
 sleep 5
 echo "[지도] 순회 주행 시작"
-python3 scripts/mapping_drive.py $ROBOT --ros-args -r /tf:=/$ROBOT/tf -r /tf_static:=/$ROBOT/tf_static
+$(ts_sec control_injector) python3 scripts/mapping_drive.py $ROBOT --ros-args -r /tf:=/$ROBOT/tf -r /tf_static:=/$ROBOT/tf_static
 DRIVE=$?
 echo "[지도] 저장"
 ros2 run nav2_map_server map_saver_cli -f "$TS_WS/$OUT" --free 0.25 --occ 0.65 \

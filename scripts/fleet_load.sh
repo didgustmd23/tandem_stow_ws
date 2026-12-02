@@ -39,10 +39,10 @@ for N in "${SETS[@]}"; do
   if [ $ok != 1 ]; then echo "[부하] ${N}대: 제어기가 다 켜지지 않았다(log/fleet_sim_$N.log)"; bash scripts/sim_stop.sh >/dev/null 2>&1; continue; fi
   for r in "${ROB[@]}"; do
     [ "$(role_of "$r")" = 조작 ] || continue
-    timeout 30 ros2 action send_goal "/$r/arm_0_joint_trajectory_controller/follow_joint_trajectory" control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1
+    timeout 30 $(ts_sec control_injector) ros2 action send_goal "/$r/arm_0_joint_trajectory_controller/follow_joint_trajectory" control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1
   done
   sleep 20                                       # 생성 직후의 일시 부하가 가라앉기를 기다린다
-  python3 scripts/fleet_probe.py --robots "${ROB[@]}" --idle "$IDLE" --drive > "log/fleet_load_$N.json.tmp" 2> "log/fleet_probe_$N.err" &
+  $(ts_sec control_injector) python3 scripts/fleet_probe.py --robots "${ROB[@]}" --idle "$IDLE" --drive > "log/fleet_load_$N.json.tmp" 2> "log/fleet_probe_$N.err" &
   PROBE=$!
   sleep $((IDLE / 2 + 5))                        # 대기 측정의 중간에 자원을 잰다
   AVAIL=$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)

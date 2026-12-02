@@ -25,7 +25,7 @@ for TRY in 0 1 2 3; do
     | awk '{print $1}' | xargs -r kill -9 2>/dev/null
   sleep 2
   LOG="log/nav2_retry_$ROBOT.log"
-  ros2 launch "$TS_WS/launch/nav2.launch.py" namespace:="$ROBOT" > "$LOG" 2>&1 &
+  $(ts_sec nav_$ROBOT) ros2 launch "$TS_WS/launch/nav2.launch.py" namespace:="$ROBOT" > "$LOG" 2>&1 &
   disown
 done
 echo "[준비] $ROBOT의 Nav2 시작 실패 — $LOG 확인"

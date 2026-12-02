@@ -33,9 +33,9 @@ for TRY in 1 2 3; do
 done
 [ $NAV_OK = 1 ] || { echo "[준비] 위치 추정 시작 실패 — log/nav_$ROBOT.log 확인"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 1; }
 # 위치 추정을 출발점으로 초기화하고 Nav2가 켜진 것을 확인한다(안 켜졌으면 다시 띄운다)
-python3 scripts/check_dock.py $ROBOT -3.5 0 0 --init -3.5 0 0 --init-only && bash scripts/nav_ensure.sh $ROBOT \
+$(ts_sec control_injector) python3 scripts/check_dock.py $ROBOT -3.5 0 0 --init -3.5 0 0 --init-only && bash scripts/nav_ensure.sh $ROBOT \
   || { echo "[준비] 주행 준비 실패"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 1; }
-python3 scripts/check_reroute.py $ROBOT
+$(ts_sec control_injector) python3 scripts/check_reroute.py $ROBOT
 RESULT=$?
 echo "[시연] 끝 ($([ $RESULT = 0 ] && echo 통과 || echo 실패)). 시뮬레이션을 종료한다(띄워 두려면 TS_KEEP_SIM=1)."
 if [ -n "$TS_KEEP_SIM" ]; then wait $SIM; else bash scripts/sim_stop.sh | tail -1; fi

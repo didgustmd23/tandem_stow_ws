@@ -58,7 +58,9 @@ def start_tm(name, mode, enclave='task_manager', record=None):
         if os.path.exists(stale):
             os.remove(stale)
     cmd = ['ros2', 'run', 'ts_operations', 'task_manager', '--ros-args', '-p', f'agent_mode:={mode}', '-p', f'ledger:={ledger}',
-           '-p', 'require_time_validity:=false', '-p', f'auth_check_record:={record or RECORD}']
+           '-p', 'require_time_validity:=false', '-p', f'auth_check_record:={record or RECORD}',
+           # 이 점검은 Agent 평면만 본다: 제어 평면 점검 기록(check_control_auth.py)은 VERIFIED 조건에서 뺀다
+           '-p', "control_auth_check_record:=''"]
     log = open(os.path.join(WS, 'log', f'auth_check_{name}.log'), 'w')
     env = env_for(None)
     if enclave:

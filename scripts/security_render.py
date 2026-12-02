@@ -17,7 +17,8 @@ from xml.sax.saxutils import escape
 import yaml
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(WS, 'config', 'security')
+# 원본 폴더. TS_SECURITY_SRC로 바꿀 수 있다(시험용 키 저장소를 따로 만들 때)
+SRC = os.environ.get('TS_SECURITY_SRC') or os.path.join(WS, 'config', 'security')
 PREFIX = '/tandem_stow/'
 
 
@@ -26,9 +27,35 @@ def governance(domain):
         return f.read().replace('@DOMAIN@', str(int(domain)))
 
 
+ROBOT = '@R@'
+
+
 def table():
+    """원본 권한 표. 이름에 @R@이 있는 enclave는 robots의 로봇마다 펼친다."""
     with open(os.path.join(SRC, 'permissions.yaml'), encoding='utf-8') as f:
-        return yaml.safe_load(f)
+        t = yaml.safe_load(f)
+    expanded = {}
+    for name, e in t['enclaves'].items():
+        e = e or {}
+        if ROBOT not in name:
+            expanded[name] = e
+            continue
+        for r in t.get('robots', []):
+            expanded[name.replace(ROBOT, r)] = {
+                k: [s.replace(ROBOT, r) for s in v] for k, v in e.items()}
+    t['enclaves'] = expanded
+    return t
+
+
+def dds_names(e):
+    """enclave 항목 → (쓰기, 읽기) DDS 이름. 서비스·Action은 부르는 쪽·받는 쪽 모두 양방향을 허용한다."""
+    pub, sub = list(e.get('publish') or []), list(e.get('subscribe') or [])
+    both = []
+    for s in e.get('services') or []:
+        both += [f'rq/{s}Request', f'rr/{s}Reply']
+    for a in e.get('actions') or []:
+        both += [f'rq/{a}/_action/*', f'rr/{a}/_action/*', f'rt/{a}/_action/*']
+    return pub + both, sub + both
 
 
 def topics(items):
@@ -37,17 +64,17 @@ def topics(items):
 
 def permissions(domain, name, now=None):
     t = table()
-    e = t['enclaves'][name]
+    pub, sub = dds_names(t['enclaves'][name])
     now = now or datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     end = now + datetime.timedelta(days=int(t.get('validity_days', 365)))
     fmt = '%Y-%m-%dT%H:%M:%S'
     rule = ''
-    if e.get('publish') or e.get('subscribe'):
+    if pub or sub:
         rule = (f'      <allow_rule>\n        <domains>\n          <id>{int(domain)}</id>\n        </domains>\n'
-                + (f'        <publish>\n          <topics>\n{topics(e["publish"])}          </topics>\n        </publish>\n'
-                   if e.get('publish') else '')
-                + (f'        <subscribe>\n          <topics>\n{topics(e["subscribe"])}          </topics>\n        </subscribe>\n'
-                   if e.get('subscribe') else '')
+                + (f'        <publish>\n          <topics>\n{topics(pub)}          </topics>\n        </publish>\n'
+                   if pub else '')
+                + (f'        <subscribe>\n          <topics>\n{topics(sub)}          </topics>\n        </subscribe>\n'
+                   if sub else '')
                 + '      </allow_rule>\n')
     return ('<dds xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
             'xsi:noNamespaceSchemaLocation="http://www.omg.org/spec/DDS-SECURITY/20170901/omg_shared_ca_permissions.xsd">\n'

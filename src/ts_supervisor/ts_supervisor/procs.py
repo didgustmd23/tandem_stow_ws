@@ -63,8 +63,22 @@ def expand(command):
     return re.sub(r'\$\{(\w+)\}', lambda m: os.environ.get(m.group(1), ''), command)
 
 
+SECURITY_VARS = ('ROS_SECURITY_ENABLE', 'ROS_SECURITY_STRATEGY', 'ROS_SECURITY_KEYSTORE', 'ROS_SECURITY_ENCLAVE_OVERRIDE')
+
+
+def child_env(env=None):
+    """띄우는 프로세스의 환경. 띄우는 쪽(감독기 등)의 SROS2 자격은 물려주지 않는다: 보안이 필요한 자식은 명령 앞의
+    ${TS_SEC_ENV}·${TS_SEC_*}와 --enclave로 제 자격을 받는다(docs/control-auth.md). 물려주면 자식이 감독기 자격으로 뜬다."""
+    base = dict(os.environ if env is None else env)
+    for k in SECURITY_VARS:
+        base.pop(k, None)
+    return base
+
+
 def spawn(command, log_path, cwd=None, env=None):
-    """명령(문자열이면 환경 변수를 펼친 뒤 나눈다)을 새 세션으로 띄운다. 출력은 log_path에 이어 쓴다. 결과: Popen."""
+    """명령(문자열이면 환경 변수를 펼친 뒤 나눈다)을 새 세션으로 띄운다. 출력은 log_path에 이어 쓴다. 결과: Popen.
+    띄우는 쪽의 SROS2 자격은 물려주지 않는다(child_env)."""
+    env = child_env(env)
     argv = shlex.split(expand(command)) if isinstance(command, str) else list(command)
     if log_path:
         os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)

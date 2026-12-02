@@ -203,7 +203,12 @@ class TaskManager(Node):
         # 발신자 인증 상태(설계 7.6절, docs/agent-auth.md): ASSISTED는 VERIFIED일 때만 받는다. 아니면 ADVISORY로 낮춰 뜬다
         ws = os.environ.get('TS_WS') or os.getcwd()
         check_record = self.declare_parameter('auth_check_record', os.path.join(ws, 'log', 'auth_check.json')).value
-        self.auth_state, auth_why, self.auth_fingerprint = auth_state.evaluate(os.environ, sys.argv, ws, check_record)
+        # 제어 평면 점검 기록(docs/control-auth.md). VERIFIED에는 두 점검이 모두 같은 거버넌스로 통과해야 한다.
+        # 빈 값은 Agent 평면만 보는 인증 점검(check_auth.py)이 제 경우를 시험할 때만 쓴다
+        control_record = self.declare_parameter(
+            'control_auth_check_record', os.path.join(ws, 'log', 'control_auth_check.json')).value
+        self.auth_state, auth_why, self.auth_fingerprint = auth_state.evaluate(
+            os.environ, sys.argv, ws, check_record, control_record or None)
         self.record('auth_state', state=self.auth_state, why=auth_why, fingerprint=self.auth_fingerprint, requested_mode=agent_mode)
         if self.auth_state == auth_state.NONE:
             self.get_logger().info(f'발신자 인증 {self.auth_state}: {"; ".join(auth_why)}')

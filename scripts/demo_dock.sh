@@ -41,7 +41,7 @@ for r in robot_1 robot_2; do
   read -r HX HY HYAW PX PY PYAW AX AY BX BY <<<"$(poses_of $r)"
   echo "[시연] $r: 대기 위치 ($HX, $HY) → 정차 자세 ($PX, $PY, $PYAW)"
   EDGE=(--edge "$AX" "$AY" "$BX" "$BY"); [ $NO_EDGE = 1 ] && EDGE=()
-  python3 scripts/check_dock.py "$r" "$PX" "$PY" "$PYAW" "${EDGE[@]}" || { RESULT=1; break; }
+  $(ts_sec control_injector) python3 scripts/check_dock.py "$r" "$PX" "$PY" "$PYAW" "${EDGE[@]}" || { RESULT=1; break; }
 done
 if [ $PICK = 1 ] && [ $RESULT = 0 ]; then
   for d in box_detector tray_detector; do
@@ -52,11 +52,11 @@ if [ $PICK = 1 ] && [ $RESULT = 0 ]; then
     BOX=$(printf "box_%03d" "$n")
     echo "[시연] 집기 $n/$COUNT: 상자 $BOX"
     wait_box "$BOX" || { echo "[시연] $BOX 가 작업대에 도착하지 않았다"; RESULT=1; break; }
-    python3 scripts/check_pick.py robot_1 robot_2 "$BOX" --camera --tray-camera --slot $((n - 1)) || RESULT=1
+    $(ts_sec control_injector) python3 scripts/check_pick.py robot_1 robot_2 "$BOX" --camera --tray-camera --slot $((n - 1)) || RESULT=1
   done
   echo "[시연] 마지막 확인: 모든 상자가 놓은 자리에 그대로 있는지"
   for n in $(seq 1 "$COUNT"); do
-    python3 scripts/check_pick.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --verify | grep -E "^\[결과\] 상자|종합"
+    $(ts_sec control_injector) python3 scripts/check_pick.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --verify | grep -E "^\[결과\] 상자|종합"
     [ "${PIPESTATUS[0]}" = 0 ] || RESULT=1
   done
 fi
@@ -77,7 +77,7 @@ EOF
     read -r HX HY HYAW PX PY PYAW AX AY BX BY <<<"$(poses_of $r)"
     read -r SX SY <<<"$(python3 -c "import math; print(round($PX - 1.2 * math.cos($PYAW), 3), round($PY - 1.2 * math.sin($PYAW), 3))")"
     echo "[시연] $r: 도크에서 물러난다 → ($SX, $SY)"
-    python3 scripts/check_dock.py "$r" "$SX" "$SY" "$PYAW" --no-nav --edge "$AX" "$AY" "$BX" "$BY" \
+    $(ts_sec control_injector) python3 scripts/check_dock.py "$r" "$SX" "$SY" "$PYAW" --no-nav --edge "$AX" "$AY" "$BX" "$BY" \
       --tolerance 0.05 --pass-error 0.10 || RESULT=1
   done
   # 2) 통로를 지나 목적지 선반 앞으로 가서 정밀 정차한다(기준선은 선반 뒷판). 조작 로봇 먼저, 운송 로봇이 그 옆에.
@@ -85,13 +85,13 @@ EOF
     [ $RESULT = 0 ] || break
     read -r DX DY DYAW AX AY BX BY SLOT <<<"$(dest_of $r)"
     echo "[시연] $r: 목적지 $SLOT 앞 정차 자세 ($DX, $DY, $DYAW)로 이동"
-    python3 scripts/check_dock.py "$r" "$DX" "$DY" "$DYAW" --edge "$AX" "$AY" "$BX" "$BY" || RESULT=1
+    $(ts_sec control_injector) python3 scripts/check_dock.py "$r" "$DX" "$DY" "$DYAW" --edge "$AX" "$AY" "$BX" "$BY" || RESULT=1
   done
   # 3) 싣고 온 상자가 적재함 안 제자리에 그대로 있는지
   if [ $RESULT = 0 ] && [ "$COUNT" -gt 0 ]; then
     echo "[시연] 운송 뒤 확인: 상자가 적재함의 놓은 자리에 그대로 있는지"
     for n in $(seq 1 "$COUNT"); do
-      python3 scripts/check_pick.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --verify | grep -E "^\[결과\] 상자|종합"
+      $(ts_sec control_injector) python3 scripts/check_pick.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --verify | grep -E "^\[결과\] 상자|종합"
       [ "${PIPESTATUS[0]}" = 0 ] || RESULT=1
     done
   fi
@@ -100,11 +100,11 @@ EOF
     for n in $(seq 1 "$COUNT"); do
       BOX=$(printf "box_%03d" "$n")
       echo "[시연] 내려놓기 $n/$COUNT: $BOX 를 적재함에서 선반으로"
-      python3 scripts/check_unload.py robot_1 robot_2 "$BOX" --slot $((n - 1)) --shelf $((n - 1)) || RESULT=1
+      $(ts_sec control_injector) python3 scripts/check_unload.py robot_1 robot_2 "$BOX" --slot $((n - 1)) --shelf $((n - 1)) || RESULT=1
     done
     echo "[시연] 마지막 확인: 모든 상자가 선반의 놓은 자리에 그대로 있는지"
     for n in $(seq 1 "$COUNT"); do
-      python3 scripts/check_unload.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --shelf $((n - 1)) --verify
+      $(ts_sec control_injector) python3 scripts/check_unload.py robot_1 robot_2 "$(printf "box_%03d" "$n")" --slot $((n - 1)) --shelf $((n - 1)) --verify
       [ $? = 0 ] || RESULT=1
     done
   fi
