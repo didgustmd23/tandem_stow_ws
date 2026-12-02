@@ -83,6 +83,37 @@ $(ts_sec time_monitor) ros2 run ts_supervisor time_monitor --ros-args -p rtf_min
   > "$TS_WS/log/time_monitor.log" 2>&1 &
 PIDS+=($!)
 sleep 6
+# 가제보↔ROS 중계 합치기(TS_MERGE_BRIDGES, 기본 1): Clearpath 생성기는 센서마다 중계 프로세스를 따로 만들어 4대에서
+# 50개를 넘었다(약 4 GB, docs/fleet.md 2절). 생성기를 여기서 먼저 돌리고, scripts/merge_bridges.py가 생성된 런치에서
+# 중계 노드를 빼 로봇당 parameter_bridge 1개·image_bridge 1개로 모은 뒤, 로봇은 generate:=false로 만든다.
+# 생성기가 모르는 중계(집게 센서·적재 광선)와 라이다 발행 깊이(TS_LIDAR_DEPTH)도 같은 설정에 넣는다.
+# 중계는 생성기 출력과 같은 enclave(platform_<id>)로 띄운다(cmd_vel 중계가 보호 이름을 쓴다). 0이면 예전 방식이다
+MERGE=${TS_MERGE_BRIDGES:-1}
+extras_of() {   # 로봇의 extras.urdf.xacro가 불러오는 직접 넣은 센서의 중계 인자
+  local x="$TS_WS/robots/$1/extras.urdf.xacro"
+  grep -q "grip_sensor.urdf.xacro" "$x" 2>/dev/null && echo "/$1/sensors/grip_sensor/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan"
+  grep -q "tray.urdf.xacro" "$x" 2>/dev/null && for i in 0 1 2; do
+    echo "/$1/sensors/load_beam_$i/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan"; done
+}
+if [ "$MERGE" = 1 ]; then
+  GEN_PIDS=()
+  for r in "${ROBOTS[@]}"; do
+    (
+      S="$TS_WS/robots/$r/"
+      for g in "clearpath_generator_common generate_description" "clearpath_generator_common generate_semantic_description" \
+               "clearpath_generator_gz generate_launch" "clearpath_generator_gz generate_param"; do
+        ros2 run $g -s "$S" > /dev/null 2>&1 || { echo "[sim_fleet] $r 생성기 실패: $g"; exit 1; }
+      done
+      mapfile -t EX < <(extras_of "$r")
+      ARGS=()
+      [ ${#EX[@]} -gt 0 ] && ARGS+=(--extra "${EX[@]}")
+      [ -n "$TS_LIDAR_DEPTH" ] && ARGS+=(--lidar-depth "$TS_LIDAR_DEPTH")
+      python3 "$TS_WS/scripts/merge_bridges.py" "$S" "${ARGS[@]}"
+    ) &
+    GEN_PIDS+=($!)
+  done
+  for p in "${GEN_PIDS[@]}"; do wait "$p" || { echo "[sim_fleet] 로봇 설정 생성 실패"; exit 1; }; done
+fi
 for r in "${ROBOTS[@]}"; do
   # 시작 위치는 배치 파일의 home 값. 환경 변수 TS_POSE_<robot_id>="x y yaw" 로 바꿀 수 있다
   # (지도 작성 때 로봇을 월드 원점에 두어 SLAM 지도 좌표가 월드 좌표와 일치하게 하는 데 쓴다).
@@ -90,13 +121,25 @@ for r in "${ROBOTS[@]}"; do
   if [ -n "${!ov}" ]; then read -r X Y YAW <<<"${!ov}"; else read -r X Y YAW <<<"$(pose_of "$r")" || exit 1; fi
   echo "[sim_fleet] $r 생성: x=$X y=$Y yaw=$YAW"
   $(ts_sec platform_$r) ros2 launch clearpath_gz robot_spawn.launch.py setup_path:="$TS_WS/robots/$r/" world:=$WORLD \
-    use_sim_time:=true x:=$X y:=$Y yaw:=$YAW &
+    use_sim_time:=true x:=$X y:=$Y yaw:=$YAW generate:=$([ "$MERGE" = 1 ] && echo false || echo true) &
   PIDS+=($!)
+  if [ "$MERGE" = 1 ]; then
+    C="$TS_WS/robots/$r/sensors/config"
+    $(ts_sec platform_$r) ros2 run ros_gz_bridge parameter_bridge --ros-args -r __node:=gz_bridge -r __ns:=/$r \
+      -p use_sim_time:=true -p config_file:="$C/merged_bridges.yaml" &
+    PIDS+=($!)
+    if grep -q "^/" "$C/merged_images.args"; then
+      # shellcheck disable=SC2046  # 인자 파일의 토픽과 -r 규칙을 낱낱이 넘긴다
+      $(ts_sec platform_$r) ros2 run ros_gz_image image_bridge $(cat "$C/merged_images.args") \
+        -r __node:=gz_image_bridge -r __ns:=/$r/sensors -p use_sim_time:=true &
+      PIDS+=($!)
+    fi
+  fi
   sleep 5
 done
 # 집게의 물체 감지 센서(robots/common/grip_sensor.urdf.xacro)를 단 로봇은 그 측정값을 ROS로 중계한다.
-# Clearpath 생성기는 직접 넣은 센서의 중계를 만들어 주지 않는다.
-for r in "${ROBOTS[@]}"; do
+# Clearpath 생성기는 직접 넣은 센서의 중계를 만들어 주지 않는다. 중계를 합칠 때는 위에서 함께 띄웠다.
+[ "$MERGE" = 1 ] || for r in "${ROBOTS[@]}"; do
   # 로봇의 extras.urdf.xacro가 그 정의를 불러오는지로 판단한다
   if grep -q "grip_sensor.urdf.xacro" "$TS_WS/robots/$r/extras.urdf.xacro" 2>/dev/null; then
     ros2 run ros_gz_bridge parameter_bridge "/$r/sensors/grip_sensor/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
@@ -105,7 +148,7 @@ for r in "${ROBOTS[@]}"; do
   fi
 done
 # 적재함(robots/common/tray.urdf.xacro, 자리별 감지 광선 포함)을 단 로봇은 그 측정값을 ROS로 중계한다.
-for r in "${ROBOTS[@]}"; do
+[ "$MERGE" = 1 ] || for r in "${ROBOTS[@]}"; do
   if grep -q "tray.urdf.xacro" "$TS_WS/robots/$r/extras.urdf.xacro" 2>/dev/null; then
     ros2 run ros_gz_bridge parameter_bridge \
       "/$r/sensors/load_beam_0/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan" \
@@ -165,7 +208,7 @@ print(sum(1 for r in sys.argv[1:] for l in yaml.safe_load(open('$TS_WS/robots/' 
   # 2D 라이다 중계의 발행 큐 깊이를 바꾼다(환경 변수 TS_LIDAR_DEPTH. 지정하지 않으면 중계 프로그램 기본값 10 그대로).
   # 중계 설정 파일(robots/<id>/sensors/config/lidar2d_N.yaml)은 로봇을 만들 때마다 Clearpath 생성기가 다시 쓰므로
   # 고쳐 둘 수 없다. 그래서 생성기가 띄운 중계를 끝내고, 깊이 항목(publisher_queue)을 더한 설정으로 같은 이름의 중계를 다시 띄운다.
-  if [ -n "$TS_LIDAR_DEPTH" ]; then
+  if [ -n "$TS_LIDAR_DEPTH" ] && [ "$MERGE" != 1 ]; then   # 합칠 때는 merge_bridges.py가 넣었다
     for r in "${ROBOTS[@]}"; do
       for cfg in "$TS_WS"/robots/"$r"/sensors/config/lidar2d_*.yaml; do
         [ -f "$cfg" ] || continue

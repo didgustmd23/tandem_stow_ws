@@ -215,7 +215,8 @@ private:
   bool pathTampered(std::string & what)
   {
     static const std::vector<std::pair<std::string, std::set<std::string>>> expected = {
-      {"cmd_vel", {"drive_gate", "cmd_vel_bridge"}},      // cmd_vel_bridge: Clearpath의 Gazebo 중계(반대 방향 발행자)
+      // cmd_vel_bridge: Clearpath의 Gazebo 중계(반대 방향 발행자). gz_bridge: 그 중계를 로봇당 하나로 합친 것(scripts/merge_bridges.py)
+      {"cmd_vel", {"drive_gate", "cmd_vel_bridge", "gz_bridge"}},
       {"platform/cmd_vel", {"twist_mux"}},
       {"actuation_state", {"drive_gate"}},
     };

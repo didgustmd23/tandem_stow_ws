@@ -64,8 +64,12 @@ FLEET_CSV=$(echo ${TS_FLEET:-robot_1 robot_2} | tr ' ' ',')
 TEAMS_ARG="[$(IFS=,; echo "${TEAMS[*]}")]"
 if [ "$SUPERVISE" = 1 ]; then
   # 공용 감독기가 맡을 것: 허용 목록(config/supervision.yaml) 가운데 이번 시연에 쓰는 것
-  SUP=(box_detector tray_detector manipulation_server dashboard_bridge)
-  [[ " ${TEAMS[*]} " == *" team_2 "* ]] && SUP+=(box_detector_robot_3 tray_detector_robot_3 manipulation_server_robot_3)
+  # 조작 로봇마다(운영하는 팀의 것과 조작 예비, pick_setup.sh의 PS_MANIPS) 인식 두 개와 조작 서버. robot_1은 예전 이름을 쓴다
+  SUP=(dashboard_bridge)
+  for m in "${PS_MANIPS[@]}"; do
+    S=""; [ "$m" = robot_1 ] || S="_$m"
+    SUP+=(box_detector$S tray_detector$S manipulation_server$S)
+  done
   if [ "$AGENT_MODE" != OFF ]; then
     SUP+=(central_agent)
     [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)

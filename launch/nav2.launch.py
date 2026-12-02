@@ -15,7 +15,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import PushRosNamespace, SetRemap
+from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from nav2_common.launch import RewrittenYaml
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,8 +50,20 @@ def setup(context):
         rewrites['global_costmap.global_costmap.ros__parameters.rolling_window'] = 'false'
     params = RewrittenYaml(source_file=LaunchConfiguration('params_file'), param_rewrites=rewrites, convert_types=True)
     nav2 = os.path.join(get_package_share_directory('nav2_bringup'), 'launch', 'navigation_launch.py')
+    # Nav2 노드 11개를 한 프로세스(컨테이너)에 넣는다. 노드마다 프로세스를 따로 띄우면 ROS·DDS 라이브러리와 통신 버퍼를
+    # 각자 들어 4대에서 Nav2·위치 추정만 약 4 GB였다(docs/fleet.md 2절). 실제 로봇에서도 권하는 방식이다.
+    # navigation_launch.py는 컨테이너에 노드를 넣기만 하므로 컨테이너는 여기서 띄운다(nav2_bringup의 bringup_launch.py와 같게).
+    # 컨테이너에 노드를 넣는 서비스(<ns>/nav2_container/_container/*)는 보호 이름이다: Nav2 enclave만 쓴다(config/security)
+    composition = LaunchConfiguration('use_composition').perform(context) == 'true'
+    # 컨테이너가 받은 설정은 프로세스 안 모든 노드(costmap 같은 하위 노드 포함)에 쓰이므로 nav2_bringup처럼 로봇 namespace를 뿌리 키로
+    # 씌운다. 안 씌우면 costmap이 외곽선(footprint)을 못 받고 MPPI가 설정 중에 죽는다(exit -11)
+    container = [Node(
+        package='rclcpp_components', executable='component_container_isolated', name='nav2_container',
+        output='screen', parameters=[RewrittenYaml(source_file=params, root_key=ns, param_rewrites={}, convert_types=True), {'autostart': True, 'use_sim_time': True}],
+        remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static')])] if composition else []
     return [GroupAction([
         PushRosNamespace(ns),
+        *container,
         # 바퀴로 가는 길은 구동 게이트 하나뿐이어야 한다(docs/auth-design.md 9.4절). nav2_bringup은 주행 노드들의 cmd_vel을
         # cmd_vel_nav로 돌려 속도 평활 → 충돌 감시 → cmd_vel_request(게이트 입력)로 보내지만, 도킹 서버(opennav_docking)는
         # 돌려 두지 않아 게이트를 거치지 않고 차체(cmd_vel)에 바로 쓴다(구동 게이트의 발행자 감시가 잡았다).
@@ -59,7 +71,8 @@ def setup(context):
         SetRemap(src='cmd_vel', dst='cmd_vel_nav'),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(nav2), launch_arguments=[
             ('use_sim_time', 'true'), ('params_file', params), ('autostart', 'true'),
-            ('use_composition', 'False'), ('use_respawn', 'false'), ('namespace', ns)]),
+            ('use_composition', str(composition)), ('container_name', 'nav2_container'),
+            ('use_respawn', 'false'), ('namespace', ns)]),
     ])]
 
 
@@ -67,6 +80,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('namespace'),
         DeclareLaunchArgument('slam', default_value='false'),
+        DeclareLaunchArgument('use_composition', default_value='true',
+                              description='Nav2 노드를 한 프로세스에 넣는다(false면 노드마다 프로세스)'),
         DeclareLaunchArgument('params_file', default_value=os.path.join(WS, 'config', 'nav2_a200.yaml')),
         OpaqueFunction(function=setup),
     ])

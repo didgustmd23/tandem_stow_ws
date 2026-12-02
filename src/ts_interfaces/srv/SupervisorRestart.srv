@@ -13,6 +13,8 @@ uint8 PHASE_STARTUP = 4
 uint8 phase
 string process          # 감독 대상 이름(config/supervision.yaml)
 string team_id          # 영향 팀. 비면 팀에 걸리지 않는 노드(관제 중계, 중앙 Agent)
+string robot_id         # 로봇에 딸린 노드(그 로봇의 인식·조작 서버)면 그 로봇. 주면 작업 관리는 team_id 대신 지금 그 로봇이
+                        # 앉은 팀을 영향 팀으로 본다(예비 재배정으로 팀이 바뀐다. 예비면 팀 없음)
 string supervisor_id    # 감독기 세대·PID("gen-3/pid-1234")
 uint32 attempt          # 감독기 원장의 이 노드 재시작 번호
 string detail           # 죽은 까닭(종료 코드·멈춤) 등 사람이 읽는 설명

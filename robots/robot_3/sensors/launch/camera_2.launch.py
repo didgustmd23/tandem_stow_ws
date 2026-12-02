@@ -185,8 +185,5 @@ def generate_launch_description():
     # Create LaunchDescription
     ld = LaunchDescription()
     ld.add_action(launch_arg_prefix)
-    ld.add_action(node_camera_2_gz_bridge)
     ld.add_action(node_camera_2_static_tf)
-    ld.add_action(node_camera_2_gz_image_bridge)
-    ld.add_action(node_camera_2_gz_depth_bridge)
     return ld

@@ -131,6 +131,4 @@ def generate_launch_description():
     # Create LaunchDescription
     ld = LaunchDescription()
     ld.add_action(launch_platform)
-    ld.add_action(node_cmd_vel_bridge)
-    ld.add_action(node_odom_base_tf_bridge)
     return ld

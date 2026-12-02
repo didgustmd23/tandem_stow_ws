@@ -13,16 +13,22 @@
 #   환경 변수 TS_FLEET="robot_1 robot_2 robot_3 robot_4": 띄울 로봇(기본 robot_1 robot_2). 팀 자리에 앉지 않은 로봇은
 #             예비로 함께 띄운다(같은 센서·제어기·위치 추정·Nav2·정밀 정차·전원·실행기, 설계 13.2절 "활성"). 역할은
 #             robot.yaml에 팔(manipulators)이 있는지로 본다.
-#   환경 변수 TS_TEAMS="team_1 team_2": 운영할 팀(기본 team_1, 설계 13.2절 P6). 팀마다 그 팀 조작 로봇에 MoveIt·조작 서버·
-#             보유 감시를 띄우고, 상자 유입 장치는 그 팀들의 입고 도크에 번갈아 보낸다. 팀의 로봇은 TS_FLEET에 있어야 한다
+#   환경 변수 TS_TEAMS="team_1 team_2": 운영할 팀(기본 team_1, 설계 13.2절 P6). 상자 유입 장치는 그 팀들의 입고 도크에
+#             번갈아 보낸다. 팀의 로봇은 TS_FLEET에 있어야 한다.
+#   MoveIt·조작 서버·보유 감시는 TS_FLEET의 조작 로봇 모두에 띄운다(운영하는 팀의 것과 조작 예비). 예비도 조작할 수 있어야
+#   조작 자리를 이어받는다(docs/fleet.md). 예비 하나에 메모리 약 1 GB가 더 든다
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$TS_WS"; mkdir -p log
 read -r -a PS_FLEET <<<"${TS_FLEET:-robot_1 robot_2}"
 read -r -a PS_TEAMS <<<"${TS_TEAMS:-team_1}"
-# 운영할 팀의 조작 로봇(배치 파일의 팀 자리). 이 로봇들에만 MoveIt·조작 서버를 띄운다(예비 조작 로봇에는 띄우지 않는다)
+ps_role() { grep -q "^manipulators:" "robots/$1/robot.yaml" && echo manipulator || echo transport; }
+# 조작 스택을 띄울 로봇: 운영할 팀의 조작 로봇(배치 파일의 팀 자리)을 앞에, TS_FLEET의 나머지 조작 로봇(예비)을 뒤에
 read -r -a PS_MANIPS <<<"$(python3 -c "
 import yaml; teams = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']
 print(*[teams[t]['manipulator'] for t in '${PS_TEAMS[*]}'.split()])")"
+for PS_R in "${PS_FLEET[@]}"; do
+  [ "$(ps_role "$PS_R")" = manipulator ] && [[ " ${PS_MANIPS[*]} " != *" $PS_R "* ]] && PS_MANIPS+=("$PS_R")
+done
 for PS_T in "${PS_TEAMS[@]}"; do
   for PS_R in $(python3 -c "
 import yaml; t = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']['$PS_T']
@@ -30,7 +36,6 @@ print(t['manipulator'], t['transport'])"); do
     [[ " ${PS_FLEET[*]} " == *" $PS_R "* ]] || { echo "[준비] $PS_T의 로봇 $PS_R가 TS_FLEET에 없다"; return 1 2>/dev/null || exit 1; }
   done
 done
-ps_role() { grep -q "^manipulators:" "robots/$1/robot.yaml" && echo manipulator || echo transport; }
 PS_MODE=(); PS_COUNT=1; PS_DRIVE=0; PS_TRAY_SHIFT=0; PS_DEST=0; PS_FEED=1
 for a in "$@"; do case "$a" in --headless) PS_MODE=(--headless) ;; --drive) PS_DRIVE=1 ;; --tray-shift) PS_TRAY_SHIFT=1 ;; --dest) PS_DEST=1 ;; --no-feed) PS_FEED=0 ;; *) PS_COUNT=$a ;; esac; done
 
@@ -83,6 +88,12 @@ for PS_FOLD in 1 2 3; do
   timeout 30 $(ts_sec control_injector) ros2 action send_goal /$PS_ARM/arm_0_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: [arm_0_shoulder_pan_joint, arm_0_shoulder_lift_joint, arm_0_elbow_joint, arm_0_wrist_1_joint, arm_0_wrist_2_joint, arm_0_wrist_3_joint], points: [{positions: [0.0, -1.5708, 1.5708, -1.5708, -1.5708, 0.0], time_from_start: {sec: 4}}]}}" >/dev/null 2>&1 && break
   echo "[준비] 팔 접기 응답이 없어 다시 보낸다 ($PS_FOLD/3)"
 done
+# 집게는 닫힌 채(관절 0.695) 생성된다. 완전히 닫힌 빈 집게는 손가락이 물체 감지 광선을 가려 약 3 cm가 나오고,
+# 보유 감시가 "물체 있음"으로 읽는다(예비 조작 로봇이 "집게에 물체가 있다"로 재배정에서 빠졌다). 벌려 둔다
+for PS_FOLD in 1 2 3; do
+  timeout 20 $(ts_sec control_injector) ros2 action send_goal /$PS_ARM/arm_0_gripper_controller/gripper_cmd control_msgs/action/GripperCommand "{command: {position: 0.0, max_effort: 50.0}}" >/dev/null 2>&1 && break
+  echo "[준비] 집게 벌리기 응답이 없어 다시 보낸다 ($PS_FOLD/3)"
+done
 done
 if [ $PS_DRIVE = 1 ]; then
   echo "[준비] 로봇마다 위치 추정·Nav2·정밀 정차 서버를 띄운다"
@@ -102,7 +113,7 @@ if [ $PS_DRIVE = 1 ]; then
       # 앞서 띄운 것을 확실히 없앤 뒤 다시 띄운다. 남아 있으면 같은 이름의 노드가 둘이 되어 Nav2가 켜지지 않는다
       # (실제로 겪었다: 백그라운드로 띄운 스크립트는 INT 신호를 무시해서 종료되지 않았다).
       kill -TERM $PS_NAV_PID 2>/dev/null; sleep 6
-      pgrep -af "__ns:=/$r( |$)" | grep -E "nav2_|opennav_" | awk '{print $1}' | xargs -r kill -9 2>/dev/null
+      pgrep -af "__ns:=/$r( |$)" | grep -E "nav2_|opennav_|localization_container" | awk '{print $1}' | xargs -r kill -9 2>/dev/null
       sleep 2
     done
     if [ $PS_NAV != 1 ]; then

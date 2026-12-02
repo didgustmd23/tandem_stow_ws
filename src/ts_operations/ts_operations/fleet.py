@@ -23,7 +23,10 @@ import math
 AVAILABLE, ASSIGNED, FAULT = 'AVAILABLE', 'ASSIGNED', 'FAULT'
 SEATS = ('manipulator', 'transport')
 ROLE_OF_SEAT = {'manipulator': 'MANIPULATOR', 'transport': 'TRANSPORTER'}
-PARK_CLEARANCE = 1.0          # 고장 로봇이 이보다 가까이 있으면 그 정차 자세를 막고 있다고 본다(m)
+# 고장 로봇의 중심이 정차 자세와 그 접근 시작점(Site.standoff)을 잇는 선분에서 이보다 가까우면 그 자리를 막고 있다고 본다(m).
+# 고장 로봇 외곽의 반 대각선(약 0.71)과 들어올 로봇의 반 폭(0.45)에 여유 0.05를 더한 값. 정차 자세 한 점만 1.0 m로 보던
+# 때는 진입로 가운데(정차 자세에서 1.4 m)에 선 고장 로봇을 놓쳐 예비가 정차하지 못했다(docs/fleet.md 6절)
+PARK_CLEARANCE = 1.2
 
 
 class FleetError(ValueError):
@@ -118,10 +121,22 @@ class Fleet:
                 self.generation[team] = int(data.get('generation', {}).get(team, self.generation[team]))
 
 
+def park_distance(pose, park):
+    """점에서 정차 자세(점) 또는 정차 자세~접근 시작점 선분까지의 거리."""
+    if len(park) < 4:
+        return math.hypot(park[0] - pose[0], park[1] - pose[1])
+    ax, ay, bx, by = park[:4]
+    dx, dy = bx - ax, by - ay
+    n = dx * dx + dy * dy
+    t = 0.0 if n == 0 else max(0.0, min(1.0, ((pose[0] - ax) * dx + (pose[1] - ay) * dy) / n))
+    return math.hypot(ax + t * dx - pose[0], ay + t * dy - pose[1])
+
+
 def substitution_blockers(f):
     """고장 로봇을 바꿔도 되는가(설계 9.10절). f는 작업 관리가 모은 사실(dict). 막는 사유 목록(비면 바꿔도 된다).
     키: stopped(실제 정지 True/False/None), locked(잠금 수락), carrying(팀에 실은 물품 수), in_handover, arm_busy,
-        in_corridor(통로 이름 또는 ''), corridor_owner(쥔 통로 목록), pose(x, y 또는 None), parks([(x, y), ...])."""
+        in_corridor(통로 이름 또는 ''), corridor_owner(쥔 통로 목록), pose(x, y 또는 None),
+        parks(그 자리가 쓰는 정차 자세: (x, y) 또는 접근 시작점까지의 선분 (x, y, 접근 x, 접근 y))."""
     why = []
     if f.get('stopped') is not True:
         why.append('고장 로봇의 실제 정지를 확인하지 못했다')
@@ -141,14 +156,15 @@ def substitution_blockers(f):
     if pose is None:
         why.append('고장 로봇의 위치를 모른다')
     else:
-        near = [p for p in f.get('parks', []) if math.hypot(p[0] - pose[0], p[1] - pose[1]) < PARK_CLEARANCE]
+        near = [p for p in f.get('parks', []) if park_distance(pose, p) < PARK_CLEARANCE]
         if near:
-            why.append(f'고장 로봇이 정차 자세 {near[0]}를 막고 있다')
+            why.append(f'고장 로봇이 정차 자세 {tuple(near[0][:2])}나 그 진입로를 막고 있다')
     return why
 
 
 def spare_blockers(f):
-    """예비를 지금 쓸 수 있는가. 키: localized, stopped, executor, navigation, battery_low, halted. 막는 사유 목록."""
+    """예비를 지금 쓸 수 있는가. 키: localized, stopped, executor, navigation, battery_low, halted.
+    조작 자리(manipulator=True)면 manipulation(조작 서버 응답), arm_stowed, in_hand(False여야 빈 집게)도 본다. 막는 사유 목록."""
     why = []
     if not f.get('localized'):
         why.append('위치 추정이 없다')
@@ -162,4 +178,12 @@ def spare_blockers(f):
         why.append('저전력')
     if f.get('halted'):
         why.append(f'보류로 막혀 있다({f["halted"]})')
+    if f.get('manipulator'):
+        # 조작 자리: 조작 서버가 응답하고(실행기가 본다), 팔이 접혀 있고, 집게가 비어 있어야 한다(보유 감시가 "없다"를 낸다)
+        if not f.get('manipulation'):
+            why.append('조작 서버가 응답하지 않는다')
+        if not f.get('arm_stowed'):
+            why.append('팔이 접혀 있지 않다')
+        if f.get('in_hand') is not False:
+            why.append('집게가 비었는지 확인하지 못했다' if f.get('in_hand') is None else '집게에 물체가 있다')
     return why

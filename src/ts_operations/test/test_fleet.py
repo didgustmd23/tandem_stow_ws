@@ -113,3 +113,25 @@ def test_spare_blockers():
     assert fl.spare_blockers(dict(ok, executor=False)) == ['실행기가 응답하지 않는다']
     assert fl.spare_blockers(dict(ok, battery_low=True)) == ['저전력']
     assert len(fl.spare_blockers(dict(ok, localized=False, stopped=None))) == 2
+
+
+def test_spare_blockers_manipulator():
+    """조작 자리의 예비는 조작 서버 응답·팔 접힘·빈 집게도 맞아야 쓴다."""
+    ok = dict(localized=True, stopped=True, executor=True, navigation=True, battery_low=False, halted=None,
+              manipulator=True, manipulation=True, arm_stowed=True, in_hand=False)
+    assert fl.spare_blockers(ok) == []
+    assert fl.spare_blockers(dict(ok, manipulation=False)) == ['조작 서버가 응답하지 않는다']
+    assert fl.spare_blockers(dict(ok, arm_stowed=False)) == ['팔이 접혀 있지 않다']
+    assert fl.spare_blockers(dict(ok, in_hand=True)) == ['집게에 물체가 있다']
+    assert fl.spare_blockers(dict(ok, in_hand=None)) == ['집게가 비었는지 확인하지 못했다']
+    # 운송 자리는 조작 능력을 보지 않는다
+    assert fl.spare_blockers(dict(ok, manipulator=False, manipulation=False, in_hand=None)) == []
+
+
+def test_substitution_blocked_on_dock_approach_lane():
+    # 정차 자세(-8.53, -1.6)에서 1.4 m 떨어진 진입로 가운데(접근 시작점 -7.33 근처)에 선 고장 로봇도 막는다
+    lane = [(-8.53, -1.6, -7.33, -1.6)]
+    assert fl.park_distance((-7.11, -1.53), lane[0]) < fl.PARK_CLEARANCE
+    assert any('진입로' in w for w in fl.substitution_blockers(clear_facts(pose=(-7.11, -1.53), parks=lane)))
+    # 집(-5.5, -1.6)에 멈춘 고장 로봇은 진입로를 막지 않는다
+    assert fl.substitution_blockers(clear_facts(pose=(-5.5, -1.6), parks=lane)) == []

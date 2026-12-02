@@ -13,9 +13,13 @@ cleanup() { trap - INT TERM EXIT; for p in "${PIDS[@]}"; do kill -INT "$p" 2>/de
             for p in "${PIDS[@]}"; do kill -9 "$p" 2>/dev/null; done; exit 0; }
 trap cleanup INT TERM EXIT
 
-$(ts_sec nav_$ROBOT) ros2 launch clearpath_nav2_demos localization.launch.py setup_path:="$SETUP" use_sim_time:=true map:="$MAP" &
+# 위치 추정(지도 서버·AMCL·수명 관리)과 Nav2는 로봇마다 노드 컨테이너 하나씩에 넣는다(노드마다 프로세스를 띄우면 4대에서
+# 약 4 GB였다, docs/fleet.md 2절). TS_NAV_COMPOSITION=0이면 예전처럼 노드마다 프로세스로 띄운다
+COMP=$([ "${TS_NAV_COMPOSITION:-1}" = 1 ] && echo true || echo false)
+$(ts_sec nav_$ROBOT) ros2 launch clearpath_nav2_demos localization.launch.py setup_path:="$SETUP" use_sim_time:=true map:="$MAP" \
+  use_composition:=$COMP &
 PIDS+=($!)
 sleep 4
-$(ts_sec nav_$ROBOT) ros2 launch "$TS_WS/launch/nav2.launch.py" namespace:="$ROBOT" &
+$(ts_sec nav_$ROBOT) ros2 launch "$TS_WS/launch/nav2.launch.py" namespace:="$ROBOT" use_composition:=$COMP &
 PIDS+=($!)
 wait

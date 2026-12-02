@@ -8,6 +8,7 @@ uint8 STATE_STOPPED = 6        # 감독기가 끝나며 내렸다
 
 string name
 string team_id
+string robot_id                # 로봇에 딸린 노드면 그 로봇(영향 팀은 작업 관리가 지금 그 로봇의 팀으로 정한다)
 uint8 state
 int32 pid                      # 0이면 없음
 uint32 restarts                # 이 감독 원장에서 쓴 재시작 수(창 안)

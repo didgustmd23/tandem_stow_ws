@@ -49,6 +49,7 @@ class Proc:
     def __init__(self, name, cfg, defaults):
         self.name = name
         self.team = cfg.get('team', '') or ''
+        self.robot = cfg.get('robot', '') or ''   # 로봇에 딸린 노드: 영향 팀은 작업 관리가 지금 그 로봇의 팀으로 정한다
         self.command = cfg['command']
         self.log_path = cfg.get('log', '')
         self.ready = cfg.get('ready', {}) or {}
@@ -115,8 +116,8 @@ class Supervisor(Node):
         """D의 재시작 서비스를 부른다. 응답이 없으면 None(D 없음으로 본다)."""
         if not self.cli.service_is_ready():
             return None
-        req = SupervisorRestart.Request(phase=phase, process=p.name, team_id=p.team, supervisor_id=self.sup_id,
-                                        attempt=p.attempt, detail=detail[:300])
+        req = SupervisorRestart.Request(phase=phase, process=p.name, team_id=p.team, robot_id=p.robot,
+                                        supervisor_id=self.sup_id, attempt=p.attempt, detail=detail[:300])
         future = self.cli.call_async(req)
         done = threading.Event()
         future.add_done_callback(lambda _f: done.set())
@@ -281,7 +282,7 @@ class Supervisor(Node):
         clock = now_clock(self.boot)
         for p in self.procs:
             msg.processes.append(SupervisedProcess(
-                name=p.name, team_id=p.team, state=p.state, pid=int(p.ident['pid']) if p.ident and p.alive() else 0,
+                name=p.name, team_id=p.team, robot_id=p.robot, state=p.state, pid=int(p.ident['pid']) if p.ident and p.alive() else 0,
                 restarts=self.ledger.used(p.name, clock, p.window), restart_limit=p.limit, window_s=p.window,
                 detail=p.detail))
         self.status_pub.publish(msg)

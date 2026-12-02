@@ -70,6 +70,8 @@ enclaves:
   nav_@R@:                    # Nav2(위치 추정 포함): 내부 cmd_vel 사슬 → cmd_vel_request, 위치 추정 결과
     publish: ['rt/@R@/*cmd_vel*', rt/@R@/amcl_pose]
     subscribe: ['rt/@R@/*cmd_vel*', rt/@R@/initialpose]
+    # 노드 컨테이너(Nav2·위치 추정을 로봇당 한 프로세스씩): launch가 노드를 넣고 컨테이너가 받는다. 둘 다 이 enclave다
+    services: ['@R@/nav2_container/_container/*', '@R@/localization_container/_container/*']
     actions: ['@R@/navigate_to_pose', '@R@/navigate_through_poses', '@R@/follow_path', '@R@/compute_path_to_pose',
               '@R@/compute_path_through_poses', '@R@/smooth_path', '@R@/spin', '@R@/backup', '@R@/drive_on_heading',
               '@R@/wait', '@R@/assisted_teleop', '@R@/follow_waypoints', '@R@/follow_gps_waypoints',
