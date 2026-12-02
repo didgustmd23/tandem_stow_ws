@@ -9,6 +9,8 @@
 #
 # 항목:
 #   team            영향 팀. 죽으면 작업 관리가 이 팀을 보류(NODE_RESTART)한다. 비면 팀에 걸리지 않는다
+#   robot           로봇에 딸린 노드(그 로봇 이름 공간의 인식·조작 서버·Agent). team 대신 쓴다: 작업 관리가 지금 그 로봇이
+#                   앉은 팀을 영향 팀으로 본다(예비 재배정으로 팀이 바뀐다. 예비·고장 로봇이면 팀에 걸리지 않는다)
 #   command         띄울 명령(작업 공간 루트에서). ${이름}은 환경 변수로 바꾸고, 없으면 빈 문자열
 #   log             출력 파일(이어 쓴다)
 #   ready           준비 판정: node(그래프에 보이는 노드), action(Action 서버), topic(토픽) 가운데 준 것이 모두 보이면 준비
@@ -23,12 +25,12 @@ defaults:
 processes:
   # C(조작) 쪽 인식: 작업대·적재함 위 상자와 적재함의 자세
   box_detector:
-    team: team_1
+    robot: robot_1
     command: ros2 run ts_perception box_detector --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
     log: log/box_detector.log
     ready: {node: /robot_1/box_detector}
   tray_detector:
-    team: team_1
+    robot: robot_1
     command: ros2 run ts_perception tray_detector --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
     log: log/tray_detector.log
     ready: {node: /robot_1/tray_detector}
@@ -36,7 +38,7 @@ processes:
   # C(조작) 액션 서버. 실행 lease(docs/lease.md)가 있어 다시 뜬 서버가 이전 실행을 이어 하거나 두 번 하지 않는다.
   # move_group에 다시 붙는 데 시간이 걸린다
   manipulation_server:
-    team: team_1
+    robot: robot_1
     command: >-
       ${TS_SEC_MANIP_robot_1} ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_1/
       velocity_scale:=${TS_ARM_SPEED} inject_grasp_failures:=${TS_INJECT_GRASP_FAILURES}
@@ -45,19 +47,20 @@ processes:
     ready: {node: /robot_1/manipulation_server, action: /robot_1/manipulate_object}
     ready_timeout_s: 180
 
-  # team_2의 조작 로봇(robot_3): 두 팀 동시 운영(설계 13.2절 P6, TS_TEAMS="team_1 team_2")에서만 켠다
+  # robot_3(team_2의 조작 로봇, 한 팀 운영에서는 조작 예비): TS_FLEET에 robot_3이 있으면 켠다(demo_ops.sh).
+  # 예비도 조작 서버를 띄워 둬야 조작 자리를 이어받을 수 있다(docs/fleet.md)
   box_detector_robot_3:
-    team: team_2
+    robot: robot_3
     command: ros2 run ts_perception box_detector --ros-args -r __ns:=/robot_3 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
     log: log/box_detector_robot_3.log
     ready: {node: /robot_3/box_detector}
   tray_detector_robot_3:
-    team: team_2
+    robot: robot_3
     command: ros2 run ts_perception tray_detector --ros-args -r __ns:=/robot_3 -r /tf:=tf -r /tf_static:=tf_static -p use_sim_time:=true
     log: log/tray_detector_robot_3.log
     ready: {node: /robot_3/tray_detector}
   manipulation_server_robot_3:
-    team: team_2
+    robot: robot_3
     command: >-
       ${TS_SEC_MANIP_robot_3} ros2 launch ts_manipulation manipulation.launch.py setup_path:=${TS_WS}/robots/robot_3/
       velocity_scale:=${TS_ARM_SPEED} inject_grasp_failures:=${TS_INJECT_GRASP_FAILURES}
@@ -68,20 +71,20 @@ processes:
 
   # E(ML) 집기 후보 게시
   grasp_candidates:
-    team: team_1
+    robot: robot_1
     command: ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true ${TS_GRASP_ARGS}
     log: log/grasp_candidates.log
     ready: {node: /robot_1/grasp_candidates}
 
   # E(Agent): 로봇별 Agent와 중앙 Agent. 1초마다 추론 상태를 내므로 끊기면 멈춘 것으로 본다(시뮬레이션 시각 기준이라 넉넉히)
   robot_agent_robot_1:
-    team: team_1
+    robot: robot_1
     command: ${TS_SEC_ENV} ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_1 -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock
     log: log/robot_agent_robot_1.log
     ready: {node: /robot_1/robot_agent}
     alive_topic: {topic: /fleet/agent/agent_robot_1/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
   robot_agent_robot_2:
-    team: team_1
+    robot: robot_2
     command: ${TS_SEC_ENV} ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_2 -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock
     log: log/robot_agent_robot_2.log
     ready: {node: /robot_2/robot_agent}

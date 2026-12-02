@@ -11,3 +11,6 @@ uint16 manipulation_error_code
 uint8 tool_holding
 uint8 load_state
 string message
+# 아래는 실행 ID와 상관없이 늘 채운다: 작업 관리의 건전성 조회(1초마다)가 예비 조작 로봇의 조작 능력을 본다(설계 9.10절)
+bool manipulation_ready          # 조작 역할: 이 로봇의 조작 서버(manipulate_object)가 응답한다. 운송 역할은 false
+bool arm_stowed                  # 조작 역할: 실행기가 아는 팔 상태가 접힘이다(놓기·팔 접기로 끝났거나 기동 때 접어 둠)

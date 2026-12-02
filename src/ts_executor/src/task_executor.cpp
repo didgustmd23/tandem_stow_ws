@@ -335,6 +335,9 @@ private:
 
   void onQuery(const QueryExecution::Request & req, QueryExecution::Response & res)
   {
+    // 조작 능력은 실행 ID와 상관없이 답한다(작업 관리가 예비 조작 로봇을 고를 때 본다)
+    res.manipulation_ready = manip_client_ && manip_client_->action_server_is_ready();
+    res.arm_stowed = role_ == "manipulator" && arm_stowed_;
     std::lock_guard<std::mutex> guard(ledger_mutex_);
     auto it = recs_.find(req.execution_id);
     res.known = it != recs_.end();

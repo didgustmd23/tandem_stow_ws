@@ -229,6 +229,7 @@ class TaskManager(Node):
         # 사후 조치(post_action.py)의 실제 상태 대조에 쓰는 관측. 모두 (값, 받은 단조 시각)
         self.load_of = {}                             # 운송 로봇 -> 적재 판정(팀에 앉지 않은 로봇 것도 받는다)
         self.in_hand = {}                             # 조작 로봇 -> 집게 보유 감시(hand_monitor)
+        self.manip_ready = {}                         # 조작 로봇 -> ((조작 서버 응답, 팔 접힘), 단조 시각). 실행기 조회 응답
         self.station_occupied = {}                    # 입고 지점 -> 작업대 점유(시뮬레이션에서는 입고 장치가 낸다)
         self.team_running = set()                     # 운송 루프가 돌고 있는 팀(사후 조치 뒤 다시 띄울 때 둘이 되지 않게)
         self.operator_hold_limit = float(self.declare_parameter('operator_hold_limit', 1800.0).value)
@@ -408,9 +409,12 @@ class TaskManager(Node):
         self.ping_sent[robot] = now
         future = cli.call_async(QueryExecution.Request(execution_id='health-ping'))
 
-        def done(_f, r=robot):
+        def done(f, r=robot):
             self.ping_ok[r] = boottime()
             self.ping_sent.pop(r, None)
+            res = f.result()
+            if res is not None:                       # 조작 능력(조작 서버 응답·팔 접힘): 예비 조작 로봇을 고를 때 본다
+                self.manip_ready[r] = ((bool(res.manipulation_ready), bool(res.arm_stowed)), boottime())
         future.add_done_callback(done)
 
     def robot_up(self, robot):
@@ -494,7 +498,9 @@ class TaskManager(Node):
         with self.lock:
             corridor_owner = [cid for cid, c in self.corridors.items() if c['owner'] == rid]
             team = self.site.team(team_id)
-            parks = [tuple(team['source_park'][rid][:2])] + [tuple(d['park'][rid][:2]) for d in team['dest'].values()]
+            # 그 자리가 쓰는 정차 자세마다 접근 시작점까지의 선분(그 사이에 선 고장 로봇도 진입을 막는다)
+            parks = [(*p[:2], *self.site.standoff(p)[:2])
+                     for p in [team['source_park'][rid]] + [d['park'][rid] for d in team['dest'].values()]]
             facts = dict(stopped=self.stopped_now(rid), locked=locked, carrying=len(self.carrying.get(team_id, {})),
                          in_handover=bool(self.in_handover.get(team_id)),
                          arm_busy=any(self.arm_busy.get(r) for r in self.team_robots(team_id)),
@@ -509,10 +515,15 @@ class TaskManager(Node):
         spare, spare_why = None, {}
         for s in self.fleet.spares(team_id, seat):
             up, missing = self.robot_up(s)
-            sb = fleet_mod.spare_blockers(dict(localized=s in self.poses and s not in self.pose_bad,
-                                               stopped=self.stopped_now(s), executor=self.local[s].server_is_ready(),
-                                               navigation=self.nav[s].server_is_ready(),
-                                               battery_low=self.battery_low.get(s), halted=self.halted.get(s)))
+            sf = dict(localized=s in self.poses and s not in self.pose_bad,
+                      stopped=self.stopped_now(s), executor=self.local[s].server_is_ready(),
+                      navigation=self.nav[s].server_is_ready(),
+                      battery_low=self.battery_low.get(s), halted=self.halted.get(s))
+            if self.fleet.robots[s]['role'] == 'MANIPULATOR':
+                # 조작 자리는 조작할 수 있어야 이어받는다: 조작 서버 응답, 팔 접힘(실행기), 빈 집게(보유 감시)
+                ready, stowed = self.fresh(self.manip_ready, s) or (False, False)
+                sf.update(manipulator=True, manipulation=ready, arm_stowed=stowed, in_hand=self.fresh(self.in_hand, s))
+            sb = fleet_mod.spare_blockers(sf)
             if not sb:
                 spare = s
                 break
@@ -1076,6 +1087,9 @@ class TaskManager(Node):
         FAILED거나 예산이 소진됐으면 그 팀의 보류를 실패로 끝내 격리한다(RESTART_BUDGET_EXHAUSTED)."""
         P = SupervisorRestart.Request
         proc, team, detail = request.process, request.team_id, request.detail.strip()
+        if request.robot_id:
+            # 로봇에 딸린 노드: 영향 팀은 지금 그 로봇이 앉은 팀이다(예비 재배정으로 바뀐다). 예비·고장 로봇이면 팀 없음
+            team = (self.fleet.team_of(request.robot_id) or '') if request.robot_id in self.fleet.robots else ''
         response.d_session_id = self.d_session
         phase = {P.PHASE_REQUEST: 'request', P.PHASE_READY: 'ready', P.PHASE_FAILED: 'failed',
                  P.PHASE_STARTUP: 'startup'}.get(request.phase, f'?{request.phase}')

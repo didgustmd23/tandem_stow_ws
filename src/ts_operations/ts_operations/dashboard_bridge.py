@@ -229,10 +229,20 @@ class DashboardBridge(Node):
             self.fleet = {r.robot_id: dict(team=r.team_id, availability=r.availability, fault=r.fault_reason,
                                            generation=r.assignment_generation) for r in msg.robots}
 
+    def robot_team_label(self, robot):
+        """로봇에 딸린 노드의 팀 칸: 그 로봇이 지금 앉은 팀, 아니면 "robot_3(예비)"·"robot_1(고장)"."""
+        if not robot:
+            return ''
+        info = self.fleet.get(robot) or {}
+        if info.get('team'):
+            return info['team']
+        return f'{robot}({"고장" if info.get("availability") == "FAULT" else "예비"})'
+
     def on_supervisor(self, msg):
         with self.lock:
             self.supervisor = dict(id=msg.supervisor_id, d=msg.d_available, at=time.monotonic(), procs=[
-                dict(name=p.name, team=p.team_id, state=PROC_STATES.get(p.state, '?'), pid=p.pid, restarts=p.restarts,
+                dict(name=p.name, team=p.team_id or self.robot_team_label(p.robot_id),
+                     state=PROC_STATES.get(p.state, '?'), pid=p.pid, restarts=p.restarts,
                      limit=p.restart_limit, window=round(p.window_s), detail=p.detail) for p in msg.processes])
 
     def on_failures(self, msg):
