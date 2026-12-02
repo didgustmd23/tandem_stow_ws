@@ -21,15 +21,25 @@ for a in "$@"; do
     *) COUNT=$a ;;
   esac
 done
-[ "$COUNT" -gt 6 ] && { echo "목적지 선반 자리가 6곳이라 상자 수는 6 이하여야 한다"; exit 1; }
+# 운영할 팀(설계 13.2절 P6): TS_TEAMS="team_1 team_2"면 두 팀이 각자의 입고 도크(IB-01·IB-02)에서 받아 동시에 일한다.
+# 상자는 두 도크에 번갈아 들어온다(상자 수는 전체). TS_FLEET을 주지 않으면 운영할 팀의 로봇만 띄운다
+TEAMS=(${TS_TEAMS:-team_1})
+export TS_TEAMS="${TEAMS[*]}"
+if [ -z "$TS_FLEET" ]; then
+  export TS_FLEET="$(cd "$(dirname "$0")/.." && python3 -c "
+import yaml; t = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']
+print(*[r for k in '${TEAMS[*]}'.split() for r in (t[k]['manipulator'], t[k]['transport'])])")"
+fi
+[ "$COUNT" -gt $((6 * ${#TEAMS[@]})) ] && { echo "목적지 선반 자리가 팀당 6곳이라 상자 수는 $((6 * ${#TEAMS[@]})) 이하여야 한다"; exit 1; }
 SUPERVISE=${TS_SUPERVISE:-1}
 [ "$SUPERVISE" = 1 ] && export TS_MANIP_SUPERVISED=1     # 조작 서버는 pick_setup이 아니라 공용 감독기가 띄운다
 source "$(dirname "$0")/pick_setup.sh" "${ARGS[@]}" --drive "$COUNT" || exit 1
 trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
-[ "$SUPERVISE" = 1 ] || for d in box_detector tray_detector; do
-  ros2 run ts_perception $d --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static \
-    -p use_sim_time:=true > log/$d.log 2>&1 &
-done
+[ "$SUPERVISE" = 1 ] || for m in "${PS_MANIPS[@]}"; do for d in box_detector tray_detector; do
+  L=log/$d.log; [ "$m" = robot_1 ] || L=log/${d}_$m.log
+  ros2 run ts_perception $d --ros-args -r __ns:=/$m -r /tf:=tf -r /tf_static:=tf_static \
+    -p use_sim_time:=true > $L 2>&1 &
+done; done
 : > log/ops_ledger.jsonl
 rm -f log/ops_ledger_state.json   # 시연은 빈 상태에서 시작한다(작업 관리는 상태 파일이 있으면 되살린다)
 # TS_AGENT_MODE=ADVISORY 를 주면 중앙 Agent(모의 LLM)가 계획을 내고 작업 관리가 검증·기록한다. 실제 운송은 그대로 규칙이 정한다
@@ -50,15 +60,17 @@ GRASP=()
 [ -f "$TS_WS/models/grasp_a200.pkl" ] && GRASP=(-p "model:=$TS_WS/models/grasp_a200.pkl")
 # Fleet(설계 9.10절): TS_FLEET에 적은 로봇 가운데 팀 자리에 앉지 않은 것은 같은 역할의 예비다(config/fleet.yaml)
 FLEET_CSV=$(echo ${TS_FLEET:-robot_1 robot_2} | tr ' ' ',')
+TEAMS_ARG="[$(IFS=,; echo "${TEAMS[*]}")]"
 if [ "$SUPERVISE" = 1 ]; then
   # 공용 감독기가 맡을 것: 허용 목록(config/supervision.yaml) 가운데 이번 시연에 쓰는 것
   SUP=(box_detector tray_detector manipulation_server dashboard_bridge)
+  [[ " ${TEAMS[*]} " == *" team_2 "* ]] && SUP+=(box_detector_robot_3 tray_detector_robot_3 manipulation_server_robot_3)
   if [ "$AGENT_MODE" != OFF ]; then
     SUP+=(central_agent)
     [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
   fi
   export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
-  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p fleet_robots:=$FLEET_CSV"
+  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
   SUP_CMD="ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
   rm -f log/service_ledger.json log/supervisor_ledger.json
@@ -70,7 +82,7 @@ if [ "$SUPERVISE" = 1 ]; then
   echo "[시연] 프로세스 감독: 작업 관리·감독기는 시험 하네스가, ${SUP[*]}는 공용 감독기가 띄운다"
 else
   ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
-    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p fleet_robots:="$FLEET_CSV" \
+    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" \
     > log/task_manager.log 2>&1 &
   if [ "$AGENT_MODE" != OFF ]; then
     ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \

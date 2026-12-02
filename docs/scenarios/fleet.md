@@ -98,7 +98,7 @@ sequenceDiagram
 
 ## 조작 로봇 교체 (미시험)
 
-모델과 조건은 같지만 MoveIt·조작 서버·인식이 robot_1에만 뜬다. robot_3이 자리를 이어받아도 조작을 할 수 없어 시험하지 않았다.
+모델과 조건은 같지만 MoveIt·조작 서버·인식은 운영하는 팀의 조작 로봇에만 뜬다. 예비 robot_3이 team_1 자리를 이어받아도 조작을 할 수 없어 시험하지 않았다.
 
 ```mermaid
 sequenceDiagram
@@ -129,20 +129,27 @@ sequenceDiagram
   D->>D: 제어·센서 지연 측정
 ```
 
-## P6 — 두 쌍의 복수 작업 (미구현)
+## P6 — 두 쌍의 복수 작업 (일부)
 
-team_1과 team_2가 함께 일하고 통로·충전 자리를 다툰다. 두 쌍이 모두 일하면 즉시 쓸 예비가 없다(설계: 6대가 필요).
+`TS_TEAMS="team_1 team_2" scripts/demo_ops.sh --headless 4`. team_1과 team_2가 각자의 입고 도크에서 상자를 받아 각자의 선반으로 옮기고, 통로 세 개를 함께 쓴다. 두 쌍이 모두 일하면 즉시 쓸 예비가 없다(설계: 6대가 필요). 3회 통과(2026-12-02, 상자 4·2·2개, 통로 겹침 0, 최대 세 통로 동시 사용). 장애·반복·장시간 조건은 하지 않았다([../fleet.md](../fleet.md)의 5절).
 
 ```mermaid
 sequenceDiagram
+  participant IN as 입고 장치
   participant D as 작업 관리
-  participant T1 as team_1
-  participant T2 as team_2
-  D->>T1: 작업
-  D->>T2: 작업
-  T1->>D: 통로 C-02 요청
-  T2->>D: 통로 C-02 요청
-  D-->>T1: 허가
-  D-->>T2: 대기 또는 다른 통로
-  Note over D: 장애·반복·장시간에서 누적 부하 측정
+  participant T1 as team_1(robot_1·robot_2)
+  participant T2 as team_2(robot_3·robot_4)
+  IN->>D: 입고 IB-01(box_001)
+  IN->>D: 입고 IB-02(box_002)
+  D->>T1: 싣기(robot_1 조작 서버)
+  D->>T2: 싣기(robot_3 조작 서버)
+  T1->>D: 통로 요청
+  D-->>T1: 통로 하나 허가
+  T2->>D: 통로 요청
+  D-->>T2: 다른 빈 통로 허가(점유 중인 통로는 주지 않음)
+  D->>T1: rack_A-03에 내려놓기
+  D->>T2: rack_A-01에 내려놓기
+  T1->>D: 통로 이탈, 대기 위치 복귀
+  T2->>D: 통로 이탈, 대기 위치 복귀
+  Note over D: 판정: 모든 팀 복귀, 팀별 완료, 한 통로 두 로봇 겹침 0
 ```

@@ -12,10 +12,24 @@
 #             도크까지 가는 것은 부르는 쪽이 한다(scripts/check_dock.py).
 #   환경 변수 TS_FLEET="robot_1 robot_2 robot_3 robot_4": 띄울 로봇(기본 robot_1 robot_2). 팀 자리에 앉지 않은 로봇은
 #             예비로 함께 띄운다(같은 센서·제어기·위치 추정·Nav2·정밀 정차·전원·실행기, 설계 13.2절 "활성"). 역할은
-#             robot.yaml에 팔(manipulators)이 있는지로 본다. MoveIt·조작 서버는 robot_1에만 띄운다(--drive 아닐 때도 같다)
+#             robot.yaml에 팔(manipulators)이 있는지로 본다.
+#   환경 변수 TS_TEAMS="team_1 team_2": 운영할 팀(기본 team_1, 설계 13.2절 P6). 팀마다 그 팀 조작 로봇에 MoveIt·조작 서버·
+#             보유 감시를 띄우고, 상자 유입 장치는 그 팀들의 입고 도크에 번갈아 보낸다. 팀의 로봇은 TS_FLEET에 있어야 한다
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$TS_WS"; mkdir -p log
 read -r -a PS_FLEET <<<"${TS_FLEET:-robot_1 robot_2}"
+read -r -a PS_TEAMS <<<"${TS_TEAMS:-team_1}"
+# 운영할 팀의 조작 로봇(배치 파일의 팀 자리). 이 로봇들에만 MoveIt·조작 서버를 띄운다(예비 조작 로봇에는 띄우지 않는다)
+read -r -a PS_MANIPS <<<"$(python3 -c "
+import yaml; teams = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']
+print(*[teams[t]['manipulator'] for t in '${PS_TEAMS[*]}'.split()])")"
+for PS_T in "${PS_TEAMS[@]}"; do
+  for PS_R in $(python3 -c "
+import yaml; t = yaml.safe_load(open('worlds/tandem_warehouse.layout.yaml'))['teams']['$PS_T']
+print(t['manipulator'], t['transport'])"); do
+    [[ " ${PS_FLEET[*]} " == *" $PS_R "* ]] || { echo "[준비] $PS_T의 로봇 $PS_R가 TS_FLEET에 없다"; return 1 2>/dev/null || exit 1; }
+  done
+done
 ps_role() { grep -q "^manipulators:" "robots/$1/robot.yaml" && echo manipulator || echo transport; }
 PS_MODE=(); PS_COUNT=1; PS_DRIVE=0; PS_TRAY_SHIFT=0; PS_DEST=0; PS_FEED=1
 for a in "$@"; do case "$a" in --headless) PS_MODE=(--headless) ;; --drive) PS_DRIVE=1 ;; --tray-shift) PS_TRAY_SHIFT=1 ;; --dest) PS_DEST=1 ;; --no-feed) PS_FEED=0 ;; *) PS_COUNT=$a ;; esac; done
@@ -124,26 +138,32 @@ for r in "${PS_FLEET[@]}"; do
   ros2 launch ts_executor executor.launch.py namespace:="$r" role:="$(ps_role "$r")"     require_assignment:="${TS_REQUIRE_ASSIGNMENT:-true}" > "log/executor_$r.log" 2>&1 &
 done
 sleep 3
-ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/robot_1/" use_sim_time:=true > log/moveit_robot_1.log 2>&1 &
-# 조작 액션 서버(/robot_1/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.
+# 조작 액션 서버(/<로봇>/manipulate_object). move_group이 뜰 때까지 스스로 기다렸다가 연결한다.
 # 환경 변수 TS_INJECT_GRASP_FAILURES=N 을 주면 처음 N번의 집기를 헛집기로 만든다(복구 시험용 고장 주입).
 # TS_ARM_SPEED: 팔 속도·가속도 배율(기본 0.5)
 # 공용 감독기가 맡는 시연(demo_ops.sh, TS_MANIP_SUPERVISED=1)에서는 여기서 띄우지 않는다(config/supervision.yaml의 같은 명령)
 export TS_ARM_SPEED="${TS_ARM_SPEED:-0.5}" TS_INJECT_GRASP_FAILURES="${TS_INJECT_GRASP_FAILURES:-0}" \
   TS_VERIFY_HOLDING="${TS_VERIFY_HOLDING:-true}" TS_GRIPPER_GRASP="${TS_GRIPPER_GRASP:-0.26}" TS_REQUIRE_LEASE="${TS_REQUIRE_LEASE:-true}"
-[ "${TS_MANIP_SUPERVISED:-0}" = 1 ] || \
-ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/robot_1/" \
-  velocity_scale:="$TS_ARM_SPEED" \
-  inject_grasp_failures:="$TS_INJECT_GRASP_FAILURES" verify_holding:="$TS_VERIFY_HOLDING" \
-  gripper_grasp:="$TS_GRIPPER_GRASP" require_lease:="$TS_REQUIRE_LEASE" > log/manipulation_robot_1.log 2>&1 &
-# 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.
-ros2 run ts_perception hand_monitor --ros-args -r __ns:=/robot_1 -p use_sim_time:=true > log/hand_monitor.log 2>&1 &
+for PS_M in "${PS_MANIPS[@]}"; do
+  ros2 launch clearpath_manipulators moveit.launch.py setup_path:="$TS_WS/robots/$PS_M/" use_sim_time:=true > "log/moveit_$PS_M.log" 2>&1 &
+  [ "${TS_MANIP_SUPERVISED:-0}" = 1 ] || \
+  ros2 launch ts_manipulation manipulation.launch.py setup_path:="$TS_WS/robots/$PS_M/" \
+    velocity_scale:="$TS_ARM_SPEED" \
+    inject_grasp_failures:="$TS_INJECT_GRASP_FAILURES" verify_holding:="$TS_VERIFY_HOLDING" \
+    gripper_grasp:="$TS_GRIPPER_GRASP" require_lease:="$TS_REQUIRE_LEASE" > "log/manipulation_$PS_M.log" 2>&1 &
+  # 보유 감시: 집게의 물체 감지 센서로 "손바닥 앞에 물체가 있는가"를 낸다. 조작 서버가 집은 뒤 확인하는 데 쓴다.
+  # 기록 파일은 robot_1이 예전 이름(log/hand_monitor.log)을 쓴다
+  PS_HM_LOG=log/hand_monitor.log; [ "$PS_M" = robot_1 ] || PS_HM_LOG="log/hand_monitor_$PS_M.log"
+  ros2 run ts_perception hand_monitor --ros-args -r __ns:=/$PS_M -p use_sim_time:=true > "$PS_HM_LOG" 2>&1 &
+done
 # 상자 유입 장치(목적지 배치와 --no-feed 에서는 띄우지 않는다)
 # TS_FEED_YAW="최소 최대"(도)를 주면 작업대에 놓을 때 상자를 그 범위에서 돌려 놓는다(TS_FEED_SEED로 순서 고정). 집기 후보 비교 시험용
 PS_FEED_OPTS=()
 [ -n "$TS_FEED_YAW" ] && PS_FEED_OPTS+=(--yaw $TS_FEED_YAW)
 [ -n "$TS_FEED_SEED" ] && PS_FEED_OPTS+=(--seed "$TS_FEED_SEED")
-[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || python3 scripts/inbound_feeder.py --only team_1 --max "$PS_COUNT" --speed 1.0 --interval 3 \
+# 팀이 하나면 그 팀 도크로만, 여럿이면 배치 파일의 모든 도크에 번갈아 보낸다(--max는 전체 상자 수)
+[ ${#PS_TEAMS[@]} = 1 ] && PS_FEED_OPTS+=(--only "${PS_TEAMS[0]}")
+[ $PS_DEST = 1 ] || [ $PS_FEED = 0 ] || python3 scripts/inbound_feeder.py --max "$PS_COUNT" --speed 1.0 --interval 3 \
   "${PS_FEED_OPTS[@]}" > log/feeder_test.log 2>&1 &
 sleep 15
 # n번째 상자가 작업대에 도착할 때까지 기다리는 함수

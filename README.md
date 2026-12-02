@@ -10,7 +10,7 @@
 | `robot_3` | 조작(예비) | `robot_1`과 같은 구성 |
 | `robot_4` | 운송(예비) | `robot_2`와 같은 구성 |
 
-`robot_3`·`robot_4`는 `TS_FLEET`로 함께 띄우면 예비로 대기하다가, 같은 역할의 로봇이 고장 나면 그 자리를 이어받습니다([docs/fleet.md](docs/fleet.md)). 기본은 두 대만 띄웁니다.
+`robot_3`·`robot_4`는 `TS_FLEET`로 함께 띄우면 예비로 대기하다가, 같은 역할의 로봇이 고장 나면 그 자리를 이어받습니다([docs/fleet.md](docs/fleet.md)). `TS_TEAMS="team_1 team_2"`로 두 팀을 함께 운영하면 robot_3·robot_4가 team_2로 일합니다(입고 도크 IB-02, 선반 rack_A-01·A-02). 기본은 team_1의 두 대만 띄웁니다.
 
 ## 환경
 
@@ -218,7 +218,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_INJECT_LOST_RESPONSES` | 시험용. N을 주면 `demo_ops.sh`의 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(실행 ID 조회로 이어 가는지 본다) | `0` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
 | `TS_SUPERVISE` | `demo_ops.sh`에서 `0`이면 프로세스 감독 없이 예전처럼 직접 띄운다. 기본은 작업 관리·감독기를 시험 하네스가, 인식·조작 서버·Agent·관제 중계를 공용 감독기가 띄운다([docs/supervisor.md](docs/supervisor.md)) | `1` |
-| `TS_FLEET` | 띄울 로봇(공백으로 구분). 팀 자리에 앉지 않은 로봇은 같은 역할의 예비가 된다(`config/fleet.yaml`, [docs/fleet.md](docs/fleet.md)) | `robot_1 robot_2` |
+| `TS_FLEET` | 띄울 로봇(공백으로 구분). 팀 자리에 앉지 않은 로봇은 같은 역할의 예비가 된다(`config/fleet.yaml`, [docs/fleet.md](docs/fleet.md)) | 운영할 팀의 로봇 |
+| `TS_TEAMS` | 운영할 팀(공백으로 구분). `team_1 team_2`면 두 팀이 각자의 입고 도크에서 받아 동시에 일한다. 팀마다 조작 로봇에 MoveIt·조작 서버를 띄우고, 상자 수는 두 도크에 번갈아 나눈다(설계 13.2절 P6) | `team_1` |
 | `TS_SERVICE_RESTART_LIMIT`, `TS_SERVICE_RESTART_WINDOW` | 시험 하네스가 작업 관리·감독기를 다시 띄우는 한도(창 안의 횟수, 창 길이 초) | `3`, `600` |
 | `TS_LIDAR_RATE` | 2D 라이다 주기(Hz). 낮을수록 메모리 증가가 준다 | `10` |
 | `TS_BATTERY_robot_1`, `TS_BATTERY_robot_2` | 시작 잔량(%). 30 미만이면 싣기 전에 충전한다 | `100` |
@@ -324,7 +325,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 관제 화면의 통로 가중치 변경에는 로그인이 없습니다(이 PC에서 온 요청만 받음).
 - 운영자 서비스(보류·재검토·취소·전체 정지·통로 가중치), 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다(보안 2단계, [docs/auth-design.md](docs/auth-design.md)).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
-- 예비 재배정은 운송 로봇만 시험했습니다. MoveIt·조작 서버는 `robot_1`에만 뜨므로 조작 로봇은 이어받아도 조작하지 못합니다. 고장 로봇을 다시 예비로 돌리는 절차가 없고, 두 팀을 동시에 운영하지는 않습니다.
+- 예비 재배정은 운송 로봇만 시험했습니다. MoveIt·조작 서버는 운영하는 팀의 조작 로봇에만 뜨므로 예비 조작 로봇은 이어받아도 조작하지 못합니다. 고장 로봇을 다시 예비로 돌리는 절차가 없습니다. 두 팀 동시 운영은 짧은 운송(상자 2~4개)만 시험했고, 그 중 고장·장시간 운영은 하지 않았습니다.
 - 시뮬레이션 전용입니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
 
 구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에, 설계 시나리오별 구현·시험 상태와 흐름도는 [docs/scenarios/](docs/scenarios/README.md)에 정리했습니다.
