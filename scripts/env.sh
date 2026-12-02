@@ -33,6 +33,15 @@ export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
 if [ "$RMW_IMPLEMENTATION" = rmw_cyclonedds_cpp ]; then
   export CYCLONEDDS_URI=${CYCLONEDDS_URI:-file://$TS_WS/config/cyclonedds.xml}
 fi
+# 발신자 인증 1단계(docs/auth-design.md, docs/agent-auth.md): TS_SECURITY=1이면 작업 관리·Agent·관제 중계만 SROS2로 띄운다.
+# ROS_SECURITY_*를 셸 전체에 주면 Nav2 등 모든 노드가 enclave를 찾다가 뜨지 못하므로, 보안 노드의 명령 앞에만 TS_SEC_ENV를
+# 붙인다(꺼져 있으면 빈 값). 각 노드의 --enclave 인자는 보안이 꺼져 있으면 쓰이지 않는다. 키 저장소: scripts/security_setup.sh
+export TS_KEYSTORE=${TS_KEYSTORE:-$HOME/.ros/tandem_stow_keystore}
+if [ "${TS_SECURITY:-0}" = 1 ]; then
+  export TS_SEC_ENV="env ROS_SECURITY_ENABLE=true ROS_SECURITY_STRATEGY=Enforce ROS_SECURITY_KEYSTORE=$TS_KEYSTORE"
+else
+  export TS_SEC_ENV=""
+fi
 # 이 작업공간에서 빌드한 패키지(colcon build)를 불러온다
 [ -f "$TS_WS/install/setup.bash" ] && source "$TS_WS/install/setup.bash"
 # 프로젝트 전용 가상환경(scripts/setup_venv.sh)에 넣은 파이썬 패키지(xgboost 등)를 노드가 찾게 한다.

@@ -91,14 +91,30 @@ class Probe(Node):
                                               station_id='IB-01', stamp=self.get_clock().now().to_msg()))
 
 
-def start(*command):
-    """노드 하나를 띄운다. 환경 변수 TS_CHECK_LOG에 폴더를 주면 그 노드의 출력을 그 폴더에 남긴다(점검이 실패했을 때 원인을 볼 때)."""
+SECURE = os.environ.get('TS_SECURITY') == '1'           # 발신자 인증을 켠 점검(docs/agent-auth.md)
+SEC_VARS = ('ROS_SECURITY_ENABLE', 'ROS_SECURITY_STRATEGY', 'ROS_SECURITY_KEYSTORE', 'ROS_SECURITY_ENCLAVE_OVERRIDE')
+
+
+def sec_env(enclave=None):
+    """자식 노드의 환경: 보안을 켰고 enclave가 있으면 보안 변수를, 아니면 보안 변수를 뺀다(보안을 켜지 않은 노드로 뜬다)."""
+    env = {k: v for k, v in os.environ.items() if k not in SEC_VARS}
+    if SECURE and enclave:
+        env.update(ROS_SECURITY_ENABLE='true', ROS_SECURITY_STRATEGY='Enforce',
+                   ROS_SECURITY_KEYSTORE=os.environ.get('TS_KEYSTORE', os.path.expanduser('~/.ros/tandem_stow_keystore')))
+    return env
+
+
+def start(*command, enclave=None):
+    """노드 하나를 띄운다. 환경 변수 TS_CHECK_LOG에 폴더를 주면 그 노드의 출력을 그 폴더에 남긴다(점검이 실패했을 때 원인을 볼 때).
+    enclave를 주면 발신자 인증을 켠 점검에서 그 enclave(/tandem_stow/<이름>)로 띄운다."""
+    if SECURE and enclave:
+        command = command + ('--enclave', f'/tandem_stow/{enclave}')
     out = subprocess.DEVNULL
     folder = os.environ.get('TS_CHECK_LOG')
     if folder:
         os.makedirs(folder, exist_ok=True)
         out = open(os.path.join(folder, f'{command[3]}_{int(time.time() * 1000) % 10 ** 8}.log'), 'w')
-    return subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    return subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env=sec_env(enclave))
 
 
 def stop(processes):
@@ -136,14 +152,18 @@ def run_case(name, mode='ADVISORY', agent=None, boxes=2, wait=12.0, direct=None,
     probe = Probe()
     processes = [start('ros2', 'run', 'ts_operations', 'task_manager', '--ros-args', '-p', f'agent_mode:={mode}',
                        '-p', f'ledger:={path}',
+                       # 시뮬레이션 없이 돈다: 시계 감시(/fleet/time_validity)가 없으니 시간 유효성을 요구하지 않는다(docs/time.md)
+                       '-p', 'require_time_validity:=false',
                        # 이 점검이 입고 지점과 robot_2의 전원 노드를 대신한다: 발행해도 되는 노드에 자기 이름을 더한다
-                       '-p', 'extra_input_sources:=receipts=/agent_check,battery_state=/agent_check,battery_low=/agent_check')]
+                       '-p', 'extra_input_sources:=receipts=/agent_check,battery_state=/agent_check,battery_low=/agent_check',
+                       enclave='task_manager')]
     if agent is not None:
         args = [x for k, v in agent.items() for x in ('-p', f'{k}:={v}')]
-        processes.append(start('ros2', 'run', 'ts_agent', 'central_agent', '--ros-args', *args))
+        processes.append(start('ros2', 'run', 'ts_agent', 'central_agent', '--ros-args', *args, enclave='agent_central'))
     for robot, role, params in robots:
         args = [x for k, v in dict(params, robot_id=robot, role=role).items() for x in ('-p', f'{k}:={v}')]
-        processes.append(start('ros2', 'run', 'ts_agent', 'robot_agent', '--ros-args', '-r', f'__ns:=/{robot}', *args))
+        processes.append(start('ros2', 'run', 'ts_agent', 'robot_agent', '--ros-args', '-r', f'__ns:=/{robot}', *args,
+                               enclave=f'agent_{robot}'))
     for command in nodes:
         processes.append(start(*command))
 
@@ -475,7 +495,13 @@ def main():
     if subprocess.run(['pgrep', '-f', 'ts_operations/task_manager'], stdout=subprocess.DEVNULL).returncode == 0:
         print('작업 관리가 이미 떠 있다. 시뮬레이션·시연을 끝낸 뒤 다시 실행한다(scripts/sim_stop.sh).')
         return 2
-    rclpy.init()
+    if SECURE:
+        # 이 프로세스(신뢰 입력 주입기)는 시험 전용 enclave로 뜬다. 자식 노드는 start()가 자기 enclave로 띄운다
+        os.environ.update(sec_env('check_injector'))
+        rclpy.init(args=['--ros-args', '--enclave', '/tandem_stow/check_injector'])
+        print('[보안] 발신자 인증을 켜고 돈다(주입기 enclave /tandem_stow/check_injector)', flush=True)
+    else:
+        rclpy.init()
     failed = []
     for name in names:
         expectation, fn = CASES[name]

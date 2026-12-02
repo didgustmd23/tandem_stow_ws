@@ -37,3 +37,6 @@ runs/
 models/*.onnx
 # 아키파이 구성도 작업 폴더(후보·검증 영수증·결과 HTML). 다시 만들 수 있다
 .archify/
+# 발신자 인증 키 저장소는 작업공간 밖(~/.ros/tandem_stow_keystore)에 둔다. 혹시 들어와도 넣지 않는다
+keystore/
+*.key.pem

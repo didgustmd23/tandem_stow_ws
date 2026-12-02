@@ -71,7 +71,7 @@ if [ "$SUPERVISE" = 1 ]; then
     [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
   fi
   export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
-  TM_CMD="ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
+  TM_CMD="${TS_SEC_ENV} ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
   SUP_CMD="ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
   rm -f log/service_ledger.json log/supervisor_ledger.json
@@ -82,19 +82,19 @@ if [ "$SUPERVISE" = 1 ]; then
     --service supervisor log/supervisor.log "$SUP_CMD" > log/service_wrapper.log 2>&1 &
   echo "[시연] 프로세스 감독: 작업 관리·감독기는 시험 하네스가, ${SUP[*]}는 공용 감독기가 띄운다"
 else
-  ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
+  $TS_SEC_ENV ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
     -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p inject_dock_short:="${TS_INJECT_DOCK_SHORT:-0.0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" \
     > log/task_manager.log 2>&1 &
   if [ "$AGENT_MODE" != OFF ]; then
-    ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock \
+    $TS_SEC_ENV ros2 run ts_agent central_agent --ros-args --enclave /tandem_stow/agent_central -p use_sim_time:=true -p backend:=mock \
       -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
     if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
       ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true "${GRASP[@]}" \
         > log/grasp_candidates.log 2>&1 &
       # 로봇별 Agent: 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에 따른 보류 요청을 낸다
-      ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock \
+      $TS_SEC_ENV ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_1 -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock \
         > log/robot_agent_robot_1.log 2>&1 &
-      ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock \
+      $TS_SEC_ENV ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_2 -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock \
         > log/robot_agent_robot_2.log 2>&1 &
     fi
   fi

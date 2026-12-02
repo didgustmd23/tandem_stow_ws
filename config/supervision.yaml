@@ -76,24 +76,24 @@ processes:
   # E(Agent): 로봇별 Agent와 중앙 Agent. 1초마다 추론 상태를 내므로 끊기면 멈춘 것으로 본다(시뮬레이션 시각 기준이라 넉넉히)
   robot_agent_robot_1:
     team: team_1
-    command: ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock
+    command: ${TS_SEC_ENV} ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_1 -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock
     log: log/robot_agent_robot_1.log
     ready: {node: /robot_1/robot_agent}
     alive_topic: {topic: /fleet/agent/agent_robot_1/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
   robot_agent_robot_2:
     team: team_1
-    command: ros2 run ts_agent robot_agent --ros-args -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock
+    command: ${TS_SEC_ENV} ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_2 -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock
     log: log/robot_agent_robot_2.log
     ready: {node: /robot_2/robot_agent}
     alive_topic: {topic: /fleet/agent/agent_robot_2/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
   central_agent:
-    command: ros2 run ts_agent central_agent --ros-args -p use_sim_time:=true -p backend:=mock -p mock_policy:=${TS_AGENT_POLICY}
+    command: ${TS_SEC_ENV} ros2 run ts_agent central_agent --ros-args --enclave /tandem_stow/agent_central -p use_sim_time:=true -p backend:=mock -p mock_policy:=${TS_AGENT_POLICY}
     log: log/central_agent.log
     ready: {node: /central_agent}
     alive_topic: {topic: /fleet/agent/agent_central/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
 
   # 관제 화면 중계(읽기 전용, 통로 가중치 요청은 이 PC에서만). 팀에 걸리지 않는다
   dashboard_bridge:
-    command: ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true
+    command: ${TS_SEC_ENV} ros2 run ts_operations dashboard_bridge --ros-args --enclave /tandem_stow/dashboard -p use_sim_time:=true
     log: log/dashboard_bridge.log
     ready: {node: /dashboard_bridge}
