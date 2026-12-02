@@ -1,6 +1,6 @@
 # 발신자 인증 구현 방안 (SROS2)
 
-2026-11-28 설계안. **1단계(Agent 평면, 5~7절)는 2026-12-02에 구현했다: [agent-auth.md](agent-auth.md).** 0단계는 9.5·9.6절, 2단계(제어 평면)는 아직 없다.
+2026-11-28 설계안. **1단계(Agent 평면, 5~7절)는 2026-12-02에 구현했다: [agent-auth.md](agent-auth.md).** 0단계는 9.5·9.6절. **2단계(제어 평면, 9.4절)도 2026-12-02에 구현했다: [control-auth.md](control-auth.md).**
 
 **요약.** Agent → 작업 관리의 발신자 인증은 SROS2 혼합 구성(Agent 평면만 보호)으로 된다(3절, 9.1절). 그러나 더 큰 구멍은 그 밖에 있다. 같은 도메인의 아무 프로세스가 구동 잠금을 풀고, 잠금을 건너뛰어 바퀴를 돌리고, 안전 노드의 설정을 바꿀 수 있음을 시뮬레이션에서 확인했다(9.2절). 그래서 **0단계(설정 결함 수정) → 1단계(Agent 평면) → 2단계(제어 평면)** 순서를 권하고, ASSISTED를 여는 조건에 0단계 완료를 넣기를 권한다(9.4절).
 
@@ -240,6 +240,8 @@ ASSISTED는 `VERIFIED`일 때만 받는다. 아니면 지금처럼 ADVISORY로 �
 - 보호할 것: 구동 잠금 서비스, `actuation_state`, 차체로 가는 속도 명령(게이트 출력과 원격 조종 입력), `manipulate_object`·`execute_local_task`·`dock_at_pose`, 팔·집게 제어기 Action, `load_state`, `/inbound/receipts`, 안전 노드의 매개변수 서비스.
 - 보안을 켜야 할 노드: 구동 게이트, 실행기 둘, 조작 서버, 정밀 정차 서버, 전원, 작업 관리, MoveIt(`move_group`, 팔 제어기 Action을 부른다), Nav2(`cmd_vel_request`를 쓴다), 그리고 차체 쪽(`twist_mux`와 Gazebo 프로세스 안의 ros2_control). 차체 쪽은 Clearpath의 launch가 띄우므로 프로세스 단위로 enclave를 주는 방법(`ROS_SECURITY_ENCLAVE_OVERRIDE`)을 먼저 시험해야 한다.
 - 규모: 1~2주로 본다. 노드마다 권한 표를 맞추는 일과 기동 순서 문제가 크다. 시험해 보기 전에는 장담하지 못한다.
+
+**2단계 진행(2026-12-02).** [control-auth.md](control-auth.md). 프로세스 단위 enclave(`ROS_SECURITY_ENCLAVE_OVERRIDE`)가 Gazebo·Clearpath·Nav2·MoveIt launch에서 동작함을 먼저 시험한 뒤, 구동 사슬·상태 입력·Action 전부·제어 서비스·운영자 요청을 보호 이름에 넣었다(enclave 45개). 매개변수 서비스는 넣지 않았다(안전 노드는 실행 중 변경을 거절한다, 9.5절). 혼합 구성은 그대로라 센서·`tf`·`/clock`은 보호 밖이고, 보안 밖 프로세스도 게이트의 발행자 감시를 건드려 로봇을 세울 수는 있다(서비스 거부).
 
 **운용(모든 단계).** 키 파일 권한(5.4절), 로봇 소프트웨어 전용 계정, 도메인 번호는 보안 수단이 아님(섞임 방지일 뿐), 네트워크 분리(WSL을 미러 모드로 바꾸면 멀티캐스트가 같은 망에 나간다), Ollama는 필요한 주소에만 열기(`OLLAMA_HOST=0.0.0.0`은 같은 망 전체에 LLM을 연다).
 

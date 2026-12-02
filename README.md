@@ -124,6 +124,8 @@ cd ~/tandem_stow_ws && source scripts/env.sh
 
 **6. 운영자 요청 해 보기** (선택, 시연이 도는 동안)
 
+보안을 켜고 띄웠다면(`TS_SECURITY=1`) 아래 `ros2 service call`과 `post_action.py` 앞에 `bash scripts/op.sh`를 붙인다(운영자 자격, [docs/control-auth.md](docs/control-auth.md)). 그냥 부르면 닿지 않는다.
+
 ```bash
 # 팀 보류: 주행을 세운다(진행 중인 팔 동작은 끝까지 한다)
 ros2 service call /fleet/holds/request ts_interfaces/srv/RequestHold "{team_id: team_1, reason: 확인}"
@@ -233,7 +235,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_EXPECT` | `demo_ops.sh`가 `check_ops.py`에 넘길 추가 판정 조건 | 없음 |
 | `TS_ETA` | `0`이면 `demo_ops.sh`가 이동시간 예측 기록을 끈다. 모델(`models/eta_a200.pkl`)이 있을 때만 켜진다 | `1` |
 | `TS_AGENT_MODE` | `ADVISORY`면 `demo_ops.sh`가 중앙 Agent와 로봇별 Agent를 함께 띄운다. 계획과 제안은 기록만 하고 실행은 규칙대로 | `OFF` |
-| `TS_SECURITY` | `1`이면 작업 관리·Agent·관제 중계를 SROS2(enclave)로 띄워 Agent 평면을 보호한다. 키 저장소가 먼저 있어야 한다(`scripts/security_setup.sh`, [docs/agent-auth.md](docs/agent-auth.md)) | `0` |
+| `TS_SECURITY` | `1`이면 SROS2(enclave)로 띄워 Agent 평면과 제어 평면(구동·상태 입력·Action·제어 서비스·운영자 요청)을 보호한다. 키 저장소가 먼저 있어야 한다(`scripts/security_setup.sh`, [docs/agent-auth.md](docs/agent-auth.md), [docs/control-auth.md](docs/control-auth.md)) | `0` |
 | `TS_KEYSTORE` | SROS2 키 저장소 위치(작업공간 밖) | `~/.ros/tandem_stow_keystore` |
 | `TS_ROBOT_AGENTS` | `0`이면 `TS_AGENT_MODE=ADVISORY`일 때 로봇별 Agent와 집기 후보 게시를 띄우지 않는다 | `1` |
 | `TS_SIM_APPLY_CANDIDATES` | `1`이면 조작 로봇 Agent의 후보 선호를 집기에 반영한다. **발신자 인증 없음, 시뮬레이션 시험 전용**. `observe`는 비교용 대조군(관측만 하고 싣지 않음). `TS_AGENT_MODE=ADVISORY`일 때만 켜진다 | 끔 |
@@ -261,6 +263,8 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `check_*.py` | 각 기능의 점검 스크립트 (시연 스크립트가 호출) |
 | `security_setup.sh [--renew]` | 발신자 인증 키 저장소·enclave를 만들고 원본(`config/security`)의 거버넌스·권한을 서명한다 |
 | `check_auth.py` | 발신자 인증 점검 11가지(보안 끈 프로세스·남의 경로·엿듣기·위조 권한·ASSISTED 관문). 통과하면 `log/auth_check.json` |
+| `demo_control_auth.sh [--headless]` | 제어 평면 인증 점검 13가지(구동 잠금·거짓 상태·거짓 입고·Action·서비스·주행·게이트 우회)와 권한 부족 검사. 통과하면 `log/control_auth_check.json`(약 10분) |
+| `op.sh <명령>` | 운영자 자격(enclave `operator`)으로 명령을 부른다. 보안을 켰을 때 운영자 요청은 이것으로만 닿는다 |
 | `ros2 run ts_supervisor time_monitor` | 시계 감시: sim time 정지·역행·RTF 이탈을 `/fleet/time_validity`로 낸다(`sim_fleet.sh`가 띄운다, [docs/time.md](docs/time.md)) |
 | `post_action.py list\|failure\|corridor\|safe-stop\|robot` | 운영자 사후 조치: 실패 사건의 격리, 막힌 통로, 전체 정지, 고장 로봇을 실제 상태 대조 뒤 하나씩 푼다 (사유 필수, [docs/holds.md](docs/holds.md)의 5절) |
 | `inbound_feeder.py` | 입고 장치 모의: 컨베이어로 상자를 작업대에 보내고 `/inbound/<지점>/occupied`(작업대 점유)를 1초마다 낸다. `--wait 초`면 첫 상자를 늦춘다 |
@@ -336,7 +340,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 실패 사건으로 격리된 로봇·입고 지점·물품, `BLOCKED_UNKNOWN` 통로, 전체 정지, 적재 이탈·재시작으로 걸린 구동 잠금은 자동으로 풀리지 않습니다. 사람이 현장을 확인한 뒤 `scripts/post_action.py`로 요청하면 작업 관리가 실제 상태를 대조해 맞는 것만 풉니다([docs/holds.md](docs/holds.md)의 5절). 물체의 재등록(새 ID)은 아직 없습니다.
 - 작업 관리는 재시작하면 상태 파일로 되살아나지만, 일하던 중이었던 팀은 이어 가지 않고 격리합니다([docs/ledger.md](docs/ledger.md)). 실행기에 물어 본 결과는 기록만 합니다. 주행·정차는 실행 ID로 중복을 막지 않습니다.
 - 관제 화면의 통로 가중치 변경에는 로그인이 없습니다(이 PC에서 온 요청만 받음).
-- 운영자 서비스(보류·재검토·취소·전체 정지·통로 가중치), 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다(보안 2단계, [docs/auth-design.md](docs/auth-design.md)).
+- 보안을 켜지 않으면(`TS_SECURITY` 기본 `0`) 운영자 서비스, 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다. 켜면 막히지만 센서·`tf`·`/clock`은 보호 밖이고, 보안 밖 프로세스도 로봇을 세울 수는 있습니다([docs/control-auth.md](docs/control-auth.md)의 6절).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
 - 예비 재배정은 운송 로봇만 시험했습니다. MoveIt·조작 서버는 운영하는 팀의 조작 로봇에만 뜨므로 예비 조작 로봇은 이어받아도 조작하지 못합니다. 고장 로봇을 다시 예비로 돌리는 절차가 없습니다. 두 팀 동시 운영은 짧은 운송(상자 2~4개)만 시험했고, 그 중 고장·장시간 운영은 하지 않았습니다.
 - 시뮬레이션 전용입니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
