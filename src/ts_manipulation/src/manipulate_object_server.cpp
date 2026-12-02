@@ -372,6 +372,19 @@ private:
     return true;
   }
 
+  // lease를 쓰는 Goal을 실행하는 중인데 lease가 없는가. 재시도 루프가 팔을 다시 움직이기 전에 본다:
+  // 철회로 멈춘 동작을 "실행 실패"로 보고 다시 실행하면 lease 없이 팔이 움직인다
+  bool leaseBroken()
+  {
+    if (!require_lease_) {return false;}
+    {
+      std::lock_guard<std::mutex> lock(lease_mutex_);
+      if (!lease_active_) {return false;}
+    }
+    std::string why;
+    return !leaseValid(why);
+  }
+
   // 실행 중 갱신. lease를 잃으면 진행 중인 팔 동작을 멈춘다(다음 단계는 실행 루프가 막는다)
   void renewLoop()
   {
@@ -737,14 +750,17 @@ private:
     // 집다가 실패했을 때의 보유 상태를 정한다. 확인할 수 없으면 "알 수 없음"으로 두고, 추측으로 채우지 않는다.
     if (outcome == Outcome::kFailed && is_pick) {
       const std::string & phase = result->failed_phase;
-      if (phase == "VERIFY" && holding_ == ManipulateObject::Result::HOLDING_NO) {
+      // lease를 잃어 보유 확인 앞에서 멈췄으면 확인은 하지 않은 것이다: holding_은 집기 전 값(벌린 집게 = 없음)이라
+      // 헛집기로 보고 집게를 열면 들어 올린 물체를 떨어뜨린다. 들어 올린 단계와 같이 센서로만 판정하고 움직이지 않는다
+      const bool verified = !(phase == "VERIFY" && result->error_code == ManipulateObject::Result::ERROR_LEASE);
+      if (phase == "VERIFY" && verified && holding_ == ManipulateObject::Result::HOLDING_NO) {
         // 헛집기로 확인됐다: 물체는 제자리에 남았다. 집게를 열고, 용기에서 꺼내던 중이면 바깥으로 물러나 둔다.
         RCLCPP_WARN(log_, "집지 못했다(집게에 물체 없음). 집게를 열고 물러난다");
         moveGripper(gripper_open_);
         if (carry) {
           moveStraight(*carry);
         }
-      } else if (phase == "GRASP" || phase == "LIFT" || phase == "RETRACT") {
+      } else if (phase == "GRASP" || phase == "LIFT" || phase == "RETRACT" || !verified) {
         const auto has = gripperHasObject();
         holding_ = !has ? ManipulateObject::Result::HOLDING_UNKNOWN : *has ? ManipulateObject::Result::HOLDING_YES : ManipulateObject::Result::HOLDING_NO;
       }
@@ -1000,6 +1016,10 @@ private:
   {
     for (int attempt = 1; attempt <= kPlanAttempts; ++attempt) {
       rclcpp::sleep_for(std::chrono::milliseconds(800));     // 앞 동작의 안착 대기
+      if (leaseBroken()) {
+        RCLCPP_ERROR(log_, "lease가 없어 팔을 움직이지 않는다");
+        return false;
+      }
       const bool ptp = attempt <= 2;
       arm_->setPlanningPipelineId(ptp ? "pilz" : "ompl");
       arm_->setPlannerId(ptp ? "PTP" : "");
@@ -1100,6 +1120,10 @@ private:
   bool moveStraight(const geometry_msgs::msg::Pose & target)
   {
     for (int attempt = 1; attempt <= kPlanAttempts; ++attempt) {
+      if (leaseBroken()) {
+        RCLCPP_ERROR(log_, "lease가 없어 팔을 움직이지 않는다");
+        return false;
+      }
       syncStartState();
       moveit_msgs::msg::RobotTrajectory trajectory;
       const double fraction = arm_->computeCartesianPath({target}, 0.01, trajectory);

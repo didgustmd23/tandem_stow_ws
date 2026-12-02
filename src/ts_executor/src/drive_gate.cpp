@@ -88,8 +88,11 @@ public:
     state_pub_ = create_publisher<ActuationState>("actuation_state", 10);
     in_sub_ = create_subscription<TwistStamped>(
       "cmd_vel_request", 10, [this](TwistStamped::ConstSharedPtr msg) {onRequest(*msg);});
+    // 정지 판정은 바퀴 오도메트리(차체 제어기의 엔코더 적분)로 한다. 위치 추정용 융합 결과(platform/odom/filtered)는
+    // IMU 가속도를 적분해, 바퀴가 멈춰 있어도 팔이 짐을 들어 올리는 반동에 속도가 튄다(0.03~0.04 m/s): 그 튐으로
+    // 인계 잠금 중 "실제 정지"가 풀려 조작이 중단된 적이 있다. 지키려는 조건은 "바퀴가 돌지 않는다"이다.
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      "platform/odom/filtered", rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {onOdom(*msg);});
+      "platform/odom", rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {onOdom(*msg);});
     require_time_ = declare_parameter<bool>("require_time_validity", true);
     time_timeout_ = declare_parameter<double>("time_validity_timeout", 3.0);
     time_sub_ = create_subscription<TimeValidity>(
