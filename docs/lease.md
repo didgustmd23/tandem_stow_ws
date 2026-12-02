@@ -40,6 +40,8 @@ Action 필드: `ExecuteLocalTask` goal에 `assignment_generation`, 결과 코드
 - 실행 ID가 없으면 goal을 받지 않는다(`require_lease`가 켜져 있을 때). 같은 ID가 실행 중이거나 인자가 다르면 받지 않는다. 끝난 ID면 움직이지 않고 기록된 결과를 돌려준다.
 - 첫 물리 동작 전에 lease를 받는다. 못 받으면 `ERROR_LEASE`로 시작하지 않는다.
 - 0.5초마다 늘린다. 철회를 받거나 늘리지 못해 기한이 지나면 진행 중인 팔 동작을 멈추고(`move_group` stop), 집게는 그대로 둔다(물건을 놓지 않는다). 단계를 시작하기 전마다 lease를 확인하므로 다음 단계도 시작하지 않는다. 결과는 `ERROR_LEASE`.
+- 한 단계 안에서도 팔 실행 요청을 보내기 직전과 재시도마다 lease를 확인한다. 경로를 계산하는 동안 철회가 오면 그 경로를 실행하지 않는다. 확인과 실행 요청 사이의 짧은 틈에 철회가 올 수도 있어서, lease를 잃은 뒤에는 goal이 끝날 때까지 0.5초마다 다시 멈춘다(2026-12-02. 전에는 철회로 멈춘 동작을 실행 실패로 보고 다시 실행했고, 계산 중에 온 철회는 놓쳤다).
+- lease 때문에 보유 확인 단계 앞에서 멈추면, 보유 여부를 집게 감지 센서로만 정하고 집게를 열지 않는다(전에는 집기 전 값 "없음"이 남아 헛집기로 보고 집게를 열었다).
 - 끝난 결과는 메모리에만 둔다(최근 2000건). 조작 서버가 다시 뜨면 잊으므로, 그 뒤의 같은 ID는 A의 원장이 막는다.
 
 매개변수: `require_lease`(기본 `true`), `lease_renew_period`(0.5초).
@@ -57,7 +59,7 @@ Action 필드: `ExecuteLocalTask` goal에 `assignment_generation`, 결과 코드
 
 | 변수 | 내용 | 기본 |
 |---|---|---|
-| `TS_REQUIRE_ASSIGNMENT` | `false`면 실행기가 배정 확인과 실행 ID를 요구하지 않는다. 작업 관리 없이 실행기를 직접 부르는 `demo_executor.sh`만 끈다 | `true` |
+| `TS_REQUIRE_ASSIGNMENT` | `false`면 실행기가 배정 확인과 실행 ID를 요구하지 않는다. 작업 관리 없이 실행기를 직접 부르는 `demo_executor.sh`·`demo_lease_revoke.sh`만 끈다 | `true` |
 | `TS_REQUIRE_LEASE` | `false`면 조작 서버가 lease와 실행 ID를 요구하지 않는다. 조작 서버를 직접 부르는 `demo_pick.sh`·`demo_unload.sh`·`demo_grasp_collect.sh`·`demo_dock.sh`·`demo_executor.sh`가 끈다 | `true` |
 | `TS_INJECT_LOST_RESPONSES` | N을 주면 `demo_ops.sh`의 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(E-04 시험) | `0` |
 
@@ -71,6 +73,7 @@ Action 필드: `ExecuteLocalTask` goal에 `assignment_generation`, 결과 코드
 | 바깥 프로세스가 조작 서버 직접 호출 | ID 있음: lease 거절(`NO_ACTIVE_GOAL`)로 시작하지 않음. ID 없음: goal 자체를 받지 않음 |
 | 목적지에서 집는 도중 작업 관리를 죽임(E-19) | 3.0초 뒤 실행기가 권한을 잃고 lease 철회, 같은 순간 조작 서버가 팔 동작을 멈춤(집게 그대로). 3.8초 뒤 다음 단계(운반 자세로 이동) 앞에서 실패로 끝남 |
 | 작업 관리를 다시 띄움 | 결과를 모르던 실행을 실행기에 물어 "FAILED, 조작을 중단시켰다"를 기록. 실은 물품·인계 잠금 때문에 팀은 격리 |
+| 상자를 들어 올리는 도중 철회(`demo_lease_revoke.sh`, 2026-12-02) | LIFT가 시작되면 상대 로봇의 인계 잠금을 바깥에서 풀어 실행기가 철회하게 한다. 판정 5가지: 실행기의 중단, 조작 서버의 철회 수신, 철회 뒤 팔 실행 요청 0건, 철회 1초 뒤부터 팔 관절 이동 0.01 rad 미만, 집게가 벌어지지 않음. 지금 코드 5/5 통과(손목 0.0002 rad, 집게 0.211 유지). 수정 전 코드(f7a39df)는 2/5: 철회 뒤 실행 요청 1건, 손목 0.30 rad, 집게를 완전히 열었다 |
 
 ## 7. 설계와 다른 점, 남은 것
 

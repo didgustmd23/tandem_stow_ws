@@ -196,6 +196,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `demo_reroute.sh` | 가운데 통로가 막혔을 때 다른 통로로 우회 |
 | `demo_recovery.sh <retry\|exhaust\|load-lost>` | 고장을 주입하고 복구 또는 실패 처리 확인 |
 | `demo_executor.sh` | 구동 게이트와 로컬 작업 실행기의 잠금·확인·중단 동작 9가지 확인 |
+| `demo_lease_revoke.sh` | 상자를 들어 올리는 도중 lease를 철회해, 팔이 멈추고 다시 움직이지 않고 집게를 열지 않는지 확인(5가지, [docs/lease.md](docs/lease.md)) |
 | `demo_power.sh` | 운송 로봇을 저전력(25%)에서 시작해 충전 뒤 운송까지 확인 |
 | `demo_anomaly.sh` | 정상 주행으로 학습한 뒤 고장 세 가지를 주입해 제어 이상 탐지 평가 (약 16분) |
 | `demo_collect.sh [분]` | ML 학습 자료 수집: 두 로봇을 무작위 목표로 주행시켜 구간별 소요 시간과 위치 특징을 모은다 |
@@ -217,7 +218,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `MESA_D3D12_DEFAULT_ADAPTER_NAME` | 렌더링 어댑터 (`NVIDIA` 또는 `AMD`) | `NVIDIA` |
 | `TS_ALLOW_FAULT_INJECTION` | `true`면 구동 게이트가 시험용 고장 주입(`inject_*`)을 받는다. `demo_anomaly.sh`가 켠다. 운용에서는 끈다 | `false` |
 | `RMW_IMPLEMENTATION` | ROS 통신 계층. Fast DDS에서는 프로세스 사이의 연결이 가끔 맺어지지 않아 바꿨다([progress.md](docs/progress.md)의 알려진 문제) | `rmw_cyclonedds_cpp` |
-| `TS_REQUIRE_ASSIGNMENT` | `false`면 실행기가 실행 ID와 작업 관리의 배정 확인을 요구하지 않는다. 실행기를 직접 부르는 `demo_executor.sh`만 끈다. 운용에서는 켠다([docs/lease.md](docs/lease.md)) | `true` |
+| `TS_REQUIRE_ASSIGNMENT` | `false`면 실행기가 실행 ID와 작업 관리의 배정 확인을 요구하지 않는다. 실행기를 직접 부르는 `demo_executor.sh`·`demo_lease_revoke.sh`만 끈다. 운용에서는 켠다([docs/lease.md](docs/lease.md)) | `true` |
 | `TS_REQUIRE_LEASE` | `false`면 조작 서버가 실행 ID와 실행기의 lease를 요구하지 않는다. 조작 서버를 직접 부르는 시연(`demo_pick.sh` 등)이 끈다. 운용에서는 켠다 | `true` |
 | `TS_CLOCK_HZ` | 시뮬레이션 시각(`/clock`)을 내는 최대 횟수(초당). 가제보는 물리 한 걸음마다(초당 약 280번) 시각을 내는데, 시뮬레이션 시각을 쓰는 노드 100여 개가 그때마다 깨어나 CPU를 크게 썼다. `clock_throttle`이 이 횟수까지만 낸다. `0`이면 줄이지 않는다 | `100` |
 | `TS_RTF_MIN`·`TS_RTF_MAX` | 시간 유효성의 허용 RTF. 벗어나면 새 실행을 막고 팀을 보류한다([docs/time.md](docs/time.md)) | `0.5`·`1.5` |

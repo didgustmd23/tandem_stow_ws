@@ -385,7 +385,8 @@ private:
     return !leaseValid(why);
   }
 
-  // 실행 중 갱신. lease를 잃으면 진행 중인 팔 동작을 멈춘다(다음 단계는 실행 루프가 막는다)
+  // 실행 중 갱신. lease를 잃으면 진행 중인 팔 동작을 멈추고(다음 단계는 실행 루프가 막는다), 이 Goal이 끝날 때까지
+  // 주기마다 다시 멈춘다: 실행 직전 확인과 실행 요청 사이에 철회가 오면 그때의 정지는 멈출 동작이 없어 듣지 않는다
   void renewLoop()
   {
     bool stopped = false;
@@ -399,10 +400,10 @@ private:
         requestLease(ExecutionLease::Request::KIND_RENEW, why);
         if (!leaseValid(why)) {
           RCLCPP_ERROR(log_, "lease를 잃었다(%s) — 팔 동작을 멈춘다(집게는 그대로)", why.c_str());
-          if (arm_) {arm_->stop();}
           stopped = true;
         }
       }
+      if (stopped && arm_) {arm_->stop();}
       std::this_thread::sleep_for(std::chrono::duration<double>(lease_renew_period_));
     }
   }
@@ -1030,6 +1031,9 @@ private:
       MoveGroupInterface::Plan plan;
       if (arm_->plan(plan) != moveit::core::MoveItErrorCode::SUCCESS) {
         RCLCPP_WARN(log_, "경로 계획 실패 (%d/%d)", attempt, kPlanAttempts);
+      } else if (leaseBroken()) {                     // 계획하는 동안 철회됐을 수 있다
+        RCLCPP_ERROR(log_, "lease가 없어 계획한 경로를 실행하지 않는다");
+        return false;
       } else if (arm_->execute(plan) == moveit::core::MoveItErrorCode::SUCCESS) {
         return true;
       } else {
@@ -1129,6 +1133,9 @@ private:
       const double fraction = arm_->computeCartesianPath({target}, 0.01, trajectory);
       if (fraction < 0.98) {
         RCLCPP_WARN(log_, "직선 경로 %.0f%% (%d/%d)", fraction * 100.0, attempt, kPlanAttempts);
+      } else if (leaseBroken()) {                     // 시작 자세를 기다리고 경로를 계산하는 동안 철회됐을 수 있다
+        RCLCPP_ERROR(log_, "lease가 없어 계산한 직선 경로를 실행하지 않는다");
+        return false;
       } else if (arm_->execute(trajectory) == moveit::core::MoveItErrorCode::SUCCESS) {
         return true;
       } else {
