@@ -220,6 +220,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | `TS_CLOCK_HZ` | 시뮬레이션 시각(`/clock`)을 내는 최대 횟수(초당). 가제보는 물리 한 걸음마다(초당 약 280번) 시각을 내는데, 시뮬레이션 시각을 쓰는 노드 100여 개가 그때마다 깨어나 CPU를 크게 썼다. `clock_throttle`이 이 횟수까지만 낸다. `0`이면 줄이지 않는다 | `100` |
 | `TS_RTF_MIN`·`TS_RTF_MAX` | 시간 유효성의 허용 RTF. 벗어나면 새 실행을 막고 팀을 보류한다([docs/time.md](docs/time.md)) | `0.5`·`1.5` |
 | `TS_ARM_SPEED` | 팔의 속도·가속도 배율(MoveIt 최대값 대비). 실물에서는 낮춰 시작한다 | `0.5` |
+| `TS_INJECT_DOCK_SHORT` | 시험용. 첫 회차에 조작 로봇이 입고 도크에서 이만큼(m) 덜 들어가 선다(음수면 더 들어간다). 재관측 이동 시험에 쓴다([docs/reobserve.md](docs/reobserve.md)) | `0.0` |
 | `TS_INJECT_LOST_RESPONSES` | 시험용. N을 주면 `demo_ops.sh`의 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(실행 ID 조회로 이어 가는지 본다) | `0` |
 | `TS_KEEP_SIM` | 값을 주면 시연이 끝나도 시뮬레이션을 띄워 둔다 | 없음 |
 | `TS_SUPERVISE` | `demo_ops.sh`에서 `0`이면 프로세스 감독 없이 예전처럼 직접 띄운다. 기본은 작업 관리·감독기를 시험 하네스가, 인식·조작 서버·Agent·관제 중계를 공용 감독기가 띄운다([docs/supervisor.md](docs/supervisor.md)) | `1` |

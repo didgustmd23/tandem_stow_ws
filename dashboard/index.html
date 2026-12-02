@@ -1229,11 +1229,16 @@ function renderList() {
       : e.kind === "team_restart" ? `팀 ${e.team} 운송 루프 다시 띄움(사후 조치 뒤, 새 입고만 받음)`
       : e.kind === "fleet_reinstate" ? `${e.robot} 고장 → 예비(사후 조치) · 사유: ${e.reason}`
       : e.kind === "safe_stop" ? (e.phase === "enter" ? `전체 정지: ${e.reason}` : e.phase === "release" ? `전체 정지 해제(사후 조치) · 사유: ${e.reason}` : `전체 정지 ${e.phase}`)
+      : e.kind === "reobserve_move" ? (e.phase === "start" ? `${e.robot} 재관측 이동: 상자가 예상 지점에서 (${e.offset.map(v => v.toFixed(2)).join(", ")}) m — 인계 잠금을 풀고 다시 정차`
+          : e.phase === "done" ? `${e.robot} 재관측 이동 끝: 다시 인계 잠금, 새로 관측해 집는다` : `${e.robot} 재관측 이동 실패(${e.phase})`)
+      : e.kind === "inject_dock_short" ? `[시험용] ${e.robot}가 입고 도크에서 ${e.short_m} m 덜 들어가 선다`
       : e.kind === "time_validity" ? (e.valid ? `시간 다시 유효: ${e.detail}` : `시간 무효: ${e.detail} — 새 단계를 막는다`)
       : e.kind === "time_rejected" ? `${e.robot} ${e.kind_name || e.kind} 시작 거절(시간 무효) — 시간이 돌아오면 다시 보낸다`
       : e.kind === "load_alarm" ? e.reason : e.kind === "interlock" ? `${e.robot} 실행 조건 위반 — ${e.message}` : e.kind;
     const POST_PILL = {post_action: e.accepted ? ["사후 조치", "ok"] : ["사후 조치", "warn"], team_restart: ["팀 재기동", "ok"], fleet_reinstate: ["예비 복귀", "ok"],
-                       time_validity: e.valid ? ["시간 유효", "ok"] : ["시간 무효", "warn"], time_rejected: ["시간 무효", "warn"]};
+                       time_validity: e.valid ? ["시간 유효", "ok"] : ["시간 무효", "warn"], time_rejected: ["시간 무효", "warn"],
+                       reobserve_move: e.phase === "start" ? ["재관측 이동", "warn"] : e.phase === "done" ? ["재관측 이동", "ok"] : ["재관측 이동", "bad"],
+                       inject_dock_short: ["시험 주입", "mute"]};
     const [pl, pc] = POST_PILL[e.kind] || [e.kind, ["team_stopped", "station_hold", "retry", "load_alarm", "interlock"].includes(e.kind) || (e.kind === "safe_stop" && e.phase === "enter") ? "bad" : e.kind === "corridor" ? "info" : e.kind === "inventory" ? "ok" : "mute"];
     return `<div class="row"><span class="n">${t}</span><div class="t"><small style="color:var(--ink);white-space:normal">${esc(text)}</small></div>${pill(pl, pc)}</div>`; }).join("");
   $("#rows").innerHTML = rows || `<div class="empty">아직 없다</div>`;

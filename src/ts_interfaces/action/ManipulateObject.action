@@ -52,6 +52,8 @@ uint16 ERROR_NO_DETECTION = 6    # 제한 시간 안에 인식 결과가 없었�
 uint16 ERROR_GRASP_FAILED = 7    # 집고 들어 올렸는데 집게에 물체가 없다(헛집기·놓침), 또는 보유 여부를 확인하지 못했다
 uint16 ERROR_LEASE = 8           # lease를 받지 못했거나(시작 전), 만료·철회돼 다음 단계를 시작하지 않고 멈췄다
 uint16 ERROR_DUPLICATE_REQUEST = 9   # 같은 execution_id가 실행 중이거나, 같은 ID에 다른 인자가 왔다
+uint16 ERROR_NEED_REOBSERVATION_MOVE = 10   # 인식한 물체가 예상 위치에서 reobserve_move_offset_m 넘게 벗어났다: 집으러
+                                            # 들어가지 않았다. object_pose에 인식 위치(차체 기준). 차체를 옮긴 뒤 새 Goal로 다시 본다(설계 9.7절)
 
 # 공구(집게)가 지금 물체를 물고 있는가. 서버가 집게 위치로 확인한 사실만 담는다.
 uint8 HOLDING_UNKNOWN = 1        # 확인하지 못했다. 받는 쪽은 이 값을 "비었다"로 해석하면 안 된다
