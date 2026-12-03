@@ -241,18 +241,21 @@ class HoldBudget:
 
     def __init__(self, per_agent=1, per_task=2):
         self.per_agent, self.per_task = per_agent, per_task      # 개발 초깃값
-        self.holds = {}                                           # 작업 ID -> [dict(hold_id, agent, reason)]
+        self.holds = {}                                           # 작업 ID -> [dict(hold_id, agent, seat, reason)]
 
-    def take(self, agent_id, task_id, reason):
-        """(접수했는가, hold_id 또는 거절의 구체 사유, 기존 것과 합쳤는가)"""
+    def take(self, agent_id, task_id, reason, seat=''):
+        """(접수했는가, hold_id 또는 거절의 구체 사유, 기존 것과 합쳤는가)
+        seat  팀 자리('team_1/manipulator'). 주면 Agent가 아니라 자리마다 센다(docs/agent.md "4대로 넓히는 조건" 4):
+              예비 재배정으로 자리의 로봇이 바뀌어도 같은 작업에서 예산이 새로 생기지 않는다. 비면 Agent마다 센다."""
+        key = seat or agent_id
         holds = self.holds.setdefault(task_id, [])
-        same = next((h for h in holds if h['agent'] == agent_id and h['reason'] == reason), None)
+        same = next((h for h in holds if h['seat'] == key and h['reason'] == reason), None)
         if same:
             return True, same['hold_id'], True
-        if len([h for h in holds if h['agent'] == agent_id]) >= self.per_agent:
+        if len([h for h in holds if h['seat'] == key]) >= self.per_agent:
             return False, f'AGENT_LIMIT:{self.per_agent}', False
         if len(holds) >= self.per_task:
             return False, f'TASK_LIMIT:{self.per_task}', False
         hold_id = f'hold-{task_id}-{len(holds) + 1}'
-        holds.append(dict(hold_id=hold_id, agent=agent_id, reason=reason))
+        holds.append(dict(hold_id=hold_id, agent=agent_id, seat=key, reason=reason))
         return True, hold_id, False

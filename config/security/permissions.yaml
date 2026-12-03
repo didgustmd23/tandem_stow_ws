@@ -25,12 +25,9 @@ enclaves:
   agent_central:              # 중앙 Agent(E3): 전체 snapshot만 읽고 자기 경로에만 쓴다. 제어 평면에는 닿지 않는다
     publish: [rt/fleet/agent/agent_central/*]
     subscribe: [rt/fleet/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
-  agent_robot_1:              # 조작 로봇 Agent: 그 로봇의 snapshot만 읽는다
-    publish: [rt/fleet/agent/agent_robot_1/*]
-    subscribe: [rt/robot_1/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
-  agent_robot_2:              # 운송 로봇 Agent
-    publish: [rt/fleet/agent/agent_robot_2/*]
-    subscribe: [rt/robot_2/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
+  agent_@R@:                  # 로봇별 Agent(예비 포함, docs/agent.md 4대로 넓히는 조건): 그 로봇의 snapshot만 읽는다.
+    publish: [rt/fleet/agent/agent_@R@/*]                 # 자리에 앉지 않은 Agent의 제안은 창구가 UNBOUND로 받지 않는다
+    subscribe: [rt/@R@/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
   dashboard:                  # 관제 화면 중계: 읽기. 쓰기는 통로 가중치 요청 하나(화면에서 한 번 더 확인한 것)
     subscribe: [rt/fleet/agent/*/reasoning_state, rt/fleet/agent/receive_state, rt/*/battery_state, rt/*/amcl_pose,
                 rt/*/actuation_state, rt/fleet/time_validity]

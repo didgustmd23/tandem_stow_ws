@@ -75,6 +75,11 @@ processes:
     command: ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true ${TS_GRASP_ARGS}
     log: log/grasp_candidates.log
     ready: {node: /robot_1/grasp_candidates}
+  grasp_candidates_robot_3:
+    robot: robot_3
+    command: ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_3 -p use_sim_time:=true ${TS_GRASP_ARGS}
+    log: log/grasp_candidates_robot_3.log
+    ready: {node: /robot_3/grasp_candidates}
 
   # E(Agent): 로봇별 Agent와 중앙 Agent. 1초마다 추론 상태를 내므로 끊기면 멈춘 것으로 본다(시뮬레이션 시각 기준이라 넉넉히)
   robot_agent_robot_1:
@@ -89,6 +94,19 @@ processes:
     log: log/robot_agent_robot_2.log
     ready: {node: /robot_2/robot_agent}
     alive_topic: {topic: /fleet/agent/agent_robot_2/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
+  # 예비 로봇의 Agent도 함께 띄운다. 자리에 앉기 전에는 snapshot이 오지 않아 추론하지 않는다
+  robot_agent_robot_3:
+    robot: robot_3
+    command: ${TS_SEC_ENV} ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_3 -r __ns:=/robot_3 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock
+    log: log/robot_agent_robot_3.log
+    ready: {node: /robot_3/robot_agent}
+    alive_topic: {topic: /fleet/agent/agent_robot_3/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
+  robot_agent_robot_4:
+    robot: robot_4
+    command: ${TS_SEC_ENV} ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_4 -r __ns:=/robot_4 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock
+    log: log/robot_agent_robot_4.log
+    ready: {node: /robot_4/robot_agent}
+    alive_topic: {topic: /fleet/agent/agent_robot_4/reasoning_state, type: ts_interfaces/msg/AgentReasoningState, stall_s: 20}
   central_agent:
     command: ${TS_SEC_ENV} ros2 run ts_agent central_agent --ros-args --enclave /tandem_stow/agent_central -p use_sim_time:=true -p backend:=mock -p mock_policy:=${TS_AGENT_POLICY}
     log: log/central_agent.log

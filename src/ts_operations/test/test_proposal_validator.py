@@ -227,7 +227,7 @@ def test_desk_hands_over_only_a_current_opinion_that_arrived_in_time():
                    candidate_id='aligned', scene_revision=4, received=now - 1.0)
 
     def desk(state=AgentReceiveState.ACTIVE, preferences=None, candidates=None):
-        return SimpleNamespace(receivers={'agent_robot_1': dict(state=state)},
+        return SimpleNamespace(receivers={'agent_robot_1': dict(state=state)}, bound={'agent_robot_1': {}},
                                preferences={'task-0001': opinion} if preferences is None else preferences,
                                candidates={'robot_1': (held, now)} if candidates is None else candidates)
 
