@@ -54,6 +54,19 @@ def closest_on_rectangle(points, half_x, half_y):
     return candidates[side, np.arange(len(points))], side, distance.min(0)
 
 
+
+def depth_array(msg):
+    """깊이 영상을 m 단위 float32 배열로. 32FC1(m, 가제보·Isaac)과 16UC1(mm, 실제 RealSense 드라이버 기본)을 받는다.
+    16UC1의 0은 "깊이 없음"이라 NaN으로 바꾼다. 다른 형식이면 None"""
+    if msg.encoding == '32FC1':
+        return np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width)
+    if msg.encoding in ('16UC1', 'mono16'):
+        raw = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width)
+        d = raw.astype(np.float32) * 0.001
+        d[raw == 0] = np.nan
+        return d
+    return None
+
 class TrayDetector(Node):
     def __init__(self):
         super().__init__('tray_detector')
@@ -104,7 +117,8 @@ class TrayDetector(Node):
             return                              # 요청(예상 자세)이 오기 전에는 찾지 않는다
         if self.info is None:
             return self.skip('카메라 보정값(camera_info) 미수신')
-        if msg.encoding != '32FC1':
+        depth = depth_array(msg)
+        if depth is None:
             return self.skip(f'지원하지 않는 깊이 형식 {msg.encoding}')
         try:
             tf = self.tf.lookup_transform(self.base_frame, self.camera_link, Time()).transform
@@ -117,7 +131,6 @@ class TrayDetector(Node):
             return self.skip(f'카메라가 아래를 보고 있지 않음 (수직에서 {tilt:.0f}도)')
 
         # 1) 깊이 화소 → 차체 좌표의 3D 점
-        depth = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width)
         rows, cols = np.nonzero(np.isfinite(depth) & (depth > 0.05))
         d = depth[rows, cols]
         fx, fy, cx, cy = self.info.k[0], self.info.k[4], self.info.k[2], self.info.k[5]
