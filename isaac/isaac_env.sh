@@ -1,7 +1,8 @@
 # Isaac Sim(Windows)과 잇는 WSL 쪽 통신 환경. source로 쓴다(isaac/nav_isaac.sh, isaac/manip_isaac.sh).
 # WSL은 NAT라 멀티캐스트 탐색이 안 되므로 Cyclone DDS의 상대 주소(Windows 쪽 = WSL의 기본 게이트웨이)를 적은 설정을
 # 그때그때 만든다. WSL 노드끼리도 서로 찾게 자기 eth0 주소도 적는다. 도메인은 가제보 실행(77)과 섞이지 않게 78.
-# Windows 쪽 설정에도 WSL 주소(ip -4 addr show eth0)를 상대 주소로 적어야 한다. WSL 주소는 재시작마다 바뀔 수 있다.
+# Windows 쪽 설정은 isaac/windows/run_robot.bat이 실행할 때마다 isaac/windows/win_cyclone.sh로 만든다
+# (WSL 주소는 재시작마다 바뀔 수 있다). 처음 준비는 isaac/windows/README.md.
 # 수신 버퍼: 집게 카메라 깊이 영상(약 150 KB)을 받으려고 2 MB 이상을 요구한다(기본 크기로는 큰 영상이 거의 다 사라졌다,
 # 2026-12-03). 리눅스 상한(net.core.rmem_max, 이 PC 4 MB) 안이라 시스템 설정은 바꾸지 않는다
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-78}
