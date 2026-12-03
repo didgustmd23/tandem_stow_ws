@@ -4,7 +4,7 @@
 #   A2 robot_2의 실행기를 다시 띄운다 → 저절로 돌아오지 않고(FAULT 유지), 옛 실행 ID의 배정 확인은 거절된다
 #   B  robot_2가 상자를 싣고 통로를 지나는 중 실행기를 죽인다 → 바꾸지 않고(SUBSTITUTION_REFUSED) 팀을 격리한다
 #   C  조작 로봇 robot_1이 빈 손으로 입고 도크에 가는 중 실행기를 죽인다 → robot_3(조작 예비)으로 바꿔 집기부터 끝까지 잇는다
-# C는 robot_4 없이 3대로 띄운다.
+# 모두 4대로 띄운다(C는 TS_FLEET_C로 로봇을 고를 수 있다).
 # 사용: scripts/demo_fleet.sh [A] [B] [C]   (고르지 않으면 모두. A는 A2까지. 모두 약 50분, 남은 메모리 6 GB 이상 필요)
 # 기록은 log/fleet_e33.log
 cd "$(dirname "$0")/.."
@@ -86,11 +86,11 @@ if want C; then
 # ── C. 조작 로봇 예비 투입(E-33 ①, 조작 자리): robot_1이 빈 손으로 입고 도크에 가는 중 고장 → robot_3이 집기부터 잇는다 ──
 EXPECT="--expect-lock robot_1=fault --expect-event robot_fault,substitution,trip_resume"
 stop_all
-# 3대로 띄운다: 운송 예비 robot_4는 C에 쓰지 않고, 4대에 MoveIt 2벌·robot_3 인식까지 얹으면 실시간 비율(RTF)이 0.5 아래로
-# 떨어져 시간 유효성 보류가 되풀이됐다(docs/fleet.md 6절)
-FLEET="robot_1 robot_2 robot_3"
+# 4대로 띄운다. 예전에는 4대에 MoveIt 2벌·robot_3 인식까지 얹으면 실시간 비율(RTF)이 0.5 아래로 떨어져 3대로 줄였으나,
+# 가제보 속도 조정 2단계 뒤 4대에서 RTF 0.985로 통과했다(docs/fleet.md 4·7절). 로봇을 고르려면 TS_FLEET_C
+FLEET="${TS_FLEET_C:-robot_1 robot_2 robot_3 robot_4}"
 C_T0=$(date +%s)
-note "C 시작: 3대(team_1: robot_1·robot_2, 조작 예비 robot_3 — MoveIt·조작 서버·인식까지)"
+note "C 시작: $FLEET (team_1: robot_1·robot_2, 조작 예비 robot_3 — MoveIt·조작 서버·인식까지)"
 start_demo || { note "C 기동 실패"; tail -5 log/live_demo.log | tee -a $O; stop_all; exit 1; }
 res
 for i in $(seq 1 480); do grep -q '"kind": "trip_start"' $L && break; sleep 0.5; done
