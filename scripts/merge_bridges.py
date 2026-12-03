@@ -12,9 +12,11 @@ Clearpath 생성기(clearpath_generator_gz)는 센서마다 parameter_bridge·im
   3. image_bridge는 토픽과 remap을 모아 한 프로세스로 띄울 명령 인자를 쓴다(robots/<id>/sensors/config/merged_images.args)
   --extra 'gz_topic@ros_type[gz_type' 로 생성기가 모르는 중계(집게 센서·적재 광선)도 같은 설정에 넣는다.
   --lidar-depth N 으로 2D 라이다 중계의 발행 큐 깊이를 정한다(예전에는 생성기가 띄운 중계를 끄고 다시 띄워 바꿨다).
+  --lazy-cameras 로 카메라 영상을 image_bridge 대신 parameter_bridge로 넘기고, 카메라 중계를 모두 lazy로 둔다.
+    image_bridge는 가제보 토픽을 늘 구독해, 아무도 보지 않는 카메라도 가제보가 계속 그렸다(docs/fleet.md 7절).
 중계 프로세스는 생성기 출력과 같은 enclave(platform_<id>)로 띄운다: cmd_vel 중계가 보호 이름을 쓴다(scripts/sim_fleet.sh).
 
-사용: merge_bridges.py <robot_dir> [--extra 인자 ...] [--lidar-depth N] [--dry-run]
+사용: merge_bridges.py <robot_dir> [--extra 인자 ...] [--lidar-depth N] [--lazy-cameras] [--dry-run]
 """
 import argparse
 import ast
@@ -103,10 +105,12 @@ def main():
     ap.add_argument('robot_dir')
     ap.add_argument('--extra', nargs='*', default=[])
     ap.add_argument('--lidar-depth', type=int, help='2D 라이다 중계의 발행 큐 깊이(publisher_queue). 주지 않으면 중계 기본값')
+    ap.add_argument('--lazy-cameras', action='store_true',
+                    help='카메라 영상도 parameter_bridge로 넘기고 카메라 중계를 lazy로(받는 노드가 없으면 가제보가 그리지 않는다)')
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
     robot_dir = os.path.abspath(a.robot_dir)
-    entries, images, image_remaps = [], [], []
+    entries, images, image_remaps, image_entries = [], [], [], []
     edits = {}
     for path in sorted(glob.glob(os.path.join(robot_dir, 'platform', 'launch', '*.launch.py'))
                        + glob.glob(os.path.join(robot_dir, 'sensors', 'launch', '*.launch.py'))):
@@ -120,6 +124,12 @@ def main():
             else:
                 images += kw.get('arguments') or []
                 image_remaps += [f'{s}:={d}' for s, d in remap_table(kw).items()]
+                remap = remap_table(kw)
+                for topic in kw.get('arguments') or []:
+                    ros = resolve(topic, kw.get('namespace') or '')
+                    image_entries.append(dict(ros_topic_name=remap.get(ros, ros), gz_topic_name=topic,
+                                              ros_type_name='sensor_msgs/msg/Image', gz_type_name='gz.msgs.Image',
+                                              direction='GZ_TO_ROS'))
                 if any(set(p or {}) - {'use_sim_time'} for p in kw.get('parameters') or []):
                     sys.exit(f'합치지 못하는 영상 중계 매개변수가 있다({kw.get("name")}): {kw["parameters"]}')
         # 그 노드를 띄우는 줄(ld.add_action(<변수>))만 지운다. 정의는 남겨도 쓰이지 않는다
@@ -132,6 +142,15 @@ def main():
         topic, ros_type, gz_type, direction = parse_arg(arg)
         entries.append(dict(ros_topic_name=topic, gz_topic_name=topic, ros_type_name=ros_type,
                             gz_type_name=gz_type, direction=direction))
+    if a.lazy_cameras:
+        # 영상도 parameter_bridge로 넘기고, 카메라 중계(영상·보정값·점구름)는 ROS 쪽에 받는 노드가 있을 때만 가제보를 구독한다.
+        # 가제보는 구독이 없는 렌더 센서를 그리지 않으므로, 아무도 보지 않는 카메라의 렌더 비용이 사라진다.
+        # 압축 영상(image_transport)은 없어진다. 관제 중계는 원본 영상을 받아 스스로 JPEG로 바꾼다
+        entries += image_entries
+        images, image_remaps = [], []
+        for e in entries:
+            if '/sensors/camera_' in e['ros_topic_name'] and e['direction'] == 'GZ_TO_ROS':
+                e['lazy'] = True
     if a.lidar_depth:
         for e in entries:
             if '/sensors/lidar2d_' in e['ros_topic_name']:
@@ -155,8 +174,9 @@ def main():
         yaml.safe_dump(entries, f, sort_keys=False, allow_unicode=True)
     with open(os.path.join(cfg, 'merged_images.args'), 'w') as f:
         f.write(' '.join(images + ['--ros-args'] + [x for r in image_remaps for x in ('-r', r)]) + '\n')
-    print(f'[merge_bridges] {os.path.basename(robot_dir)}: 중계 {len(entries)}개 → parameter_bridge 1개, '
-          f'영상 {len(images)}개 → image_bridge 1개, 고친 파일 {len(edits)}개')
+    lazy = sum(1 for e in entries if e.get('lazy'))
+    print(f'[merge_bridges] {os.path.basename(robot_dir)}: 중계 {len(entries)}개(받는 노드가 있을 때만 {lazy}개) '
+          f'→ parameter_bridge 1개, 영상 {len(images)}개 → image_bridge {1 if images else 0}개, 고친 파일 {len(edits)}개')
 
 
 if __name__ == '__main__':

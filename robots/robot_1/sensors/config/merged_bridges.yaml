@@ -19,36 +19,43 @@
   ros_type_name: sensor_msgs/msg/CameraInfo
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/camera_0/points
   gz_topic_name: /robot_1/sensors/camera_0/points
   ros_type_name: sensor_msgs/msg/PointCloud2
   gz_type_name: gz.msgs.PointCloudPacked
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/camera_0/depth/camera_info
   gz_topic_name: /robot_1/sensors/camera_0/camera_info
   ros_type_name: sensor_msgs/msg/CameraInfo
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/camera_1/color/camera_info
   gz_topic_name: /robot_1/sensors/camera_1/camera_info
   ros_type_name: sensor_msgs/msg/CameraInfo
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/camera_2/color/camera_info
   gz_topic_name: /robot_1/sensors/camera_2/camera_info
   ros_type_name: sensor_msgs/msg/CameraInfo
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/camera_2/points
   gz_topic_name: /robot_1/sensors/camera_2/points
   ros_type_name: sensor_msgs/msg/PointCloud2
   gz_type_name: gz.msgs.PointCloudPacked
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/camera_2/depth/camera_info
   gz_topic_name: /robot_1/sensors/camera_2/camera_info
   ros_type_name: sensor_msgs/msg/CameraInfo
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
+  lazy: true
 - ros_topic_name: /robot_1/sensors/imu_0/data
   gz_topic_name: /robot_1/sensors/imu_0/data
   ros_type_name: sensor_msgs/msg/Imu
@@ -74,3 +81,33 @@
   ros_type_name: sensor_msgs/msg/LaserScan
   gz_type_name: gz.msgs.LaserScan
   direction: GZ_TO_ROS
+- ros_topic_name: /robot_1/sensors/camera_0/color/image
+  gz_topic_name: /robot_1/sensors/camera_0/image
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: /robot_1/sensors/camera_0/depth/image
+  gz_topic_name: /robot_1/sensors/camera_0/depth_image
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: /robot_1/sensors/camera_1/color/image
+  gz_topic_name: /robot_1/sensors/camera_1/image
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: /robot_1/sensors/camera_2/color/image
+  gz_topic_name: /robot_1/sensors/camera_2/image
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+  lazy: true
+- ros_topic_name: /robot_1/sensors/camera_2/depth/image
+  gz_topic_name: /robot_1/sensors/camera_2/depth_image
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+  lazy: true

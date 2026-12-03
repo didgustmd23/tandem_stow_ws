@@ -37,13 +37,13 @@
 
   <!-- lidar2d_0 -->
   <xacro:include filename="$(find clearpath_sensors_description)/urdf/hokuyo_ust.urdf.xacro"/>
-  <xacro:hokuyo_ust name="lidar2d_0" parent_link="top_plate_mount_d1" ang_res="0.5" min_ang="-1.5708" max_ang="1.5708" min_range="0.05" max_range="25.0" update_rate="40">
+  <xacro:hokuyo_ust name="lidar2d_0" parent_link="top_plate_mount_d1" ang_res="0.5" min_ang="-1.5708" max_ang="1.5708" min_range="0.05" max_range="25.0" update_rate="20">
     <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
   </xacro:hokuyo_ust>
 
   <!-- lidar2d_1 -->
   <xacro:include filename="$(find clearpath_sensors_description)/urdf/hokuyo_ust.urdf.xacro"/>
-  <xacro:hokuyo_ust name="lidar2d_1" parent_link="top_plate_mount_d8" ang_res="0.5" min_ang="-1.5708" max_ang="1.5708" min_range="0.05" max_range="25.0" update_rate="40">
+  <xacro:hokuyo_ust name="lidar2d_1" parent_link="top_plate_mount_d8" ang_res="0.5" min_ang="-1.5708" max_ang="1.5708" min_range="0.05" max_range="25.0" update_rate="20">
     <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.1415"/>
   </xacro:hokuyo_ust>
 

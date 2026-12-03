@@ -386,10 +386,12 @@ class DashboardBridge(Node):
             self._cam_scan_at = now
             names = {n for n, _ in self.get_topic_names_and_types()}
             for n in names:
-                m = re.match(r'^/([^/]+)/sensors/(camera_\d+)/color/compressed$', n)
+                # 압축 영상이 있으면 그것을 받는다(실물 드라이버). 없고 원본 영상만 있으면(가제보에서 받는 노드가 있을 때만
+                # 중계하는 설정, docs/fleet.md 7절) 원본을 받아 여기서 JPEG로 바꾼다
+                m = re.match(r'^/([^/]+)/sensors/(camera_\d+)/color/(compressed|image)$', n)
                 if not m or m.group(1) not in self.robots:
                     continue
-                robot, cam = m.groups()
+                robot, cam, _ = m.groups()
                 key = (robot, cam)
                 with self.lock:
                     known = key in self.cameras
@@ -397,6 +399,7 @@ class DashboardBridge(Node):
                     entry = self.cameras.setdefault(key, dict(label=label, depth=False, info=None))
                     entry['label'] = label
                     entry['depth'] = f'/{robot}/sensors/{cam}/depth/image' in names
+                    entry['compressed'] = f'/{robot}/sensors/{cam}/color/compressed' in names
                 if not known:                  # 보정값(해상도·초점거리)은 한 번만 받는다
                     holder = {}
 
@@ -427,9 +430,14 @@ class DashboardBridge(Node):
             f = self.feeds.setdefault(key, dict(sub=None, jpeg=None, seq=0, times=[], viewers=0, idle_since=0.0, last_encode=0.0))
             f['viewers'] += 1
             if f['sub'] is None:
-                if kind == 'color':
+                with self.lock:
+                    compressed = self.cameras.get((robot, cam), {}).get('compressed', True)
+                if kind == 'color' and compressed:
                     f['sub'] = self.create_subscription(CompressedImage, f'/{robot}/sensors/{cam}/color/compressed',
                                                         lambda m, k=key: self.on_frame(k, bytes(m.data)), qos_profile_sensor_data)
+                elif kind == 'color':
+                    f['sub'] = self.create_subscription(Image, f'/{robot}/sensors/{cam}/color/image',
+                                                        lambda m, k=key: self.on_color(k, m), qos_profile_sensor_data)
                 else:
                     f['sub'] = self.create_subscription(Image, f'/{robot}/sensors/{cam}/depth/image',
                                                         lambda m, k=key: self.on_depth(k, m), qos_profile_sensor_data)
@@ -450,6 +458,30 @@ class DashboardBridge(Node):
             f['jpeg'], f['seq'] = jpeg, f['seq'] + 1
             f['times'] = [x for x in f['times'] if now - x < 3.0] + [now]
             self.feed_cond.notify_all()
+
+    def on_color(self, key, msg):
+        """압축 토픽이 없는 카메라의 원본 색 영상을 JPEG로. 초당 5번까지만."""
+        f = self.feeds[key]
+        if time.monotonic() - f['last_encode'] < 0.2:
+            return
+        f['last_encode'] = time.monotonic()
+        try:
+            import cv2
+            import numpy as np
+            ch = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4, 'mono8': 1}.get(msg.encoding)
+            if ch is None:
+                return
+            img = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)[:, :msg.width * ch]
+            img = img.reshape(msg.height, msg.width, ch) if ch > 1 else img.reshape(msg.height, msg.width)
+            conv = {'rgb8': cv2.COLOR_RGB2BGR, 'rgba8': cv2.COLOR_RGBA2BGR, 'bgra8': cv2.COLOR_BGRA2BGR}.get(msg.encoding)
+            if conv is not None:
+                img = cv2.cvtColor(img, conv)
+            ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        except Exception as e:                 # 영상을 못 바꿔도 다른 기능은 그대로
+            self.get_logger().warn(f'색 영상을 바꾸지 못했다: {e}', throttle_duration_sec=30.0)
+            return
+        if ok:
+            self.on_frame(key, buf.tobytes())
 
     def on_depth(self, key, msg):
         """깊이 영상을 색 지도로 바꿔 JPEG로(가까울수록 따뜻한 색, 잴 수 없는 곳은 검정). 초당 5번까지만."""
