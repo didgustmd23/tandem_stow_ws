@@ -15,7 +15,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, PushRosNamespace, SetRemap
+from launch_ros.actions import Node, PushRosNamespace, SetParameter, SetRemap
 from nav2_common.launch import RewrittenYaml
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,6 +31,11 @@ REAR_SCAN_TOPIC_PARAMS = [
     'global_costmap.global_costmap.ros__parameters.obstacle_layer.scan_rear.topic',
 ]
 
+
+# 시험용(TS_NAV_BOND_TIMEOUT, 기본 없음 = Nav2 기본 4초): 생명주기 관리자의 생존 신호(bond) 제한 시간. 0이면 관리자가 bond를
+# 만들지 않는다. 신호는 로봇마다 토픽 하나에 모든 노드가 0.1초마다 내고 구독자마다 전부 받아 걸러, 4대 운송에서 관리자 8개가
+# 코어 약 0.7개를 썼다(docs/experiments.md 5.7절). 관리자는 설정 파일을 받지 않아 여기서 묶음 전체에 매개변수로 준다
+BOND = os.environ.get('TS_NAV_BOND_TIMEOUT')
 
 def setup(context):
     ns = LaunchConfiguration('namespace').perform(context)
@@ -63,6 +68,7 @@ def setup(context):
         remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static')])] if composition else []
     return [GroupAction([
         PushRosNamespace(ns),
+        *([SetParameter('bond_timeout', float(BOND))] if BOND else []),
         *container,
         # 바퀴로 가는 길은 구동 게이트 하나뿐이어야 한다(docs/auth-design.md 9.4절). nav2_bringup은 주행 노드들의 cmd_vel을
         # cmd_vel_nav로 돌려 속도 평활 → 충돌 감시 → cmd_vel_request(게이트 입력)로 보내지만, 도킹 서버(opennav_docking)는

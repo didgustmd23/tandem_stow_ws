@@ -17,7 +17,7 @@ from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDesc
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, PushRosNamespace
+from launch_ros.actions import Node, PushRosNamespace, SetParameter
 from nav2_common.launch import RewrittenYaml
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,6 +35,11 @@ ARGUMENTS = [
 ]
 
 
+# 시험용(TS_NAV_BOND_TIMEOUT, 기본 없음 = Nav2 기본 4초): 생명주기 관리자의 생존 신호(bond) 제한 시간. 0이면 관리자가 bond를
+# 만들지 않는다. 신호는 로봇마다 토픽 하나에 모든 노드가 0.1초마다 내고 구독자마다 전부 받아 걸러, 4대 운송에서 관리자 8개가
+# 코어 약 0.7개를 썼다(docs/experiments.md 5.7절). 관리자는 설정 파일을 받지 않아 여기서 묶음 전체에 매개변수로 준다
+BOND = os.environ.get('TS_NAV_BOND_TIMEOUT')
+
 def launch_setup(context, *args, **kwargs):
     setup_path = LaunchConfiguration('setup_path').perform(context)
     namespace = ClearpathConfig(read_yaml(os.path.join(setup_path, 'robot.yaml'))).system.namespace
@@ -46,6 +51,7 @@ def launch_setup(context, *args, **kwargs):
     bringup = os.path.join(get_package_share_directory('nav2_bringup'), 'launch', 'localization_launch.py')
     return [GroupAction([
         PushRosNamespace(namespace),
+        *([SetParameter('bond_timeout', float(BOND))] if BOND else []),
         Node(condition=IfCondition(use_composition), package='rclcpp_components',
              executable='component_container_isolated', name=container_name, output='screen',
              arguments=['--ros-args', '--log-level', LaunchConfiguration('log_level')],

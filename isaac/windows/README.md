@@ -39,6 +39,7 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
 
 | 두 대(조작·운송)와 입고 장치 | `set TS_ROBOTS=robot_1 robot_2` 뒤 `run_robot.bat --no-odom-tf --feeder 6 --duration 1200` | `source isaac/isaac_env.sh && python3 isaac/inbound_isaac.py`(입고 사건·작업대 점유) |
 | 운송 시나리오 전체(작업 관리·실행기·정차·조작) | 위와 같고 `--duration 3600` | `isaac/ops_isaac.sh 2`(상자 수). 관제 화면 http://localhost:8765/ (Isaac 장면) |
+| 두 팀 4대 운송 | `set TS_ROBOTS=robot_1 robot_2 robot_3 robot_4` 뒤 `run_robot.bat --no-odom-tf --feeder 6 --duration 3600 --lidar physx` | `TS_TEAMS="team_1 team_2" isaac/ops_isaac.sh 4`(상자는 두 도크에 번갈아) |
 
 - 여러 대는 `TS_ROBOTS`(공백으로 구분)로 띄운다. 시작 자세는 `--pose=`를 로봇 순서대로 되풀이하고, 빼면 배치 파일의 home이다.
   팔이 있는 로봇은 집게 카메라·손바닥 센서를, 적재함이 있는 로봇은 칸별 적재 광선(`sensors/load_beam_{0,1,2}/scan`)을 낸다.
@@ -51,6 +52,18 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
   `--assist kv,kw,최대힘,최대회전력`(차체 주행 보조, 기본 50,60,400,300, 0,0,0,0이면 끔),
   `--yaw-pi kp,ki`(바퀴 좌우 차 회전 보정, 기본 1.0,3.0), `--lin-pi`(전진 보정, 기본 끔),
   `--wheel-collider sphere|exact|cylinder`(바퀴 충돌체, 기본 구), `--keep-chassis-com`(URDF 질량 중심 그대로), `--no-imu`.
+- 속도 관련 옵션([docs/experiments.md](../../docs/experiments.md) 5.7절). Isaac은 메인 스레드 하나가 병목이라 GPU·코어 수보다
+  그 스레드의 일을 줄여야 빨라진다:
+  `--lidar rtx|physx`(2D 라이다, 기본 rtx. physx는 레이캐스트 센서로 렌더를 쓰지 않아 4대에서 프레임당 약 10 ms 가볍다),
+  `--ros-mode thread|loop`(기본 thread: ROS 처리를 별도 스레드로, 시뮬레이션 시각은 직접 읽음),
+  `--physx-threads N`(기본 0: 물리를 메인 스레드에서 바로 풂), `--keep-viewport`(창 없이 돌 때도 뷰포트 갱신을 끄지 않음),
+  `--profile`(주 반복 구간별 시간을 기록), `--async-render`·`--minimal-render`·`--kit-arg`(시험용, 효과 없었음), `--frame-hz`(주 반복 주기, 기본 60. 30은 단독 1.0배속이지만
+  운송에서 정밀 정차가 깨졌다).
+- WSL 쪽 운송 옵션: `TS_TEAMS`(운영할 팀, 기본 team_1), `TS_NAV_COMPOSITION=1`(Nav2를 로봇당 컨테이너 하나로, 기본 끔),
+  `TS_ISAAC_RELAY=1`(Isaac과 WSL 사이에 중계 하나를 두고 WSL 노드는 도메인 79로. 시험용, 배속 효과 없었음),
+  `TS_NAV_BOND_TIMEOUT=0`(Nav2 생명주기 관리자의 생존 신호 끔. 시험용, 배속 효과 없었음).
+- 4대 운송은 같은 PC에서 약 0.4배속이 한계다(WSL과 CPU를 나눠 쓰는 간섭, [docs/experiments.md](../../docs/experiments.md) 5.7절).
+  더 빨리 돌리려면 ROS 계층을 다른 리눅스 PC에서 돌린다.
 - 음수로 시작하는 값은 `--pose=-8.53,...`처럼 `=`로 붙인다(띄우면 옵션으로 읽혀 실패한다).
 - Isaac은 약 9 GB를 쓴다. 가제보와 함께 띄우지 않고 Isaac 둘을 겹쳐 띄우지 않는다. 실행 파일들은 `kit.exe`가 이미 있으면 멈춘다.
   끝나지 않고 남았으면 `taskkill /F /IM kit.exe`.
@@ -69,7 +82,7 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
 | `run_robot.bat` | Windows | 통신 설정을 만들고(`win_cyclone.sh`) `isaac/run_robot.py` 실행 |
 | `win_cyclone.sh` | WSL(bat이 부름) | Windows 쪽 Cyclone 설정. WSL 주소가 재시작마다 바뀔 수 있어 매번 만든다 |
 
-WSL 쪽 통신 설정은 [isaac/isaac_env.sh](../isaac_env.sh)(도메인 78, 깊이 영상용 수신 버퍼 2 MB).
+WSL 쪽 통신 설정은 [isaac/isaac_env.sh](../isaac_env.sh)(도메인 78, 깊이 영상용 수신 버퍼 2 MB, `TS_ISAAC_RELAY=1`이면 WSL 노드는 79).
 
 ## 실제 로봇으로 옮길 때
 
