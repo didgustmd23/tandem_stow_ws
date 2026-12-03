@@ -119,7 +119,7 @@ bash scripts/demo_anomaly.sh --headless
 | 사후 조치의 남은 것 | 물체·입고 지점의 재등록(새 ID·위치 재확인), 고장 로봇을 원래 자리로, 움직이는 중의 전체 정지 해제 거절을 시뮬레이션에서 재현, 4대로 고장 로봇 복귀 시험([holds.md](holds.md)의 6절) |
 | 작업 기록에서 상태 복원 | 작업 관리([ledger.md](ledger.md))와 실행기의 원장([lease.md](lease.md))이 있음. 조회한 결과로 재시작 뒤 일을 이어 가는 것, 주행·정차의 중복 막기, Agent 수신 상태의 영속화는 없음 |
 | 이상 탐지 결과를 관제 화면·RViz에 표시 | 없음 |
-| Isaac Sim의 남은 것 | 운송 시나리오 전체(입고 장치·운송 로봇·적재함·실행기 lease), 집게 카메라 색 영상 수신률(약 0.9 Hz), 팔이 움직일 때 차체가 1~2 cm 밀리는 것([experiments.md](experiments.md)의 5.4절) |
+| Isaac Sim의 남은 것 | 운송 시나리오 전체(작업 관리·실행기 lease·정밀 정차를 붙여 돌리기. 두 대 기동·입고 장치·적재 광선까지는 됨, [experiments.md](experiments.md)의 5.5절), 집게 카메라 색 영상 수신률(약 0.9 Hz), 팔이 움직일 때 차체가 1~2 cm 밀리는 것([experiments.md](experiments.md)의 5.4절) |
 
 ### 시험하지 않은 경로
 
