@@ -9,6 +9,8 @@
      (/fleet/agent/agent_<robot_id>/proposal)을 받아 검증한다: proposal_validator.validate_proposal() → 보류 접수 예산 → 결정
   3. 발신자 위반을 Agent별로 세고, 기준을 넘으면 그 Agent를 격리한다(/fleet/agent/receive_state).
   4. 받은 계획, 결정, 규칙 계획과의 차이, 실제 배정과의 차이를 기록 파일에 남긴다.
+  5. 로봇별 Agent는 Fleet의 모든 로봇에 등록하고, 팀 자리에 앉은 로봇의 Agent에게만 권한을 준다(결합: 팀·자리·배정 세대).
+     예비 재배정으로 자리가 바뀌면 결합을 옮기고 수신 세대를 올린다(sync_bindings, docs/agent.md "4대로 넓히는 조건").
 
 운영 모드
   OFF       이 창구를 만들지 않는다(snapshot도 내지 않는다).
@@ -38,7 +40,7 @@ from ts_operations.proposal_validator import ACTIONS, HoldBudget, validate_propo
 from ts_operations.time_gate import boottime
 
 MODES = {'OFF': FleetSnapshot.MODE_OFF, 'ADVISORY': FleetSnapshot.MODE_ADVISORY, 'ASSISTED': FleetSnapshot.MODE_ASSISTED}
-CENTRAL = 'agent_central'                      # 전체 계획을 낼 수 있는 Agent. 로봇별 Agent는 팀 구성에서 등록한다(agent_<robot_id>)
+CENTRAL = 'agent_central'                      # 전체 계획을 낼 수 있는 Agent. 로봇별 Agent는 Fleet의 로봇마다 등록한다(agent_<robot_id>)
 CANDIDATE_MAX_AGE = 3.0                        # 이보다 오래된 후보 묶음은 로봇별 snapshot에 넣지 않는다(초, 계약의 STATE 유효 시간)
 # 발신자 위반으로 세는 사유(설계 5.2절: 권한·근거·대상 위반과 빈도 초과). 형식 오류·낡은 snapshot은 품질 문제라 세지 않는다
 VIOLATIONS = {'AUTH_FAILED', 'TARGET_OUT_OF_SCOPE', 'PERMISSION_DENIED', 'EVIDENCE_MISMATCH', 'RATE_LIMITED'}
@@ -48,6 +50,14 @@ BUSY_STATES = (GroupTask.STATE_ASSIGNED, GroupTask.STATE_RUNNING, GroupTask.STAT
 OPEN_STATES = (GroupTask.STATE_QUEUED,) + BUSY_STATES
 EVENT = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE)
 STATE = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+FLEET_AVAILABILITY = {'AVAILABLE': 'AVAILABLE', 'FAULT': 'FAULT'}   # Fleet 상태 → snapshot의 가용성(자리에 없는 로봇). 그 밖은 BUSY
+
+
+def seat_bindings(fleet, team_ids):
+    """Fleet의 자리 배정에서 로봇별 결합을 만든다: 로봇 ID -> dict(team_id, seat, generation).
+    운영하는 팀의 자리에 앉은 로봇만 결합이 있다. 예비와 고장으로 자리에서 내린 로봇은 없다."""
+    return {rid: dict(team_id=team, seat=seat, generation=int(fleet.generation[team]))
+            for team in team_ids for seat, rid in sorted(fleet.seats.get(team, {}).items())}
 
 
 class AgentDesk:
@@ -60,12 +70,11 @@ class AgentDesk:
             mode = 'ADVISORY'
         self.mode = mode
         self.snapshot_id, self.digest, self.snapshot = 0, None, None
-        # 로봇별 Agent: 팀 구성에서 등록한다. 자기 로봇만 대상으로 제안할 수 있다
-        self.robot_agents = {}                    # Agent ID -> dict(agent_id, robot_id, role, team_id)
-        for team_id in node.team_ids:
-            team = node.site.team(team_id)
-            for robot, role in ((team['manipulator'], 'MANIPULATOR'), (team['transport'], 'TRANSPORTER')):
-                self.robot_agents[f'agent_{robot}'] = dict(agent_id=f'agent_{robot}', robot_id=robot, role=role, team_id=team_id)
+        # 로봇별 Agent: Fleet의 모든 로봇(예비 포함)에 하나씩 등록한다. 권한은 팀 자리에 앉았을 때만 있다(결합, sync_bindings).
+        # 자기 로봇만 대상으로 제안할 수 있다(docs/agent.md "4대로 넓히는 조건" 1)
+        self.robot_agents = {f'agent_{rid}': dict(agent_id=f'agent_{rid}', robot_id=rid, role=r['role'])
+                             for rid, r in sorted(node.fleet.robots.items())}
+        self.bound = {}                           # Agent ID -> 결합 dict(team_id, seat, generation). 자리에 없는 Agent는 없다
         agents = [CENTRAL] + sorted(self.robot_agents)
         self.receivers = {a: dict(state=AgentReceiveState.ACTIVE, generation=1, violations=0, reason='', session='',
                                   arrivals=[]) for a in agents}
@@ -93,10 +102,45 @@ class AgentDesk:
             else:
                 node.create_subscription(LoadState, f'/{robot}/load_state', lambda m, r=robot: self.on_load(r, m), 10,
                                          callback_group=node.group)
+        self.bound = {f'agent_{rid}': b for rid, b in seat_bindings(node.fleet, node.team_ids).items()}
         for agent in agents:
             self.publish_receiver(agent)
-        node.record('agent_mode', mode=mode, agents=agents)
-        node.get_logger().info(f'Agent 창구 시작: 모드 {mode}, 등록된 Agent {agents}')
+        node.record('agent_mode', mode=mode, agents=agents, bindings=self.bound)
+        node.get_logger().info(f'Agent 창구 시작: 모드 {mode}, 등록된 Agent {agents}, 자리에 앉은 Agent {sorted(self.bound)}')
+
+    # ── 결합: Agent ↔ 팀 자리(설계 5.2절 "예비 투입 시 실제 robot_id·배정 세대·Agent 권한을 결합") ──────────
+    def scope(self, agent_id):
+        """로봇별 Agent의 지금 권한 범위: 등록 정보에 결합(팀·자리·배정 세대)을 더한 것. 자리에 없으면 None."""
+        b = self.bound.get(agent_id)
+        return dict(self.robot_agents[agent_id], **b) if b else None
+
+    def sync_bindings(self):
+        """Fleet의 자리 배정과 결합을 맞춘다. 예비 재배정·사후 조치 복귀 뒤(작업 관리가 바로 부른다)와 snapshot을 낼 때 부른다.
+        결합이 바뀐 Agent는 수신 세대를 올린다: 그 전에 보낸 제안은 STALE_GENERATION으로 거절된다(위반이 아니다).
+        같은 팀에서 자리를 지킨 Agent도 배정 세대가 올라 결합이 바뀐 것으로 본다(옛 배정을 근거로 한 제안이므로).
+        격리는 그대로 둔다(자리가 바뀌었다고 풀리지 않는다). 후보 선호는 자리가 바뀐 로봇의 것만 버린다(그 장면은 이제 이 팀의
+        것이 아니다). 자리를 지킨 조작 로봇의 선호는 장면이 그대로라 둔다.
+        Agent끼리 기억을 넘기지 않는다: 이어지는 것은 작업 관리가 가진 작업·보류·예산·원장뿐이다."""
+        with self.node.lock:
+            now = {f'agent_{rid}': b for rid, b in seat_bindings(self.node.fleet, self.node.team_ids).items()}
+            changed = [(a, self.bound.get(a), now.get(a)) for a in self.robot_agents if self.bound.get(a) != now.get(a)]
+            self.bound = now
+        for agent_id, old, new in changed:
+            r = self.receivers[agent_id]
+            r['generation'] += 1
+            robot = self.robot_agents[agent_id]['robot_id']
+            moved = [(b or {}).get(k) for b in (old, new) for k in ('team_id', 'seat')]
+            moved = moved[:2] != moved[2:]
+            dropped = sorted(t for t, p in self.preferences.items() if moved and p['robot'] == robot)
+            for task_id in dropped:
+                del self.preferences[task_id]
+            self.node.record('agent_binding', agent=agent_id, robot=robot, old=old or {}, new=new or {},
+                             receive_generation=r['generation'], quarantined=r['state'] == AgentReceiveState.QUARANTINED,
+                             dropped_preferences=dropped)
+            where = lambda b: f'{b["team_id"]}/{b["seat"]}(세대 {b["generation"]})' if b else '자리 없음'
+            self.node.get_logger().warn(f'[Agent {agent_id}] 결합 {where(old)} → {where(new)}, 수신 세대 {r["generation"]}'
+                                        + (' — 격리는 그대로' if r['state'] == AgentReceiveState.QUARANTINED else ''))
+            self.publish_receiver(agent_id)
 
     # ── 로봇별 관측 ─────────────────────────────────────────────────────
     def on_candidates(self, robot, msg):
@@ -134,6 +178,8 @@ class AgentDesk:
         agent_id = f'agent_{robot}'
         if self.receivers.get(agent_id, {}).get('state') != AgentReceiveState.ACTIVE:
             return None, 'AGENT_NOT_ACTIVE'
+        if agent_id not in self.bound:
+            return None, 'AGENT_NOT_BOUND'
         p = self.preferences.get(task_id)
         if p is None or p['robot'] != robot:
             return None, 'NO_OPINION'
@@ -145,7 +191,7 @@ class AgentDesk:
         return dict(p), 'OK' if p['received'] >= since else 'OK_SAME_SCENE'
 
     def robot_snapshot(self, snapshot, agent):
-        """전체 snapshot에서 한 로봇의 범위만 남기고, 그 로봇의 후보 묶음과 적재 판정을 더한다."""
+        """전체 snapshot에서 한 로봇의 범위만 남기고, 그 로봇의 후보 묶음과 적재 판정을 더한다. agent는 결합이 있는 범위(scope)."""
         robot, team_id = agent['robot_id'], agent['team_id']
         team = next(t for t in snapshot['teams'] if t['team_id'] == team_id)
         scoped = dict(snapshot_id=snapshot['snapshot_id'], schema_version=snapshot['schema_version'], mode=snapshot['mode'],
@@ -185,7 +231,8 @@ class AgentDesk:
                                    availability='FAULT' if fault else ('BUSY' if busy else 'AVAILABLE'),
                                    fault_reason=fault or '', pose_known=robot in n.poses,
                                    battery_percent=float(n.battery.get(robot, -1.0)),
-                                   battery_low=bool(n.battery_low.get(robot, False))))
+                                   battery_low=bool(n.battery_low.get(robot, False)),
+                                   assignment_generation=int(n.fleet.generation[team_id])))
                 if robot not in n.poses:
                     missing.append(f'{robot}/amcl_pose')
                 if robot not in n.battery:
@@ -198,6 +245,17 @@ class AgentDesk:
                 else:
                     state, obj, task_id = SlotState.STATE_FREE, '', ''
                 slots.append(dict(location_id=slot, team_id=team_id, state=state, object_id=obj, task_id=task_id))
+        # 자리에 없는 Fleet의 로봇(예비, 고장으로 자리에서 내린 로봇): 팀 없이 담는다. 중앙 Agent는 보기만 하고 계획에 쓸 수
+        # 없다(팀 밖의 로봇은 TARGET_OUT_OF_SCOPE). docs/agent.md "4대로 넓히는 조건" 5
+        seated = {r['robot_id'] for r in robots}
+        for rid, f in sorted(n.fleet.robots.items()):
+            if rid in seated:
+                continue
+            availability = 'FAULT' if n.halted.get(rid) else FLEET_AVAILABILITY.get(f['state'], 'BUSY')
+            robots.append(dict(robot_id=rid, team_id='', role=f['role'], availability=availability,
+                               fault_reason=(f.get('fault') or n.halted.get(rid) or '') if availability == 'FAULT' else '',
+                               pose_known=rid in n.poses, battery_percent=float(n.battery.get(rid, -1.0)),
+                               battery_low=bool(n.battery_low.get(rid, False)), assignment_generation=0))
         tasks = [dict(task_id=tid, receipt_event_id=t['receipt'], object_id=t['object'], team_id=t['team'],
                       assignment_generation=t['generation'], state=t['state'], step=t['step'],
                       source_location_id=t['source'], destination_location_id=t['destination'], message=t['message'])
@@ -237,11 +295,13 @@ class AgentDesk:
 
     def publish(self):
         """작업 관리가 상태를 낼 때마다(1 Hz와 상태가 바뀔 때) 부른다."""
+        self.sync_bindings()
         snapshot = self.refresh()
         msg = FleetSnapshot(stamp=self.node.get_clock().now().to_msg())
         # set_message_fields는 넘겨받은 사전 안의 목록을 메시지 객체로 바꿔 놓는다. 그래서 로봇별 snapshot을 먼저 만들고,
-        # 메시지로 바꿀 때는 복사본을 넘긴다(보관 중인 snapshot과 후보 묶음이 망가지지 않게)
-        scoped = {a['robot_id']: self.robot_snapshot(snapshot, a) for a in self.robot_agents.values()}
+        # 메시지로 바꿀 때는 복사본을 넘긴다(보관 중인 snapshot과 후보 묶음이 망가지지 않게).
+        # 자리에 앉은 Agent에게만 낸다: 자리에 없는 Agent는 snapshot을 받지 않으므로 추론하지 않는다(설계 13.2절 호출 정책)
+        scoped = {self.robot_agents[a]['robot_id']: self.robot_snapshot(snapshot, self.scope(a)) for a in sorted(self.bound)}
         set_message_fields(msg, copy.deepcopy(snapshot))
         self.snapshot_pub.publish(msg)
         for robot, content in scoped.items():
@@ -252,8 +312,11 @@ class AgentDesk:
     # ── 수신 상태 ───────────────────────────────────────────────────────
     def publish_receiver(self, agent):
         r = self.receivers[agent]
+        # 자리에 없는 로봇별 Agent는 사유 칸에 UNBOUND를 적는다(격리 사유가 있으면 그것을 앞세운다)
+        unbound = agent != CENTRAL and agent not in self.bound
         self.receive_pub.publish(AgentReceiveState(sender_agent_id=agent, agent_receive_generation=r['generation'],
-                                                   state=r['state'], reason_code=r['reason'], violations=r['violations']))
+                                                   state=r['state'], reason_code=r['reason'] or ('UNBOUND' if unbound else ''),
+                                                   violations=r['violations']))
 
     def violation(self, agent, reason_code):
         r = self.receivers[agent]
@@ -273,6 +336,13 @@ class AgentDesk:
         now = boottime()
         if r['state'] != AgentReceiveState.ACTIVE:
             return 'RECEIVER_NOT_ACTIVE', ''
+        if agent != CENTRAL and agent not in self.bound:
+            # 자리에 없는 로봇별 Agent: 권한이 없다. 자리가 막 바뀐 뒤 도착했을 수 있어 위반으로 세지 않지만,
+            # 되풀이하면 빈도 제한이 이 Agent만 격리한다(docs/agent.md "4대로 넓히는 조건" 1)
+            r['arrivals'] = [t for t in r['arrivals'] if now - t < RATE_WINDOW] + [now]
+            if len(r['arrivals']) > RATE_LIMIT:
+                return 'RATE_LIMITED', f'{len(r["arrivals"])}/{RATE_WINDOW:.0f}s'
+            return 'RECEIVER_NOT_ACTIVE', 'UNBOUND'
         late = self.node.time_invalid()
         if late:
             # 시간이 무효인 동안 온 계획·제안은 받지 않는다(설계 E-16: 단조 시계 기한·상태 revision으로 거절, 만료 상태의 재개 없음)
@@ -297,15 +367,20 @@ class AgentDesk:
     def on_proposal(self, agent_id, msg):
         agent = self.robot_agents[agent_id]
         proposal = json.loads(json.dumps(message_to_ordereddict(msg)))
-        snapshot = self.robot_snapshot(self.refresh(), agent)
+        full = self.refresh()
+        scope = self.scope(agent_id)
+        snapshot = (self.robot_snapshot(full, scope) if scope
+                    else dict(snapshot_id=full['snapshot_id'], candidate_sets=[]))   # 자리에 없으면 gate가 거절한다
         action = ACTIONS.get(msg.action, f'UNKNOWN({msg.action})')
         reason, detail = self.gate(agent_id, msg)
         ok = not reason
         if ok:
-            ok, reason, detail = validate_proposal(proposal, snapshot, agent)
+            ok, reason, detail = validate_proposal(proposal, snapshot, scope)
         hold_id, merged = '', False
         if ok and action == 'REQUEST_HOLD':
-            ok, hold_id, merged = self.holds.take(agent_id, msg.task_id, msg.reason_code)
+            # 예산은 자리마다 센다: 예비 재배정으로 로봇이 바뀌어도 같은 작업의 예산이 새로 생기지 않는다
+            ok, hold_id, merged = self.holds.take(agent_id, msg.task_id, msg.reason_code,
+                                                  seat=f'{scope["team_id"]}/{scope["seat"]}')
             if not ok:                                 # 예산 소진은 위반이 아니다(설계 5.3절): 거절만 하고 격리로 세지 않는다
                 reason, detail, hold_id = 'BUDGET_EXHAUSTED', hold_id, ''
         if ok:
@@ -321,7 +396,8 @@ class AgentDesk:
         self.decision_pub.publish(AgentDecision(
             sender_agent_id=agent_id, proposal_id=msg.proposal_id, snapshot_id=msg.snapshot_id, decision=decision,
             reason_code=reason, detail=detail))
-        fields = dict(agent=agent_id, robot=agent['robot_id'], role=agent['role'], proposal_id=msg.proposal_id,
+        fields = dict(agent=agent_id, robot=agent['robot_id'], role=agent['role'],
+                      seat=f'{scope["team_id"]}/{scope["seat"]}' if scope else '', proposal_id=msg.proposal_id,
                       action=action, task_id=msg.task_id, proposal_reason=msg.reason_code, snapshot_id=msg.snapshot_id,
                       current_snapshot_id=snapshot['snapshot_id'], evidence=list(msg.evidence_state_ids),
                       decision=('ACCEPTED' if decision == AgentDecision.ACCEPTED else 'RECORDED_ONLY') if ok else 'REJECTED',

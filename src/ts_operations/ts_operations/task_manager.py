@@ -559,6 +559,8 @@ class TaskManager(Node):
         self.get_logger().warn(f'[Fleet] {team_id}의 {seat} 자리: {rid}(고장) → {spare}(배정 세대 {gen}). '
                                f'철회한 실행 {len(revoked)}건. 보류를 재판정한 뒤 이어 간다')
         self.publish_fleet()
+        if self.agent:                                # Agent 권한도 같은 순간에 옮긴다(옛 로봇의 Agent는 권한을 잃는다)
+            self.agent.sync_bindings()
 
     # ── 입력의 상식 검사(input_guard.py) ─────────────────────────────────
     def robot_team(self, robot):
@@ -1030,6 +1032,8 @@ class TaskManager(Node):
         unlocked = 'fault' in self.gate_holders(target) and self.unlock_gate(target, 'fault')
         self.refresh_halted()
         self.publish_fleet()
+        if self.agent:                                # 예비로 돌아온 로봇은 자리에 없으므로 Agent 권한도 없다(결합 확인)
+            self.agent.sync_bindings()
         self.record('fleet_reinstate', robot=target, request_id=request_id, reason=reason)
         return [target], [], f'{target} 고장 → 예비(AVAILABLE)' + (', 구동 잠금 fault 해제' if unlocked else '')
 
@@ -2344,6 +2348,12 @@ class TaskManager(Node):
                 self.record('trip_start', team=team_id, root=self.trip_root[team_id])
             # 보류가 막고 있으면 풀리기를 기다린다. 실패 사건으로 격리됐으면 새 회차를 시작하지 않는다
             if not (self.wait_clear(m) and self.wait_clear(t)):
+                if self.fleet.generation[team_id] != seat_gen:
+                    # 출발 전(보류를 기다리는 중) 한 로봇을 예비로 바꿨다: 새 로봇으로 입고 도크부터 같은 회차를 한다.
+                    # 가는 도중의 재배정(아래)만 이어 가고 이 경우는 팀을 멈췄었다(부하가 높아 고장이 출발 전에 잡힌 실행)
+                    self.get_logger().warn(f'[{team_id}] 출발 전에 예비로 바꿨다: 새 로봇으로 입고 도크부터 간다')
+                    docked, resume = False, True
+                    continue
                 return self.stop_team(team_id, [], self.halted.get(t) or self.halted.get(m))
             # 대기 위치(충전 자리)에 있을 때만 전원을 본다. 저전력이면 충전부터 한다
             if not docked and not self.ensure_charged(team_id, first):

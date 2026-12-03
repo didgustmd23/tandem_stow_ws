@@ -72,7 +72,11 @@ if [ "$SUPERVISE" = 1 ]; then
   done
   if [ "$AGENT_MODE" != OFF ]; then
     SUP+=(central_agent)
-    [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && SUP+=(grasp_candidates robot_agent_robot_1 robot_agent_robot_2)
+    if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
+      # TS_FLEET의 로봇마다 Agent 하나(예비 포함), 조작 로봇마다 집기 후보 게시. 자리에 앉은 Agent만 추론한다(docs/agent.md)
+      for r in "${PS_MANIPS[@]}"; do S=""; [ "$r" = robot_1 ] || S="_$r"; SUP+=(grasp_candidates$S); done
+      for r in "${PS_FLEET[@]}"; do SUP+=(robot_agent_$r); done
+    fi
   fi
   # 감독기가 띄우는 조작 서버의 enclave(보안을 끄면 빈 값)
   export TS_SEC_MANIP_robot_1="$(ts_sec manip_robot_1)" TS_SEC_MANIP_robot_3="$(ts_sec manip_robot_3)"
@@ -95,13 +99,18 @@ else
     $TS_SEC_ENV ros2 run ts_agent central_agent --ros-args --enclave /tandem_stow/agent_central -p use_sim_time:=true -p backend:=mock \
       -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
     if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
-      ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/robot_1 -p use_sim_time:=true "${GRASP[@]}" \
-        > log/grasp_candidates.log 2>&1 &
-      # 로봇별 Agent: 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에 따른 보류 요청을 낸다
-      $TS_SEC_ENV ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_1 -r __ns:=/robot_1 -p use_sim_time:=true -p role:=MANIPULATOR -p backend:=mock \
-        > log/robot_agent_robot_1.log 2>&1 &
-      $TS_SEC_ENV ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_robot_2 -r __ns:=/robot_2 -p use_sim_time:=true -p role:=TRANSPORTER -p backend:=mock \
-        > log/robot_agent_robot_2.log 2>&1 &
+      for r in "${PS_MANIPS[@]}"; do
+        S=""; [ "$r" = robot_1 ] || S="_$r"
+        ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/$r -p use_sim_time:=true "${GRASP[@]}" \
+          > log/grasp_candidates$S.log 2>&1 &
+      done
+      # 로봇별 Agent(TS_FLEET의 로봇마다, 예비 포함): 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에
+      # 따른 보류 요청을 낸다. 자리에 앉지 않은 Agent에게는 snapshot이 가지 않는다
+      for r in "${PS_FLEET[@]}"; do
+        ROLE=TRANSPORTER; [ "$(ps_role "$r")" = manipulator ] && ROLE=MANIPULATOR
+        $TS_SEC_ENV ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_$r -r __ns:=/$r -p use_sim_time:=true -p role:=$ROLE -p backend:=mock \
+          > log/robot_agent_$r.log 2>&1 &
+      done
     fi
   fi
   # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
@@ -109,7 +118,7 @@ else
 fi
 if [ "$AGENT_MODE" != OFF ]; then
   echo "[시연] 중앙 Agent (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
-  [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && echo "[시연] 로봇별 Agent(robot_1 조작, robot_2 운송)와 집기 후보 게시 (성공 확률 모델 $([ ${#GRASP[@]} -gt 0 ] && echo 있음 || echo 없음))"
+  [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && echo "[시연] 로봇별 Agent(${PS_FLEET[*]}, 자리에 앉은 것만 추론)와 집기 후보 게시(${PS_MANIPS[*]},성공 확률 모델 $([ ${#GRASP[@]} -gt 0 ] && echo 있음 || echo 없음))"
 fi
 echo "[시연] 작업 관리를 띄웠다. 입고 상자 $COUNT개를 기다린다"
 echo "[시연] 관제 화면: http://localhost:8765/"
