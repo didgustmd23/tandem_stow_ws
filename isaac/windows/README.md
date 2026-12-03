@@ -58,7 +58,9 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
   `--ros-mode thread|loop`(기본 thread: ROS 처리를 별도 스레드로, 시뮬레이션 시각은 직접 읽음),
   `--physx-threads N`(기본 0: 물리를 메인 스레드에서 바로 풂), `--keep-viewport`(창 없이 돌 때도 뷰포트 갱신을 끄지 않음),
   `--profile`(주 반복 구간별 시간을 기록), `--async-render`·`--minimal-render`·`--kit-arg`(시험용, 효과 없었음), `--frame-hz`(주 반복 주기, 기본 60. 30은 단독 1.0배속이지만
-  운송에서 정밀 정차가 깨졌다).
+  운송에서 정밀 정차가 깨졌다), `--physics-out usd|fabric`(물리 결과를 쓰는 곳, 기본 usd. fabric은 단독 0.80 → 0.88),
+  `--ros-pub-every N`(OmniGraph ROS 발행을 N프레임마다, 기본 1), `--robot-domains 81,82,...`(로봇별 ROS 도메인, 기본 끔.
+  WSL 쪽도 로봇마다 `ROS_DOMAIN_ID`를 맞춰야 한다. [docs/robot-domains-plan.md](../../docs/robot-domains-plan.md)).
 - WSL 쪽 운송 옵션: `TS_TEAMS`(운영할 팀, 기본 team_1), `TS_NAV_COMPOSITION=1`(Nav2를 로봇당 컨테이너 하나로, 기본 끔),
   `TS_ISAAC_RELAY=1`(Isaac과 WSL 사이에 중계 하나를 두고 WSL 노드는 도메인 79로. 시험용, 배속 효과 없었음),
   `TS_NAV_BOND_TIMEOUT=0`(Nav2 생명주기 관리자의 생존 신호 끔. 시험용, 배속 효과 없었음).

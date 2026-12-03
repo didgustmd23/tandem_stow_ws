@@ -109,6 +109,16 @@ ap.add_argument('--ros-mode', choices=('loop', 'thread'), default='thread',
                 help='ROS 메시지 처리 방식. loop: 주 반복이 프레임마다 노드별 spin_once(8회×노드 수, 4대에서 약 6 ms). '
                      'thread(기본): 노드를 실행기 하나로 묶어 별도 스레드에서 처리하고, 시뮬레이션 시각은 /clock을 받지 않고 '
                      '직접 읽는다(4대 단독 배속 0.58 → 0.80, 2대 운송 0.56 → 0.77, 2026-12-03)')
+ap.add_argument('--physics-out', choices=('usd', 'fabric'), default='usd',
+                help='물리 결과(위치·속도)를 쓰는 곳. usd(기본): 물리 단계마다 USD에 다시 쓴다(Python 단독 실행의 기본 앱 설정). '
+                     'fabric: omni.physx.fabric을 켜고 USD 쓰기를 끈다(Isaac의 Fabric 앱 설정·Isaac Lab의 기본, 메인 스레드 일을 줄이는 시험)')
+ap.add_argument('--ros-pub-every', type=int, default=1,
+                help='OmniGraph ROS 발행(로봇별 오도메트리·관절 상태·TF, /clock)을 이 프레임 수마다 한 번(Simulation Gate). '
+                     '2면 60 Hz → 30 Hz. 물리·주행 제어 주기는 그대로(메인 스레드 일과 WSL 노드가 깨어나는 횟수를 줄이는 시험)')
+ap.add_argument('--robot-domains', default='',
+                help='로봇별 ROS 도메인(로봇 순서대로 쉼표로, 예: 81,82,83,84). 주면 그 로봇의 센서·명령·/clock을 그 도메인으로 내고 '
+                     '받는다. 공용(/clock, /isaac/*)은 기본 도메인에도 낸다. 빈 값(기본)이면 모두 한 도메인. thread 방식에서만 '
+                     '(docs/robot-domains-plan.md 1단계)')
 ap.add_argument('--kit-arg', action='append', default=[],
                 help='Kit 설정을 그대로 넘긴다(예: --kit-arg=--/app/asyncRendering=true). 여러 번 쓸 수 있다')
 args = ap.parse_args()
@@ -156,6 +166,14 @@ print('[robot] Kit 설정', ' '.join(_kit[1:]) or '기본', '/ 렌더러', _cfg.
 import isaacsim.core.experimental.utils.app as app_utils  # noqa: E402
 
 app_utils.enable_extension('isaacsim.ros2.bridge')
+if args.physics_out == 'fabric':
+    import carb  # noqa: E402
+    app_utils.enable_extension('omni.physx.fabric')
+    _s = carb.settings.get_settings()
+    _s.set_bool('/physics/updateToUsd', False)
+    _s.set_bool('/physics/updateVelocitiesToUsd', False)
+    _s.set_bool('/physics/fabricEnabled', True)
+    print('[robot] 물리 결과를 Fabric으로(USD 쓰기 끔)', flush=True)
 if args.gui and args.show_colliders:
     # 파이썬 단독 실행에서는 물리 화면 확장이 꺼져 있어 화면 메뉴로 충돌 형상을 켤 수 없다. 확장을 켜고 '모두 표시'(2)로 둔다
     import carb  # noqa: E402
@@ -247,7 +265,45 @@ if args.frame_hz != 60.0:                                   # 렌더 결과물(�
     print(f'[robot] 주 반복 {args.frame_hz:g} Hz(물리 120 Hz)', flush=True)
 stage = omni.usd.get_context().get_stage()
 K = og.Controller.Keys
+
+
+def gate_tick(nodes, conns, values):
+    """--ros-pub-every N이면 그래프의 매 프레임 신호(tick)를 Simulation Gate로 N프레임마다 한 번만 넘긴다."""
+    if args.ros_pub_every <= 1:
+        return
+    nodes.append(('gate', 'isaacsim.core.nodes.IsaacSimulationGate'))
+    conns[:] = [('gate.outputs:execOut', b) if a == 'tick.outputs:tick' else (a, b) for a, b in conns]
+    conns.append(('tick.outputs:tick', 'gate.inputs:execIn'))
+    values.append(('gate.inputs:step', args.ros_pub_every))
 rclpy.init()
+# 로봇별 도메인(--robot-domains): 로봇 이름 → 도메인, 도메인 → rclpy 컨텍스트
+ROBOT_DOM = {}
+if args.robot_domains:
+    if args.ros_mode != 'thread':
+        raise SystemExit('[robot] --robot-domains는 --ros-mode thread에서만 쓴다')
+    _doms = [int(v) for v in args.robot_domains.split(',')]
+    ROBOT_DOM = {ns: _doms[i] for i, (ns, _, _) in enumerate(SPECS) if i < len(_doms)}
+_CTX = {}
+
+
+def ros_ctx(dom):
+    """도메인의 rclpy 컨텍스트(없으면 만든다). None이면 기본 컨텍스트."""
+    if dom is None:
+        return None
+    if dom not in _CTX:
+        c = rclpy.Context()
+        rclpy.init(context=c, domain_id=dom)
+        _CTX[dom] = c
+    return _CTX[dom]
+
+
+def graph_ctx(nodes, conns, values, dom, targets):
+    """OmniGraph ROS 노드(targets)를 그 도메인의 ROS2Context에 잇는다. dom이 None이면 그대로(기본 도메인)."""
+    if dom is None:
+        return
+    nodes.append(('ctx', 'isaacsim.ros2.bridge.ROS2Context'))
+    values += [('ctx.inputs:domain_id', dom), ('ctx.inputs:useDomainIDEnvVar', False)]
+    conns += [('ctx.outputs:context', f'{t}.inputs:context') for t in targets]
 LAG_NS = int(args.scan_lag * 1e9)
 YAW_KP, YAW_KI = (float(x) for x in args.yaw_pi.split(','))
 HOLD_K = args.hold_gain
@@ -479,6 +535,7 @@ class Robot:
                   ('pubOdom.inputs:odomFrameId', 'odom'), ('pubOdom.inputs:chassisFrameId', 'base_link'),
                   ('pubJs.inputs:nodeNamespace', ns), ('pubJs.inputs:topicName', 'platform/joint_states'),
                   ('pubJs.inputs:targetPrim', [usdrt.Sdf.Path(str(root.GetPath()))])]
+        gate_tick(nodes, conns, values)
         if not args.no_odom_tf:
             nodes.append(('pubTf', 'isaacsim.ros2.bridge.ROS2PublishRawTransformTree'))
             conns += [('odom.outputs:execOut', 'pubTf.inputs:execIn'),
@@ -487,11 +544,13 @@ class Robot:
                       ('odom.outputs:orientation', 'pubTf.inputs:rotation')]
             values += [('pubTf.inputs:nodeNamespace', ns), ('pubTf.inputs:topicName', 'tf'),
                        ('pubTf.inputs:parentFrameId', 'odom'), ('pubTf.inputs:childFrameId', 'base_link')]
+        self.dom = ROBOT_DOM.get(ns)
+        graph_ctx(nodes, conns, values, self.dom, ['pubOdom', 'pubJs'] + ([] if args.no_odom_tf else ['pubTf']))
         og.Controller.edit({'graph_path': f'/World/ROSGraph_{ns}', 'evaluator_name': 'execution'},
                            {K.CREATE_NODES: nodes, K.CONNECT: conns, K.SET_VALUES: values})
 
         # ── ROS 노드: 주행 명령, 관절 목표, 라이다 시각 보정, 센서 발행 ─────────────────────────
-        node = self.node = rclpy.create_node('isaac_platform', namespace=ns)
+        node = self.node = rclpy.create_node('isaac_platform', namespace=ns, context=ros_ctx(self.dom))
         self.cmd = {'v': 0.0, 'w': 0.0, 't': 0.0, 'n': 0}
         node.create_subscription(TwistStamped, 'cmd_vel', self.on_cmd, 10)
         self.truth_pub = node.create_publisher(PoseStamped, 'sim/ground_truth_pose', 10)
@@ -515,14 +574,15 @@ class Robot:
             # 같은 16UC1(mm, 약 150 KB)로 줄여 낸다. box_detector·tray_detector는 두 형식을 모두 받는다
             cam_rp = rep.create.render_product(str(cam_geom.GetPath()), (CAM_W, CAM_H))
             _crp = cam_rp.path if hasattr(cam_rp, 'path') else str(cam_rp)
+            _gn = [('tick', 'omni.graph.action.OnPlaybackTick'), ('rgb', 'isaacsim.ros2.bridge.ROS2CameraHelper')]
+            _gc = [('tick.outputs:tick', 'rgb.inputs:execIn')]
+            _gv = [('rgb.inputs:renderProductPath', _crp), ('rgb.inputs:type', 'rgb'),
+                   ('rgb.inputs:topicName', 'sensors/camera_2/color/image'),
+                   ('rgb.inputs:frameId', 'camera_2_link'), ('rgb.inputs:nodeNamespace', ns),
+                   ('rgb.inputs:frameSkipCount', args.camera_skip)]
+            graph_ctx(_gn, _gc, _gv, self.dom, ['rgb'])
             og.Controller.edit({'graph_path': f'/World/CamGraph_{ns}', 'evaluator_name': 'execution'},
-                               {K.CREATE_NODES: [('tick', 'omni.graph.action.OnPlaybackTick'),
-                                                 ('rgb', 'isaacsim.ros2.bridge.ROS2CameraHelper')],
-                                K.CONNECT: [('tick.outputs:tick', 'rgb.inputs:execIn')],
-                                K.SET_VALUES: [('rgb.inputs:renderProductPath', _crp), ('rgb.inputs:type', 'rgb'),
-                                               ('rgb.inputs:topicName', 'sensors/camera_2/color/image'),
-                                               ('rgb.inputs:frameId', 'camera_2_link'), ('rgb.inputs:nodeNamespace', ns),
-                                               ('rgb.inputs:frameSkipCount', args.camera_skip)]})
+                               {K.CREATE_NODES: _gn, K.CONNECT: _gc, K.SET_VALUES: _gv})
             self.depth_annot = rep.AnnotatorRegistry.get_annotator('distance_to_image_plane')
             self.depth_annot.attach([cam_rp])
             self.depth_pub = node.create_publisher(Image, 'sensors/camera_2/depth/image', qos_profile_sensor_data)
@@ -935,13 +995,26 @@ if feed_paths:
     log(f'입고 상자 {len(feed_paths)}개를 ({PARK[0]}, {PARK[1]}) 부근에 세워 둠')
 
 # ── 시계(OmniGraph)와 공용 노드 ─────────────────────────────────────────
+_cn = [('tick', 'omni.graph.action.OnPlaybackTick'), ('time', 'isaacsim.core.nodes.IsaacReadSimulationTime'),
+       ('clock', 'isaacsim.ros2.bridge.ROS2PublishClock')]
+_cc = [('tick.outputs:tick', 'clock.inputs:execIn'), ('time.outputs:simulationTime', 'clock.inputs:timeStamp')]
+_cv = [('clock.inputs:topicName', '/clock')]
+gate_tick(_cn, _cc, _cv)
 og.Controller.edit({'graph_path': '/World/ClockGraph', 'evaluator_name': 'execution'},
-                   {K.CREATE_NODES: [('tick', 'omni.graph.action.OnPlaybackTick'),
-                                     ('time', 'isaacsim.core.nodes.IsaacReadSimulationTime'),
-                                     ('clock', 'isaacsim.ros2.bridge.ROS2PublishClock')],
-                    K.CONNECT: [('tick.outputs:tick', 'clock.inputs:execIn'),
-                                ('time.outputs:simulationTime', 'clock.inputs:timeStamp')],
-                    K.SET_VALUES: [('clock.inputs:topicName', '/clock')]})
+                   {K.CREATE_NODES: _cn, K.CONNECT: _cc, K.SET_VALUES: _cv})
+for _d in sorted(set(ROBOT_DOM.values())):                 # 로봇 도메인마다 /clock을 따로 낸다
+    _cn = [('tick', 'omni.graph.action.OnPlaybackTick'), ('time', 'isaacsim.core.nodes.IsaacReadSimulationTime'),
+           ('clock', 'isaacsim.ros2.bridge.ROS2PublishClock')]
+    _cc = [('tick.outputs:tick', 'clock.inputs:execIn'), ('time.outputs:simulationTime', 'clock.inputs:timeStamp')]
+    _cv = [('clock.inputs:topicName', '/clock')]
+    gate_tick(_cn, _cc, _cv)
+    graph_ctx(_cn, _cc, _cv, _d, ['clock'])
+    og.Controller.edit({'graph_path': f'/World/ClockGraph_{_d}', 'evaluator_name': 'execution'},
+                       {K.CREATE_NODES: _cn, K.CONNECT: _cc, K.SET_VALUES: _cv})
+if ROBOT_DOM:
+    log('로봇별 도메인', ROBOT_DOM, '(공용은 기본 도메인)')
+if args.ros_pub_every > 1:
+    log(f'OmniGraph ROS 발행(오도메트리·관절 상태·/clock) {args.ros_pub_every}프레임마다')
 log('odom TF', '안 냄(EKF가 냄)' if args.no_odom_tf else '냄')
 world = rclpy.create_node('isaac_world')
 # 시뮬레이션 시각은 OmniGraph가 내는 /clock에서 읽는다(이 실행 방식에서는 omni.timeline 시각이 0에 머문다)
@@ -1039,15 +1112,20 @@ if args.ros_mode == 'thread':
     # 주 반복에서 뺀다. 콜백은 명령·시계·상자 요청을 저장만 하고(on_cmd, on_joint_cmd, /clock, on_spawn), 주 반복이 읽는다
     import threading
     from rclpy.executors import SingleThreadedExecutor
-    _ros_ex = SingleThreadedExecutor()
+    # 실행기는 컨텍스트 하나에만 묶이므로 도메인(컨텍스트)마다 실행기와 스레드를 하나씩 둔다
+    _by_ctx = {}
     for n in nodes_all:
-        _ros_ex.add_node(n)
-    def _ros_spin():
-        try:
-            _ros_ex.spin()
-        except Exception:      # noqa: BLE001  끝낼 때 rclpy가 내는 종료 예외(ExternalShutdownException)는 무시한다
-            pass
-    threading.Thread(target=_ros_spin, name='ros_spin', daemon=True).start()
+        _by_ctx.setdefault(id(n.context), (n.context, []))[1].append(n)
+    for _c, _ns in _by_ctx.values():
+        _ros_ex = SingleThreadedExecutor(context=_c)
+        for n in _ns:
+            _ros_ex.add_node(n)
+        def _ros_spin(ex=_ros_ex):
+            try:
+                ex.spin()
+            except Exception:      # noqa: BLE001  끝낼 때 rclpy가 내는 종료 예외(ExternalShutdownException)는 무시한다
+                pass
+        threading.Thread(target=_ros_spin, name='ros_spin', daemon=True).start()
     log('ROS 처리: 별도 스레드')
 while time.time() - t0 < args.duration and app.is_running():
     if sim0 is None and 't' in clk:
