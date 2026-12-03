@@ -34,6 +34,8 @@ expected = int(sys.argv[1])
 #                              --expect-event load_alarm,... (기록에 그 종류의 사건이 있어야 한다)
 #                              --expect-lock robot_2=protection:load,... (끝났을 때 그 로봇의 구동이 그 주체로 잠겨 있어야 한다)
 #                              --any-corridor (통로의 마지막 상태는 판정하지 않는다)
+#                              --expect-stop-team team_1,... (그 팀이 격리돼 멈추는 것이 기대한 결과다. 다른 팀은 끝까지 일하고
+#                                                            돌아와야 한다. 그 팀의 끝나지 않은 작업은 실패로 끝나야 한다: 설계 13.2절 P6)
 
 
 def option(name):
@@ -45,6 +47,7 @@ expect_corridor = dict(item.split('=') for item in option('--expect-corridor').s
 expect_retry = [item for item in option('--expect-retry').split(',') if item]
 expect_stop, any_corridor = '--expect-stop' in sys.argv, '--any-corridor' in sys.argv
 expect_event = [item for item in option('--expect-event').split(',') if item]
+expect_stop_team = [item for item in option('--expect-stop-team').split(',') if item]
 expect_lock = dict(item.split('=') for item in option('--expect-lock').split(',') if item)
 timeout = float(sys.argv[sys.argv.index('--timeout') + 1]) if '--timeout' in sys.argv else 1500.0
 layout = yaml.safe_load(open(os.path.join(WS, 'worlds', 'tandem_warehouse.layout.yaml')))
@@ -130,26 +133,38 @@ def team_finished():
     return last
 
 
+RUNNING = [t for t in TEAMS if t not in expect_stop_team]      # 끝까지 일해야 하는 팀
+TEAM_ROBOTS = {t: (layout['teams'][t]['manipulator'], layout['teams'][t]['transport']) for t in TEAMS}
+
+
 def summarize(last):
-    """판정에 쓸 하나의 사건: 멈춘 팀이 있으면 그것, 모든 팀이 대기 위치로 돌아왔으면 마지막 복귀, 아니면 None."""
-    stopped = [e for e in last.values() if e['kind'] in ('team_stopped', 'station_hold')]
+    """판정에 쓸 하나의 사건: 멈춘 팀이 있으면 그것(격리를 기대한 팀은 빼고), 끝까지 일할 팀이 모두 대기 위치로
+    돌아왔으면 마지막 복귀(격리를 기대한 팀은 멈춘 뒤여야 한다), 아니면 None."""
+    stopped = [e for t, e in last.items() if e['kind'] in ('team_stopped', 'station_hold') and t not in expect_stop_team]
     if stopped:
         return stopped[0]
-    if all(t in last and last[t].get('returned_to') == 'home' for t in TEAMS):
-        return max((last[t] for t in TEAMS), key=lambda e: e['wall_time'])
+    if any(last.get(t, {}).get('kind') != 'team_stopped' for t in expect_stop_team):
+        return None
+    if not RUNNING:
+        return last[expect_stop_team[0]]
+    if all(t in last and last[t].get('returned_to') == 'home' for t in RUNNING):
+        return max((last[t] for t in RUNNING), key=lambda e: e['wall_time'])
     return None
 
 
 finished = None
 while time.time() - t0 < timeout:
     rclpy.spin_once(node, timeout_sec=0.5)
-    terminal = [t for t in tasks.values() if t.state in (GroupTask.STATE_COMPLETED, GroupTask.STATE_FAILED, GroupTask.STATE_CANCELED)]
+    # 격리를 기대한 팀의 작업은 끝나기를 기다리지 않는다(입고 도크에 남은 대기 작업은 사람이 처리할 때까지 그대로다)
+    watched = [t for t in tasks.values() if t.team_id not in expect_stop_team]
+    terminal = [t for t in watched if t.state in (GroupTask.STATE_COMPLETED, GroupTask.STATE_FAILED, GroupTask.STATE_CANCELED)]
     finished = summarize(team_finished())
     # 팀이 멈췄거나 입고 지점을 보류했으면(대기 작업이 남아 있어도) 끝이다
     if finished and finished['kind'] in ('team_stopped', 'station_hold'):
         break
     # 작업이 모두 끝났어도 모든 팀이 대기 위치로 돌아온 것이어야 끝이다(입고 도크로 돌아왔으면 다음 회차가 이어진다)
-    if len(tasks) >= expected and len(terminal) == len(tasks) and finished and finished.get('returned_to') == 'home':
+    # 격리된 팀의 입고 도크로 간 상자는 작업대가 비지 않아 등록되지 않을 수 있다: 그때는 등록된 작업 수를 따지지 않는다
+    if (len(tasks) >= expected or expect_stop_team) and len(terminal) == len(watched) and finished and finished.get('returned_to') == 'home':
         break
     finished = None
 for _ in range(6):
@@ -172,7 +187,17 @@ def pose(model):
 print(f'--- 판정 (총 {time.time() - t0:.0f}s 벽시계)')
 ok = True
 if len(tasks) < expected:
-    print(f'[결과] 등록된 작업이 {len(tasks)}개뿐이다(기대 {expected}개)'); ok = False
+    print(f'[결과] 등록된 작업이 {len(tasks)}개뿐이다(기대 {expected}개)'
+          + (' — 격리된 팀의 도크로 간 상자는 등록되지 않을 수 있다' if expect_stop_team else ''))
+    ok = ok and bool(expect_stop_team)
+# 격리를 기대한 팀: 정말 멈췄는가, 무엇 때문인가
+_last = team_finished()
+for t in expect_stop_team:
+    e = _last.get(t, {})
+    if e.get('kind') == 'team_stopped':
+        print(f'[결과] {t} 격리(기대한 대로): {e.get("reason", "")}')
+    else:
+        print(f'[결과] {t}가 멈추지 않았다(기대: 격리). 마지막 팀 사건: {e.get("kind", "없음")}'); ok = False
 if finished is None:
     print('[결과] 제한 시간 안에 끝나지 않았다'); ok = False
 elif finished['kind'] == 'team_stopped':
@@ -186,6 +211,9 @@ NAMES = {GroupTask.STATE_QUEUED: 'QUEUED', GroupTask.STATE_ASSIGNED: 'ASSIGNED',
 for task_id in sorted(tasks):
     t = tasks[task_id]
     want = expect_task.get(task_id, 'COMPLETED')
+    # 격리된 팀의 작업: 이미 끝낸 것은 위치를 보고, 진행 중이던 것은 실패로, 아직 시작하지 않은 것은 대기로 남아야 한다
+    if t.team_id in expect_stop_team and task_id not in expect_task and t.state != GroupTask.STATE_COMPLETED:
+        want = 'QUEUED' if t.state == GroupTask.STATE_QUEUED else 'FAILED'
     if NAMES.get(t.state, '?') != want:
         print(f'[결과] {task_id} ({t.object_id}): {TASK.get(t.state, "?")} {t.step} — {t.message} (기대: {want})'); ok = False
         continue
@@ -204,8 +232,13 @@ for task_id in sorted(tasks):
     print(f'[결과] {task_id} ({t.object_id}) 완료 → {t.destination_location_id}: 실제 위치 ({b[0]:.3f}, {b[1]:.3f}, {b[2]:.3f}), '
           f'그 자리에서 수평 {dxy:.3f} m — {"맞음" if there else "그 자리에 없다"}')
     ok = ok and there
+# 격리된 팀의 로봇이 쥔 통로는 그대로 남는 것이 맞다(사람이 확인할 때까지 풀지 않는다). 그 통로는 판정하지 않고 보인다
+STOPPED_ROBOTS = {r for t in expect_stop_team for r in TEAM_ROBOTS[t]}
+kept = {cid: who for cid, (state, who) in corridors.items() if who in STOPPED_ROBOTS and state != CorridorState.STATE_FREE}
+if kept:
+    print('[결과] 격리된 팀이 쥔 채 남은 통로: ' + ', '.join(f'{cid} ({who})' for cid, who in sorted(kept.items())))
 wrong = [f'{cid}={CORRIDOR.get(state, "?")}' for cid, (state, _) in sorted(corridors.items())
-         if CORRIDOR.get(state, '?') != expect_corridor.get(cid, 'FREE')]
+         if cid not in kept and CORRIDOR.get(state, '?') != expect_corridor.get(cid, 'FREE')]
 print('[결과] 통로: ' + ', '.join(f'{cid} {CORRIDOR.get(state, "?")}' for cid, (state, _) in sorted(corridors.items()))
       + (' — 판정하지 않음(로봇이 선 자리 그대로)' if any_corridor else ' — 기대한 대로' if not wrong else ' — 기대와 다름: ' + ', '.join(wrong)) + f'; 동시에 허가된 통로 수의 최대 {max_busy[0]}')
 ok = ok and (not wrong or any_corridor)
@@ -213,7 +246,7 @@ ok = ok and (not wrong or any_corridor)
 if len(TEAMS) > 1:
     per = {t: sum(1 for x in tasks.values() if x.team_id == t and x.state == GroupTask.STATE_COMPLETED) for t in TEAMS}
     print('[결과] 팀별 완료: ' + ', '.join(f'{t} {n}개' for t, n in per.items()))
-    idle = [t for t, n in per.items() if n == 0]
+    idle = [t for t, n in per.items() if n == 0 and t not in expect_stop_team]
     if idle:
         print(f'[결과] 일하지 않은 팀이 있다: {", ".join(idle)}'); ok = False
 # 통로 단일 점유(기록 기준): 한 통로가 FREE로 돌아오기 전에 다른 로봇이 그 통로를 받은 적이 있는가
@@ -300,7 +333,9 @@ for robot in FLEET:
     if p:
         away = math.hypot(p[0] - homes[robot][0], p[1] - homes[robot][1])
         note = ''
-        if came_home:
+        if robot in STOPPED_ROBOTS:
+            note = ' — 격리된 팀(선 자리 그대로)'
+        elif came_home:
             note = f' — 대기 위치에서 {away:.2f} m' + ('' if away < 0.6 else ' (대기 위치가 아니다: 도착 보고와 실제가 다르다)')
             ok = ok and away < 0.6
         print(f'[결과] {robot} 마지막 위치 ({p[0]:.2f}, {p[1]:.2f}){note}')

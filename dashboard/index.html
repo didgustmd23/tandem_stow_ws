@@ -1172,12 +1172,21 @@ function renderUI() {
     .map(([h, v, s]) => `<div class="card kpi"><h4>${h}</h4><div class="v">${v}<small>${h === "선반 재고" ? "/ " + slots : "건"}</small></div><div class="s">${s}</div></div>`).join("");
   $("#corrs").innerHTML = state.corridors.map(c => `<div class="corr${state.control ? " ctl" : ""}${c.closed ? " closed" : ""}" data-cid="${esc(c.id)}" title="${state.control ? "눌러서 가중치·폐쇄 바꾸기" : ""}"><i style="background:${c.closed ? "#d64545" : CORR_CSS[c.state] || "#999"}"></i>${esc(c.id)} <em>${esc(c.state)}${c.owner ? " · " + esc(c.owner) : ""}${corrWeightHtml(c)}</em></div>`).join("")
     || `<div class="corr"><em>통로 상태 없음(작업 관리가 떠 있지 않다)</em></div>`;
-  // 경로 카드: 진행 중인 작업들(없으면 가장 최근 작업)
-  const active = T.filter(t => ["ASSIGNED", "RUNNING", "RETRY_PENDING"].includes(t.state)), shown = active.length ? active : T.slice(-1);
-  $("#route").innerHTML = shown.length ? shown.map(t => { const k = stepIndex(t), bad = t.state === "FAILED";
-    return `<div class="hd"><span class="ico" style="background:${TEAM_CSS[t.team] || "#9aa3ad"};width:22px;height:22px;font-size:9px">${esc((t.team || "—").replace("team_", "T"))}</span>${esc(t.id)} · ${esc(t.object)}
-      ${t.state === "RETRY_PENDING" ? pill("복구 중 · " + t.message, "bad") : t.state === "FAILED" ? pill("실패", "bad") : ""}<small>${esc(t.source)} → ${esc(t.destination || "목적지 미정")}</small></div>
-      <div class="nodes" style="margin-bottom:${shown.length > 1 ? 12 : 0}px">${STEPS.map(([n, who], i) => `<div class="nd ${i < k ? "done" : i === k ? (bad ? "bad" : "cur") : ""}"><div class="dot">${i < k ? "✓" : i + 1}</div><b>${n}</b><small>${who}</small></div>`).join("")}</div>`; }).join("")
+  // 경로 카드: 팀마다 한 줄(한 회차에 실은 상자들은 함께 움직인다). 단계는 그 팀의 진행 중 작업 가운데 가장 덜 나간 것.
+  // 진행 중인 작업이 없으면 가장 최근 작업 하나
+  const active = T.filter(t => ["ASSIGNED", "RUNNING", "RETRY_PENDING"].includes(t.state));
+  const groups = [];
+  for (const t of active) { let g = groups.find(x => x.team === t.team); if (!g) groups.push(g = {team: t.team, tasks: []}); g.tasks.push(t); }
+  if (!groups.length && T.length) groups.push({team: T[T.length - 1].team, tasks: [T[T.length - 1]]});
+  const shortId = id => String(id).replace(/^task-0*/, "");
+  $("#route").innerHTML = groups.length ? groups.map(g => {
+    const k = Math.min(...g.tasks.map(stepIndex)), bad = g.tasks.some(t => t.state === "FAILED");
+    const retry = g.tasks.find(t => t.state === "RETRY_PENDING"), t0 = g.tasks[0];
+    const ids = g.tasks.length > 1 ? `작업 ${esc(g.tasks.map(t => shortId(t.id)).join(" · "))} (상자 ${g.tasks.length}개)` : `${esc(t0.id)} · ${esc(t0.object)}`;
+    const dests = [...new Set(g.tasks.map(t => (t.destination || "목적지 미정").split("/")[0]))].join(", ");
+    return `<div class="hd" title="${esc(g.tasks.map(t => `${t.id} ${t.object} → ${t.destination || "목적지 미정"}`).join("\n"))}"><span class="ico" style="background:${TEAM_CSS[g.team] || "#9aa3ad"};width:22px;height:22px;font-size:9px">${esc((g.team || "—").replace("team_", "T"))}</span>${ids}
+      ${retry ? pill("복구 중 · " + retry.message, "bad") : bad ? pill("실패", "bad") : ""}<small>${esc(t0.source)} → ${esc(dests)}</small></div>
+      <div class="nodes" style="margin-bottom:${groups.length > 1 ? 12 : 0}px">${STEPS.map(([n, who], i) => `<div class="nd ${i < k ? "done" : i === k ? (bad ? "bad" : "cur") : ""}"><div class="dot">${i < k ? "✓" : i + 1}</div><b>${n}</b><small>${who}</small></div>`).join("")}</div>`; }).join("")
     : `<div class="empty">등록된 작업이 없다. 상자가 입고되면 여기에 진행 단계가 나온다</div>`;
   renderList();
 }
