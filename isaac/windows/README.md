@@ -16,12 +16,14 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
 
    ```bash
    isaac/windows/setup.sh robot_1
+   isaac/windows/setup.sh robot_2      # 운송 로봇도 띄울 때
    ```
 
 2. Windows(cmd 또는 PowerShell): 로봇을 USD로 가져오고, 창고 장면을 짓는다. 각각 몇 분 걸린다.
 
    ```bat
    %LOCALAPPDATA%\tandem_stow_isaac\import_robot.bat robot_1
+   %LOCALAPPDATA%\tandem_stow_isaac\import_robot.bat robot_2
    %LOCALAPPDATA%\tandem_stow_isaac\build_world.bat
    ```
 
@@ -35,10 +37,17 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
 | 주행(Nav2·AMCL) | `run_robot.bat --no-odom-tf --duration 600` | `isaac/nav_isaac.sh robot_1` |
 | 조작(입고 작업대 앞 정차, 시험 상자) | `run_robot.bat --no-odom-tf --pose=-8.53,-1.6,3.1416 --box=-9.38,-1.6,0.56 --duration 300` | `isaac/manip_isaac.sh robot_1` |
 
+| 두 대(조작·운송)와 입고 장치 | `set TS_ROBOTS=robot_1 robot_2` 뒤 `run_robot.bat --no-odom-tf --feeder 6 --duration 1200` | `source isaac/isaac_env.sh && python3 isaac/inbound_isaac.py`(입고 사건·작업대 점유) |
+
+- 여러 대는 `TS_ROBOTS`(공백으로 구분)로 띄운다. 시작 자세는 `--pose=`를 로봇 순서대로 되풀이하고, 빼면 배치 파일의 home이다.
+  팔이 있는 로봇은 집게 카메라·손바닥 센서를, 적재함이 있는 로봇은 칸별 적재 광선(`sensors/load_beam_{0,1,2}/scan`)을 낸다.
+- 입고 장치: `--feeder N`이면 상자 N개를 동쪽 벽 바깥에 세워 두고, WSL의 `isaac/inbound_isaac.py`가 작업대가 빌 때마다 하나씩
+  집기 위치에 놓게 한다(컨베이어는 흉내 내지 않는다). 그 노드가 가제보 입고 장치와 같은 이름(`/inbound_scanner`)·토픽으로
+  입고 사건과 작업대 점유를 낸다.
 - 음수로 시작하는 값은 `--pose=-8.53,...`처럼 `=`로 붙인다(띄우면 옵션으로 읽혀 실패한다).
 - Isaac은 약 9 GB를 쓴다. 가제보와 함께 띄우지 않고 Isaac 둘을 겹쳐 띄우지 않는다. 실행 파일들은 `kit.exe`가 이미 있으면 멈춘다.
   끝나지 않고 남았으면 `taskkill /F /IM kit.exe`.
-- 기록은 작업 폴더의 `robot_<id>.log`(Windows 코드 페이지. WSL에서는 `iconv -f cp949 -t utf-8`), WSL 쪽은 `log/isaac_*.log`.
+- 기록은 작업 폴더의 `robot_<로봇들>.log`(예: `robot_robot_1_robot_2.log`)(Windows 코드 페이지. WSL에서는 `iconv -f cp949 -t utf-8`), WSL 쪽은 `log/isaac_*.log`.
 - 지도는 `maps/tandem_warehouse_isaac.yaml`(장면 GLB를 라이다 높이에서 자른 것, `isaac/make_map.py`). 장면을 바꿨으면
   `TS_UPDATE_SCENE=1`로 `build_world.bat`을 돌려 `worlds/`의 장면 파일을 갱신하고 지도도 다시 만든다.
 
