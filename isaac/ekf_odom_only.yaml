@@ -1,0 +1,23 @@
+# Isaac Sim 로봇용 EKF 설정(robot_localization). robots/<id>/platform/config/localization.yaml과 같되 IMU를 뺐다.
+# Isaac 쪽 로봇에는 아직 IMU를 달지 않아 바퀴 오도메트리(platform/odom)만 넣는다. 출력(platform/odom/filtered, odom → base_link
+# TF)은 실제 로봇·가제보와 같아 Nav2 설정을 그대로 쓴다. IMU를 달면 localization.yaml의 imu0 항목을 그대로 되살린다.
+/**:
+  ros__parameters:
+    odom_frame: 'odom'
+    base_link_frame: 'base_link'
+    world_frame: 'odom'
+    publish_tf: True
+    two_d_mode: True
+    use_sim_time: True
+    print_diagnostics: True
+    frequency: 50.0
+    # Isaac 오도메트리는 시계보다 한 물리 단계쯤 늦게 도착한다. 마지막 측정 시각으로 TF를 찍으면 AMCL이 현재 시각의
+    # odom → base_link를 못 찾아 초기 자세를 버렸다("extrapolation into the future"). 현재 시각까지 예측해서 낸다.
+    predict_to_current_time: True
+    # EKF는 50 Hz로 TF를 내고 Isaac 시계는 120 Hz로 흐른다. 마지막 TF가 현재 시각보다 최대 0.02초 늦어 Nav2 제어기가
+    # 목표 경로를 odom으로 바꾸지 못하고 중단했다("Unable to transform goal pose into costmap frame"). TF 시각을 조금 앞당긴다
+    transform_time_offset: 0.05
+    odom0: 'platform/odom'
+    odom0_config: [True, True, False, False, False, True, True, True, False, False, False, True, False, False, False]
+    odom0_differential: False
+    odom0_queue_size: 10
