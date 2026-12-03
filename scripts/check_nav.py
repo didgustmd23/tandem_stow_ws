@@ -15,13 +15,17 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
 
 ap = argparse.ArgumentParser()
 ap.add_argument('robot'); ap.add_argument('x', type=float); ap.add_argument('y', type=float); ap.add_argument('yaw', type=float)
 ap.add_argument('--init', type=float, nargs=3)
+ap.add_argument('--init-truth', action='store_true',
+                help='시뮬레이터의 실제 자세로 AMCL을 초기화한다(앞 시험이 끝난 자리에서 이어서 시험할 때)')
 ap.add_argument('--timeout', type=float, default=180.0)
+ap.add_argument('--truth-topic', default='',
+                help='실제 자세를 가제보 대신 이 PoseStamped 토픽에서 읽는다(Isaac: sim/ground_truth_pose)')
 args = ap.parse_args()
 
 
@@ -33,20 +37,47 @@ def yaw_of(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
 
+TRUTH = {}
+
+
 def truth(robot):
-    """가제보의 실제 자세 (x, y, yaw)."""
-    out = subprocess.run(['gz', 'model', '-m', f'{robot}/robot', '-p'], capture_output=True, text=True, timeout=10).stdout
+    """시뮬레이터의 실제 자세 (x, y, yaw). --truth-topic이 있으면 그 토픽, 없으면 가제보."""
+    if args.truth_topic:
+        end = time.time() + 5
+        while 'p' not in TRUTH and time.time() < end:
+            rclpy.spin_once(n, timeout_sec=0.1)
+        p = TRUTH['p']
+        return p.position.x, p.position.y, yaw_of(p.orientation)
+    out =subprocess.run(['gz', 'model', '-m', f'{robot}/robot', '-p'], capture_output=True, text=True, timeout=10).stdout
     rows = [l.strip().strip('[]').split() for l in out.splitlines() if l.strip().startswith('[')]
     return float(rows[0][0]), float(rows[0][1]), float(rows[1][2])
 
 
 rclpy.init()
-n = Node('check_nav', namespace=args.robot)
+# Clearpath 로봇은 TF를 /<로봇>/tf로 낸다. 이 노드의 TF 수신만 그쪽으로 돌린다
+n = Node('check_nav', namespace=args.robot,
+         cli_args=['--ros-args', '-r', f'/tf:=/{args.robot}/tf', '-r', f'/tf_static:=/{args.robot}/tf_static'])
 n.set_parameters([rclpy.parameter.Parameter('use_sim_time', value=True)])
+from tf2_ros import Buffer, TransformListener  # noqa: E402
+
+tf_buf = Buffer()
+TransformListener(tf_buf, n, spin_thread=False)
+
+
+def tf_pose():
+    """Nav2가 실제로 쓰는 위치: TF map → base_link(AMCL 보정 + EKF 오도메트리). amcl_pose는 AMCL이 갱신할 때만
+    (0.25 m·0.2 rad 움직일 때마다) 나와 그 사이 움직임이 빠진다."""
+    try:
+        t = tf_buf.lookup_transform('map', 'base_link', rclpy.time.Time()).transform
+        return t.translation.x, t.translation.y, yaw_of(t.rotation)
+    except Exception:  # noqa: BLE001
+        return None
 est = {}
 qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 n.create_subscription(PoseWithCovarianceStamped, 'amcl_pose', lambda m: est.update(p=m.pose.pose, c=m.pose.covariance), qos)
 init_pub = n.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
+if args.truth_topic:
+    n.create_subscription(PoseStamped, args.truth_topic, lambda m: TRUTH.update(p=m.pose), 10)
 nav = ActionClient(n, NavigateToPose, 'navigate_to_pose')
 
 
@@ -62,13 +93,18 @@ def report(tag):
         print(f'[{tag}] 실제 ({tx:.2f}, {ty:.2f}, {tyaw:.2f}), 추정 없음')
         return None
     p = est['p']
-    err = math.hypot(p.position.x - tx, p.position.y - ty)
-    dyaw = abs(math.atan2(math.sin(yaw_of(p.orientation) - tyaw), math.cos(yaw_of(p.orientation) - tyaw)))
-    print(f'[{tag}] 실제 ({tx:.2f}, {ty:.2f}, {tyaw:.2f}), 추정 ({p.position.x:.2f}, {p.position.y:.2f}, '
-          f'{yaw_of(p.orientation):.2f}), 위치 오차 {err:.3f} m, 방향 오차 {dyaw:.3f} rad')
+    ex, ey, eyaw = tf_pose() or (p.position.x, p.position.y, yaw_of(p.orientation))
+    err = math.hypot(ex - tx, ey - ty)
+    dyaw = abs(math.atan2(math.sin(eyaw - tyaw), math.cos(eyaw - tyaw)))
+    aerr = math.hypot(p.position.x - tx, p.position.y - ty)
+    print(f'[{tag}] 실제 ({tx:.2f}, {ty:.2f}, {tyaw:.2f}), 추정 ({ex:.2f}, {ey:.2f}, {eyaw:.2f}), '
+          f'위치 오차 {err:.3f} m, 방향 오차 {dyaw:.3f} rad (amcl_pose 기준 {aerr:.3f} m)')
     return err
 
 
+if args.init_truth:
+    args.init = list(truth(args.robot))
+    print(f'[초기화] 실제 자세 ({args.init[0]:.2f}, {args.init[1]:.2f}, {args.init[2]:.2f})로 넣음')
 if args.init:
     m = PoseWithCovarianceStamped()
     m.header.frame_id = 'map'

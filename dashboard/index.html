@@ -200,6 +200,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 <!-- 실제 메시 스킨(Collada·STL)과 디지털 트윈 테마의 환경광. 못 받으면 그 기능만 빠진다 -->
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/ColladaLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
 <script>
 "use strict";
@@ -236,13 +237,28 @@ function box(w, h, d, color, x, y, z, parent) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({color}));
   m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; (parent || scene).add(m); return m;
 }
-function buildWarehouse(data) {
+// 창고의 실제 메시·재질(/api/scene.glb, Isaac 월드에서 내보낸 것). 없거나 로더가 없으면 null이고 상자로 그린다
+async function loadSceneMesh() {
+  if (!THREE.GLTFLoader) return null;
+  try {
+    const r = await fetch("/api/scene.glb", {cache: "no-store"});
+    if (!r.ok) return null;
+    const buf = await r.arrayBuffer();
+    return await new Promise((res, rej) => new THREE.GLTFLoader().parse(buf, "", g => res(g.scene), rej));
+  } catch (e) { console.warn("메시 장면을 읽지 못해 상자로 그린다", e); return null; }
+}
+function buildWarehouse(data, meshScene) {
+  // 메시 장면이 있으면 그것을 그린다(glTF는 Y 위·−Y 북이라 화면 좌표와 같다). 상자 데이터는 도면 테마의 윤곽선에만 쓴다
+  if (meshScene) {
+    meshScene.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; whMesh.push(o); } });
+    scene.add(meshScene);
+  }
   // 가제보와 같은 상자들을 색별로 한 번에 그린다
   const unit = new THREE.BoxGeometry(1, 1, 1), m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
   // 두께 2 cm 미만의 바닥 표시(작업 구역·통로·정차 칸)는 "바닥 칠"로 따로 그린다: 그림자를 드리우지 않고,
   // 바닥보다 앞에 그려(polygonOffset) 겹침 무늬를 없애고, 반투명 테마에서도 상자처럼 보이지 않게 한다
   const FLAT = .02;
-  for (const g of data.groups) {
+  for (const g of meshScene ? [] : data.groups) {
     for (const [boxes, flat] of [[g.boxes.filter(b => b[2] >= FLAT), false], [g.boxes.filter(b => b[2] < FLAT), true]]) {
       if (!boxes.length) continue;
       const inst = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial(), boxes.length);
@@ -360,7 +376,7 @@ function poseArm(a, f) {
 // 테마: dashboard/themes/<이름>.json (ui: 화면 색 변수, scene: 배경·안개·조명·그림자·톤 매핑·환경광, materials: 창고 재질)
 // 스킨: simple(지금의 단순 도형) · mesh(robot_description의 메시를 TF 자세대로) · xray(반투명 메시 + 링크 축)
 let hemi = null, sun = null, envTex = null, whWire = null, themeName = "light", skin = "simple", glow = false;
-const whParts = [], themes = {};
+const whParts = [], whMesh = [], themes = {};
 const SKINS = {simple: "단순", mesh: "실제 메시", xray: "엑스레이"};
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { /* 저장 못 해도 된다 */ } return null; };
 function themedMaterial(color, opacity, m, srgb, flat) {
@@ -396,6 +412,10 @@ function applyTheme(name) {
   for (const p of whParts) {
     p.inst.material.dispose(); p.inst.material = themedMaterial(p.color, p.opacity, m, !!s.toneMapping, p.flat);
     p.inst.castShadow = !!s.shadows && p.opacity >= 1 && !p.flat;
+  }
+  for (const o of whMesh) {               // 메시 장면: 재질은 Isaac 것을 그대로 두고 그림자만 테마를 따른다
+    o.castShadow = !!s.shadows && !(o.material && o.material.transparent);
+    o.visible = !m.wire;                   // 도면(윤곽선) 테마에서는 상자 윤곽선만 보인다
   }
   if (whWire) { whWire.visible = !!m.wire; if (m.wire) { whWire.material.color.set(m.wire); whWire.material.opacity = m.wireOpacity ?? .55; } }
   glow = !!m.glow;
@@ -1310,8 +1330,9 @@ async function start() {
   (function frame(now) { const dt = Math.min(.05, (now - last) / 1000); last = now; draw(dt); requestAnimationFrame(frame); })(last);
   setInterval(renderUI, 250);       // 카드·목록은 그리기 주기와 따로 갱신한다(창이 가려져 그리기가 멈춰도 값은 최신으로)
   try {
-    const [sceneData, layoutData] = await Promise.all([fetch("/api/scene").then(r => r.json()), fetch("/api/layout").then(r => r.json())]);
-    buildWarehouse(sceneData); layout = layoutData; buildDynamic();
+    const [sceneData, layoutData, meshScene] = await Promise.all([fetch("/api/scene").then(r => r.json()),
+                                                                  fetch("/api/layout").then(r => r.json()), loadSceneMesh()]);
+    buildWarehouse(sceneData, meshScene); layout = layoutData; buildDynamic();
     await initLook();
     initOverlays();
     initCameras();

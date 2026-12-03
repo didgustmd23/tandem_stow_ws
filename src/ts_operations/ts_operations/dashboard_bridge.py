@@ -15,7 +15,10 @@
   GET /mesh/<패키지>/<경로>  메시·텍스처 파일. 모델이 참조하는 패키지의 share 디렉터리 안에 있는 메시·이미지 파일만 내준다
   GET /themes/<이름>.json, /api/themes  관제 화면 테마(dashboard/themes)
   GET /api/layout  현장 배치(JSON): 통로, 도크, 선반 자리 등(worlds/<world>.layout.yaml)
-  GET /api/scene   창고 형상(JSON): 가제보에 보이는 상자 전부(worlds/<world>.scene.json)
+  GET /api/scene   창고 형상(JSON): 가제보에 보이는 상자 전부(worlds/<world>.scene.json).
+                   매개변수 scene:=isaac이면 Isaac Sim 창고의 상자들(worlds/<world>.isaac_scene.json)
+  GET /api/scene.glb  창고의 실제 메시·재질(GLB, 위 JSON 옆의 같은 이름 .glb). 없으면 404이고 화면은 상자로 그린다.
+                   Isaac 장면은 isaac/build_warehouse.py --glb-out으로 만든다
 화면에서 바꿀 수 있는 것은 통로 가중치(폐쇄 포함) 하나다:
   POST /api/corridor_weight  {"corridor_id", "weight", "reason"} → 작업 관리의 /fleet/corridors/set_weight로 넘긴다.
   이 PC(localhost)에서 온 요청만 받고, 사유가 없으면 받지 않는다. 로그인은 없다(혼자 쓰는 개발용, 매개변수 control:=false로 끈다).
@@ -113,7 +116,11 @@ class DashboardBridge(Node):
         self.web_dir = self.declare_parameter('web_dir', os.path.join(workspace, 'dashboard')).value
         self.ledger_path = self.declare_parameter('ledger', os.path.join(workspace, 'log', 'ops_ledger.jsonl')).value
         self.layout = yaml.safe_load(open(os.path.join(workspace, 'worlds', world + '.layout.yaml')))
-        self.scene_path = os.path.join(workspace, 'worlds', world + '.scene.json')
+        # 창고 형상 파일. 기본은 가제보 월드의 상자들. Isaac Sim 창고로 돌릴 때는 isaac/build_warehouse.py가 내보낸
+        # <world>.isaac_scene.json을 준다(scene:=isaac). 파일 이름이나 경로를 그대로 줄 수도 있다
+        scene = self.declare_parameter('scene', '').value
+        name = {'': world + '.scene.json', 'gazebo': world + '.scene.json', 'isaac': world + '.isaac_scene.json'}.get(scene, scene)
+        self.scene_path = name if os.path.isabs(name) else os.path.join(workspace, 'worlds', name)
         self.lock = threading.Lock()
         self.tasks, self.corridors = [], []
         self.robots = {}                       # 로봇 -> dict(team, role, home, amcl, odom_at_amcl, odom)
@@ -829,6 +836,11 @@ class DashboardBridge(Node):
                         return self.send(json.dumps(bridge.layout, ensure_ascii=False).encode(), 'application/json; charset=utf-8')
                     if path == '/api/scene':
                         return self.send(open(bridge.scene_path, 'rb').read(), 'application/json')
+                    if path == '/api/scene.glb':
+                        glb = bridge.scene_path[:-len('.json')] + '.glb' if bridge.scene_path.endswith('.json') else ''
+                        if glb and os.path.isfile(glb):
+                            return self.send(open(glb, 'rb').read(), 'model/gltf-binary')
+                        return self.send(b'no mesh scene', 'text/plain', 404)
                     if path in ('/', '/index.html'):
                         return self.send(open(os.path.join(bridge.web_dir, 'index.html'), 'rb').read(), 'text/html; charset=utf-8')
                     self.send(b'not found', 'text/plain', 404)

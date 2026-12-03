@@ -32,6 +32,7 @@ C = dict(floor='0.93 0.93 0.92', wall='0.97 0.97 0.96', curb='0.82 0.84 0.86', t
 models = {}     # 모델 이름 -> [(종류, 크기, 중심, 색)]
 occupied = []   # 지도용: (xmin, xmax, ymin, ymax)
 visuals = {}    # 색 -> [(크기, 중심)]. 보이는 상자는 전부 메시 파일 하나로 합친다.
+rack_specs = []  # 팔레트 랙 배치(Isaac 창고 생성기가 같은 자리에 실감 나는 랙을 다시 짓는다)
 
 
 def box(model, size, pos, color, collide=True, visual=True):
@@ -58,6 +59,8 @@ def rack(model, cx, cy, length, levels, along_y=False, fill=0.85):
     맨 아래 단은 빈틈없이 채워 라이다가 랙 면을 벽처럼 보게 한다."""
     depth, lh = 0.9, 0.78
     height = levels * lh + 0.12
+    rack_specs.append(dict(model=model, center=[cx, cy], length=length, depth=depth, levels=levels,
+                           along_y=along_y, height=round(height, 3)))
 
     def put(size, local, color, collide=False, visual=True):
         (sx, sy, sz), (lx, ly, lz) = size, local
@@ -354,6 +357,19 @@ with open(os.path.join(WS, 'worlds', NAME + '.scene.json'), 'w') as f:
     json.dump({'groups': [{'color': [float(v) for v in key.split()[:3]], 'opacity': float(key.split()[3]),
                            'boxes': [[round(v, 4) for v in (*size, *pos)] for size, pos in boxes]}
                           for key, boxes in visuals.items()]}, f, separators=(',', ':'))
+
+# ── 부품 목록: Isaac 창고 생성기(isaac/build_warehouse.py)가 같은 좌표·충돌 형상으로 장면을 짓는다 ──
+# 모델별 상자(크기, 중심, 색, 충돌 여부)와 랙 배치를 낸다. 건물 테두리도 함께 둔다.
+with open(os.path.join(WS, 'worlds', NAME + '.parts.json'), 'w') as f:
+    json.dump({'bounds': {'x': [XW, XE], 'y': [YS, YN]}, 'table_z': TABLE_Z, 'lidar_z': LIDAR_Z,
+               'docks': {t['dock']: {'y': t['y'], 'team': n, 'color': [float(v) for v in t['color'].split()]}
+                         for n, t in TEAMS.items()},
+               'slots': SLOTS, 'rack_x': RACK_X, 'feed_x': FEED_X, 'corridors': CORRIDORS,
+               'racks': rack_specs,
+               'models': {m: [{'size': [round(v, 4) for v in s], 'pos': [round(v, 4) for v in p],
+                               'color': [float(v) for v in c.split()], 'collide': col, 'visual': vis}
+                              for s, p, c, col, vis in items] for m, items in models.items()}},
+              f, separators=(',', ':'))
 
 # ── 임시 지도: 라이다 높이에서 충돌 상자의 단면을 그린다 ───────────────
 RES, MARGIN = 0.05, 0.5
