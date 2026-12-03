@@ -30,6 +30,8 @@
 //   - 작업대·적재함을 MoveIt 계획 장면에 넣지 않았다. 자유 이동 구간은 물체 위 approach_height에서만 한다.
 //   - 보유 판정은 손바닥 앞에 물체가 있는지만 본다. 비뚤게 물린 것이나 다른 물체를 문 것은 구분하지 못한다.
 
+#include <deque>
+#include <limits>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1061,10 +1063,12 @@ private:
     // 그래서 팔 받침에서 본 방향이 현재 공구 위치에서 목표까지 얼마나 도는지 구해 첫 관절에 더한다.
     // (현재 관절값 그대로 출발하면 90도쯤 떨어진 목표에서 수치 풀이가 자주 실패했다.)
     const auto & base = current->getGlobalLinkTransform(group->getLinkModelNames().front()).translation();
-    const auto & tool = current->getGlobalLinkTransform(ee_link_).translation();
-    const double turn = std::remainder(
-      std::atan2(target.position.y - base.y(), target.position.x - base.x()) -
-      std::atan2(tool.y() - base.y(), tool.x() - base.x()), 2.0 * M_PI);
+    const double target_azimuth = std::atan2(target.position.y - base.y(), target.position.x - base.x());
+    const auto tool_azimuth = [&](const moveit::core::RobotState & st) {
+        const auto & t = st.getGlobalLinkTransform(ee_link_).translation();
+        return std::atan2(t.y() - base.y(), t.x() - base.x());
+      };
+    const double turn = std::remainder(target_azimuth - tool_azimuth(*current), 2.0 * M_PI);
     // 손목 끝 관절의 출발값: 어깨가 turn만큼 돌면 공구도 같이 돈다. 목표의 공구 방향이 지금과 spin만큼 다르다면
     // 손목 끝 관절이 그 차이(spin - turn)를 메워야 한다. 관절의 회전 방향 부호는 자세에 따라 달라 양쪽을 다 넣는다.
     const auto & tool_rotation = current->getGlobalLinkTransform(ee_link_).rotation();
@@ -1074,18 +1078,57 @@ private:
     const double spin = std::remainder(
       std::atan2(target_x.y(), target_x.x()) - std::atan2(tool_rotation(1, 0), tool_rotation(0, 0)), 2.0 * M_PI);
     const double wrist = std::remainder(spin - turn, 2.0 * M_PI);
-    double best_move = 3.0;                     // 어느 관절이든 이보다 많이 도는 해는 쓰지 않는다(rad)
-    for (int k = 0; k < 8 && best_move > 2.0; ++k) {
-      moveit::core::RobotState trial(*current);
-      if (k < 6) {                              // 마지막 두 번은 현재 관절값 그대로 출발
-        std::vector<double> seed = now;
-        seed.front() += turn;
-        seed.back() += (k % 3 == 0 ? -wrist : k % 3 == 1 ? wrist : 0.0);
-        trial.setJointGroupPositions(group, seed);
+    std::vector<std::vector<double>> seeds;
+    for (int k = 0; k < 6; ++k) {
+      std::vector<double> seed = now;
+      seed.front() += turn;
+      seed.back() += (k % 3 == 0 ? -wrist : k % 3 == 1 ? wrist : 0.0);
+      seeds.push_back(seed);
+    }
+    seeds.push_back(now);
+    // 추가 출발값(2026-12-03): 놓기 전 용기 관측 자세처럼 집은 자리에서 옆으로 크게 도는 목표는 위 출발값으로
+    // 3 rad 안의 해를 못 찾을 때가 있었고, 그러면 자세 목표를 무작위 계획기에 넘겨 팔이 크게 돌거나 몸에 부딪히는
+    // 경로가 나왔다(Isaac 운송에서 계획 실패 9회, 그 동작 중 상자가 빠짐). 지난번에 같은 쪽으로 성공한 관절 해와,
+    // 접은 자세를 목표 방향으로 돌린 관절값에서도 풀어 본다
+    for (const auto & q : last_targets_) {
+      if (q.size() == now.size()) {
+        seeds.push_back(q);
       }
+    }
+    const auto stow = arm_->getNamedTargetValues(stow_state_);
+    if (!stow.empty()) {
+      std::vector<double> seed = now;
+      const auto & names = group->getVariableNames();
+      bool complete = names.size() == seed.size();
+      for (size_t i = 0; complete && i < names.size(); ++i) {
+        const auto it = stow.find(names[i]);
+        complete = it != stow.end();
+        if (complete) {
+          seed[i] = it->second;
+        }
+      }
+      if (complete) {
+        moveit::core::RobotState folded(*current);
+        folded.setJointGroupPositions(group, seed);
+        folded.update();
+        seed.front() += std::remainder(target_azimuth - tool_azimuth(folded), 2.0 * M_PI);
+        seeds.push_back(seed);
+      }
+    }
+    // 어느 관절이든 kNearMove(rad)보다 많이 도는 해는 되도록 쓰지 않는다. 그런 해밖에 없어도 버리지 않고
+    // 가장 덜 움직이는 관절 해를 쓴다: 목표 관절값이 정해져 있어 무작위 자세 목표보다 동작을 예측할 수 있다
+    double best_move = std::numeric_limits<double>::infinity();
+    int solved = 0;
+    for (const auto & seed : seeds) {
+      if (best_move < 2.0) {
+        break;
+      }
+      moveit::core::RobotState trial(*current);
+      trial.setJointGroupPositions(group, seed);
       if (!trial.setFromIK(group, target, ee_link_, 0.1)) {
         continue;
       }
+      ++solved;
       std::vector<double> q;
       trial.copyJointGroupPositions(group, q);
       double move = 0.0;
@@ -1097,18 +1140,42 @@ private:
         best = q;
       }
     }
-    return !best.empty() && arm_->setJointValueTarget(best);
+    if (best.empty()) {
+      RCLCPP_WARN(log_, "역기구학 해 없음: 출발값 %zu개 모두 실패", seeds.size());
+      return false;
+    }
+    if (best_move > kNearMove) {
+      RCLCPP_WARN(log_, "가까운 역기구학 해가 없어 가장 덜 움직이는 해를 쓴다: 최대 관절 이동 %.2f rad(풀린 출발값 %d/%zu)",
+        best_move, solved, seeds.size());
+    }
+    if (!arm_->setJointValueTarget(best)) {
+      return false;
+    }
+    pending_target_ = best;
+    return true;
   }
 
   bool moveTo(const geometry_msgs::msg::Pose & target)
   {
+    pending_target_.clear();
     if (!setNearestJointTarget(target)) {
-      RCLCPP_WARN(log_, "가까운 역기구학 해를 찾지 못해 자세 목표를 계획기에 그대로 넘긴다");
-      arm_->setPoseTarget(target, ee_link_);
+      // 해가 하나도 없으면 접은 자세(알려진 관절 자세)로 간 뒤 그 자리에서 다시 푼다. 그래도 없을 때만 자세 목표를
+      // 계획기에 그대로 넘긴다(무작위 계획기로 가면 경로가 크게 돌 수 있다)
+      RCLCPP_WARN(log_, "역기구학 해를 찾지 못해 접은 자세를 거쳐 다시 푼다");
+      if (!moveToNamed(stow_state_) || !setNearestJointTarget(target)) {
+        RCLCPP_WARN(log_, "그래도 해를 찾지 못해 자세 목표를 계획기에 그대로 넘긴다");
+        arm_->setPoseTarget(target, ee_link_);
+      }
     }
     if (!planAndExecute()) {
       RCLCPP_ERROR(log_, "이동 실패 (%.3f, %.3f, %.3f)", target.position.x, target.position.y, target.position.z);
       return false;
+    }
+    if (!pending_target_.empty()) {                 // 성공한 관절 해를 다음 풀이의 출발값으로 기억한다(최근 몇 개)
+      last_targets_.push_front(pending_target_);
+      if (last_targets_.size() > 4) {
+        last_targets_.pop_back();
+      }
     }
     return true;
   }
@@ -1378,6 +1445,9 @@ private:
   std::atomic<bool> busy_{false};
   std::thread worker_;
   std::string group_, ee_link_, base_frame_, stow_state_, gripper_action_;
+  std::deque<std::vector<double>> last_targets_;   // 최근 성공한 공구 자세 이동의 관절 해(역기구학 출발값)
+  std::vector<double> pending_target_;             // 지금 계획 중인 관절 해
+  static constexpr double kNearMove = 3.0;         // 가까운 해로 보는 관절 이동 상한(rad)
   double observe_height_{0.55}, detection_timeout_{15.0}, observe_dwell_{2.5}, reobserve_move_offset_{0.10};
   double reobserve_height_tolerance_{0.15};
   double grasp_yaw_{M_PI}, tcp_offset_{0.2}, approach_height_{0.12}, align_min_yaw_{0.087};
