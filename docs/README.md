@@ -9,6 +9,7 @@
 | [lease.md](lease.md) | 실행 lease와 중복 실행 막기(설계 5단계 둘째 항목), 조작 중 lease 철회 시험 |
 | [supervisor.md](supervisor.md) | 프로세스 감독(설계 5-B): 공용 감독기, 시험 하네스, 재시작 원장, E-20 결과, 한계 |
 | [fleet.md](fleet.md) | Fleet과 역할별 예비 재배정(설계 5-C): 4대 구성, 재배정 조건, 1·2·4대 부하(P2), 4대 운영(P3), E-33 결과, 프로세스 합치기, 두 팀 동시 운영(P6), 한계 |
+| [gazebo_speed.md](gazebo_speed.md) | 가제보·ROS 2 다수 로봇 시뮬레이션 속도 조정의 근거: MPPI 설정, 카메라 lazy 중계, 라이다 주기, 다른 프로젝트 방식, 옮길 때의 조건과 출처 |
 | [time.md](time.md) | 시간 유효성(설계 6·7.6절, E-16): sim time 정지·역행·RTF 이탈 감시와 재동기화 |
 | [reobserve.md](reobserve.md) | 재관측 이동(설계 9.7절, E-21): 상자가 예상 지점에서 벗어났을 때 다시 정차해 집기 |
 | [auth-design.md](auth-design.md) | 발신자 인증 설계: 위협, 단계별 대책, 0단계 수정 결과 |
