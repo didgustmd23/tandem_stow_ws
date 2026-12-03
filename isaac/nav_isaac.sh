@@ -4,38 +4,14 @@
 # 가제보 대신 Isaac이 차체·센서를 맡을 뿐, 그 위는 가제보·실제 로봇과 같은 노드와 설정이다.
 # 사용: isaac/nav_isaac.sh [robot_id=robot_1] [지도 yaml]
 #
-# 통신: Isaac은 Windows에서, 이 스크립트는 WSL에서 돈다. WSL은 NAT라 멀티캐스트 탐색이 안 되므로 Cyclone DDS의 상대 주소
-# (Windows 쪽 = WSL의 기본 게이트웨이)를 적은 설정을 그때그때 만든다. 도메인은 가제보 실행(77)과 섞이지 않게 78을 쓴다.
-# Windows 쪽 설정에도 WSL 주소(ip -4 addr show eth0)를 상대 주소로 적어야 한다. WSL 주소는 재시작마다 바뀔 수 있다.
+# 통신: Isaac은 Windows에서, 이 스크립트는 WSL에서 돈다. 통신 설정은 isaac/isaac_env.sh(도메인 78, Cyclone 상대 주소)
 ROBOT=${1:-robot_1}
 # 지도는 Isaac 장면을 라이다 높이에서 잘라 만든 것(isaac/make_map.py)을 쓴다. 가제보 SLAM 지도에는 Isaac에만 있는
 # 소품이 없어 AMCL이 1 m 넘게 어긋났다. 없으면 nav.sh 기본(가제보 SLAM 지도)
 MAP=${2:-}
 ISAAC_MAP="$(cd "$(dirname "$0")/.." && pwd)/maps/tandem_warehouse_isaac.yaml"
 [ -z "$MAP" ] && [ -f "$ISAAC_MAP" ] && MAP=$ISAAC_MAP
-export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-78}
-GW=$(ip route | awk '/^default/ {print $3; exit}')
-ME=$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1)   # WSL 안의 프로세스끼리도 서로 찾게 자기 주소도 적는다
-CFG=/tmp/ts_isaac_cyclone_$USER.xml
-cat > "$CFG" <<EOF
-<?xml version="1.0" encoding="UTF-8" ?>
-<CycloneDDS xmlns="https://cdds.io/config">
-  <Domain id="any">
-    <General>
-      <Interfaces><NetworkInterface name="eth0"/></Interfaces>
-      <AllowMulticast>false</AllowMulticast>
-    </General>
-    <Discovery>
-      <ParticipantIndex>auto</ParticipantIndex>
-      <MaxAutoParticipantIndex>40</MaxAutoParticipantIndex>
-      <Peers><Peer address="$GW"/><Peer address="$ME"/></Peers>
-    </Discovery>
-  </Domain>
-</CycloneDDS>
-EOF
-export CYCLONEDDS_URI=file://$CFG
-source "$(dirname "$0")/../scripts/env.sh"
-echo "[nav_isaac] 도메인 $ROS_DOMAIN_ID, Windows 상대 $GW, WSL $ME"
+source "$(dirname "$0")/isaac_env.sh"
 
 PIDS=()
 cleanup() { trap - INT TERM EXIT; for p in "${PIDS[@]}"; do kill -INT "$p" 2>/dev/null; done; sleep 3

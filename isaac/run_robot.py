@@ -41,6 +41,20 @@ ap.add_argument('--contact-log', action='store_true', help='진단용: 링크별
 ap.add_argument('--max-depen', type=float, default=1.0, help='링크 침투 해소 속도 상한(m/s), 0이면 PhysX 기본값')
 ap.add_argument('--stop-on-sink', action='store_true',
                 help='진단용: 차체 높이가 5 cm 아래로 내려앉으면 그 순간 멈춘다(--render와 함께 쓰면 그 모습을 찍는다)')
+# 집게 링크는 10~30 g, 관성 5e-7 kg·m² 수준이라 구동이 강하면 첫 닫기에서 물리가 발산했다(강성 50 N·m/도, 2026-12-03).
+# 강성은 낮게 두고, 무는 힘은 "목표를 물체 너머로 주고 토크 상한으로 누르는" 방식으로 정한다
+ap.add_argument('--grip-stiffness', type=float, default=0.1, help='집게 관절 위치 구동 강성(N·m/도)')
+ap.add_argument('--grip-torque', type=float, default=2.0, help='집게 관절 구동 최대 토크(N·m). 무는 힘을 정한다')
+ap.add_argument('--grip-mode', choices=('mimic', 'drive'), default='mimic',
+                help='mimic: finger_joint만 구동하고 나머지는 USD의 mimic(NewtonMimicAPI, PhysX가 따른다)에 맡김(기본). '
+                     'drive: 여섯 관절을 각자 구동(mimic과 다퉈 열 때 발산했다)')
+ap.add_argument('--grip-test', action='store_true',
+                help='진단용: WSL 없이 5초에 집게를 0.6까지 닫고 10초에 연다(관절 값을 기록한다)')
+ap.add_argument('--render-close', action='store_true', help='렌더 시점을 집게 가까이로')
+ap.add_argument('--box', default='',
+                help='상자 하나를 놓는다: "x,y,z"(월드 = 지도 좌표, 상자 중심). 한 변 0.10 m, 0.3 kg(가제보 입고 상자와 같다)')
+ap.add_argument('--camera-skip', type=int, default=11,
+                help='집게 카메라를 이 프레임 수만큼 건너뛰고 낸다(약 60 Hz 렌더 → 11이면 약 5 Hz, 가제보 update_rate 5)')
 ap.add_argument('--no-odom-tf', action='store_true',
                 help='odom → base_link TF를 내지 않는다(실제 로봇처럼 WSL의 EKF가 낸다. Nav2와 함께 쓸 때)')
 args = ap.parse_args()
@@ -160,6 +174,14 @@ pa.CreateSleepThresholdAttr(0.0)
 pa.CreateStabilizationThresholdAttr(0.0)
 ARM_J = ('shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint', 'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint')
 ARM_TORQUE = (150.0, 150.0, 150.0, 28.0, 28.0, 28.0)   # UR5e 관절 최대 토크(N·m, 크기 0~2 관절 / 3~5 관절)
+# 2F-140 집게: URDF는 finger_joint 하나를 나머지 다섯 관절이 따라가는(mimic) 열린 사슬이다. 가져온 USD에는 mimic이
+# NewtonMimicAPI로 들어가고, 이 Isaac의 PhysX는 그것을 따른다(PhysxMimicJointAPI 문서에 "폐기, NewtonMimicAPI를 쓸 것").
+# 그래서 finger_joint만 구동한다. 아래 배율은 --grip-mode drive(여섯 관절 각자 구동, 진단용)에만 쓴다
+GRIP_MIMIC = {'arm_0_gripper_finger_joint': 1.0,
+              'arm_0_gripper_left_inner_knuckle_joint': -1.0, 'arm_0_gripper_left_inner_finger_joint': 1.0,
+              'arm_0_gripper_right_outer_knuckle_joint': -1.0, 'arm_0_gripper_right_inner_knuckle_joint': -1.0,
+              'arm_0_gripper_right_inner_finger_joint': 1.0}
+GRIP_MAX = 0.7                                         # finger_joint 상한(rad, URDF)
 # 충돌 안정화: 로봇이 랙에 닿으면 팔 관절부터 값이 무한대로 튀어 시뮬레이션이 멈췄다(2026-12-03 두 번). 원인은
 # (1) 팔 구동에 토크 한계가 없어 충돌로 밀린 관절을 무한한 힘으로 되돌리려 했고, (2) 겹친 충돌체를 떼어 내는 속도에
 # 상한이 없었다. 실제 UR5e 토크 한계를 주고, 링크마다 침투 해소 속도를 1 m/s로 묶는다
@@ -174,9 +196,13 @@ for name, p in prims.items():
     if not p.IsA(UsdPhysics.RevoluteJoint):
         continue
     j = UsdPhysics.RevoluteJoint(p)
-    if 'gripper' in name:                                   # 집게는 우선 열린 채로 잠근다(주행 시험 단계)
-        j.GetLowerLimitAttr().Set(0.0)
-        j.GetUpperLimitAttr().Set(0.0)
+    if name in GRIP_MIMIC:                                  # 집게: 열린 자세(0)에서 시작
+        d = UsdPhysics.DriveAPI.Apply(p, 'angular')
+        driven = args.grip_mode == 'drive' or name == 'arm_0_gripper_finger_joint'
+        d.CreateStiffnessAttr().Set(args.grip_stiffness if driven else 0.0)
+        d.CreateDampingAttr().Set(args.grip_stiffness * 0.1 if driven else 0.0)
+        d.CreateMaxForceAttr().Set(args.grip_torque if driven else 0.0)
+        d.CreateTargetPositionAttr().Set(0.0)
     elif name.startswith('arm_0_') and name[6:] in ARM_J:   # 팔: 접은 자세에서 시작하고 강하게 붙잡는다(값은 도 단위)
         q = math.degrees(STOW[ARM_J.index(name[6:])])
         d = UsdPhysics.DriveAPI.Apply(p, 'angular')
@@ -188,6 +214,23 @@ for name, p in prims.items():
         st = p.GetAttribute('state:angular:physics:position')
         if st:
             st.Set(q)
+# 집게 접촉 안정화: 빈 집게가 작업대에 닿자 집게 관절이 튀며 물리가 발산했다(2026-12-03). 링크가 10~30 g, 관성 5e-7 kg·m²
+# 수준으로 가볍고 mimic 구속까지 걸려 접촉 충격에 약하다. 물체에 닿는 손가락 끝(inner_finger, 패드 포함)만 충돌체를 남기고
+# 너클(바깥·안쪽)은 충돌을 끈다. 집게 링크 관성은 10배로 키운다(질량은 그대로). 시뮬레이션 안정용 근사다
+GRIP_TOUCH = ('arm_0_gripper_left_inner_finger', 'arm_0_gripper_right_inner_finger')
+for p in Usd.PrimRange(rp):
+    if not p.HasAPI(UsdPhysics.CollisionAPI):
+        continue
+    body = p
+    while body and not body.HasAPI(UsdPhysics.RigidBodyAPI):
+        body = body.GetParent()
+    if body and 'gripper' in body.GetName() and 'knuckle' in body.GetName():
+        UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr().Set(False)
+for p in Usd.PrimRange(rp):
+    if p.HasAPI(UsdPhysics.RigidBodyAPI) and 'gripper' in p.GetName() and p.HasAPI(UsdPhysics.MassAPI):
+        ia = UsdPhysics.MassAPI(p).GetDiagonalInertiaAttr()
+        if ia and ia.Get() is not None:
+            ia.Set(Gf.Vec3f(*[v * 10.0 for v in ia.Get()]))
 # 바닥 마찰: 4륜 스키드 스티어는 돌 때 바퀴가 옆으로 미끄러져야 한다. 창고 빌드의 바닥 재질(정지 0.9)로는 회전 명령에
 # 차체가 비틀리며 뒤·옆으로 밀렸다(전진 0.2 + 회전 0.3 명령에 실제 회전 0.13 rad/s, 뒤로 밀림)
 gm = stage.GetPrimAtPath('/World/Looks/ground_physics')
@@ -231,6 +274,51 @@ for i, (lx, ly, lz, lyaw) in LASERS.items():
                     depthRange=[0.06, 25.0], rotationRate=rate, azimuthRange=[-90.0, 90.0])
     sensors.append(s)
     log(f'라이다 {i}', lidar.paths[0], f'{rate} Hz, 발사 {fire}')
+
+# ── 집게 센서: RGB-D 카메라(camera_2)와 손바닥 물체 감지(grip_sensor) ──────────────────
+# 고정 관절을 합쳐 가져와 두 센서 링크가 USD에 없다. URDF 고정 사슬(wrist_3_link → tool0 → …)로 계산한 손목 기준 자세에
+# 직접 단다(isaac/chain 값, robots/robot_1/extras.urdf.xacro와 robots/common/*.xacro의 정의에서 나온 것).
+#   camera_2_link     위치 (-0.0125, 0.0925, 0.0306), x축(보는 방향) = 손목 z축(공구 방향), z축(위) = 손목 -x축
+#   grip_sensor_link  위치 (0.035, 0, 0.12), x축(광선 방향) = 손목 z축
+# 카메라는 가제보 RealSense 설정과 같게: 320×240, 수평 화각 1.25 rad, 가까운 클립 0.1 m. 영상은 camera_2_link 원점에서
+# 그린다(box_detector가 가제보 영상을 그렇게 해석한다). USD 카메라는 -z를 보고 +y가 위라, 링크 축에 맞춰 돌려 단다
+W3 = next(q for q in Usd.PrimRange(rp) if q.GetName() == 'arm_0_wrist_3_link' and q.HasAPI(UsdPhysics.RigidBodyAPI))
+CAM_POS, GRIP_POS = (-0.0125, 0.0925, 0.0306), (0.035, 0.0, 0.12)
+# 손목 좌표에서 USD 카메라 축: 카메라 x = 링크 -y = 손목 -y, 카메라 y = 링크 z = 손목 -x, 카메라 -z = 링크 x = 손목 z
+_cam_m = Gf.Matrix3d(0, -1, 0, -1, 0, 0, 0, 0, -1)           # 행 = 카메라 x, y, z 축의 손목 좌표
+cam_geom = UsdGeom.Camera.Define(stage, W3.GetPath().AppendChild('camera_2_isaac'))
+_cx = UsdGeom.Xformable(cam_geom)
+_cx.AddTranslateOp().Set(Gf.Vec3d(*CAM_POS))
+_cx.AddOrientOp().Set(Gf.Quatf(Gf.Rotation(Gf.Matrix4d(_cam_m, Gf.Vec3d(0)).ExtractRotation()).GetQuat()))
+_hap = 20.955
+cam_geom.CreateHorizontalApertureAttr(_hap)
+cam_geom.CreateVerticalApertureAttr(_hap * 240 / 320)
+cam_geom.CreateFocalLengthAttr((_hap / 2) / math.tan(1.25 / 2))
+cam_geom.CreateClippingRangeAttr(Gf.Vec2f(0.1, 100.0))
+log('집게 카메라', cam_geom.GetPath())
+
+# 상자(--box): 가제보 입고 상자와 같은 크기·질량·마찰(1.0). 집게 손가락과 마찰을 더 큰 쪽으로 섞는다
+box_path = None
+if args.box:
+    from pxr import UsdShade
+    bx, by, bz = (float(v) for v in args.box.split(','))
+    box_path = '/World/box_0'
+    cube = UsdGeom.Cube.Define(stage, box_path)
+    cube.CreateSizeAttr(1.0)
+    _bxf = UsdGeom.Xformable(cube)
+    _bxf.AddTranslateOp().Set(Gf.Vec3d(bx, by, bz))
+    _bxf.AddScaleOp().Set(Gf.Vec3f(0.10, 0.10, 0.10))
+    cube.CreateDisplayColorAttr([Gf.Vec3f(0.85, 0.45, 0.15)])
+    UsdPhysics.RigidBodyAPI.Apply(cube.GetPrim())
+    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    UsdPhysics.MassAPI.Apply(cube.GetPrim()).CreateMassAttr(0.3)
+    mat = UsdShade.Material.Define(stage, '/World/Looks/box_physics')
+    pm_ = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+    pm_.CreateStaticFrictionAttr(1.0)
+    pm_.CreateDynamicFrictionAttr(1.0)
+    PhysxSchema.PhysxMaterialAPI.Apply(mat.GetPrim()).CreateFrictionCombineModeAttr().Set('max')
+    UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(mat, UsdShade.Tokens.weakerThanDescendants, 'physics')
+    log('상자', (bx, by, bz))
 
 # ── 시계·오도메트리·TF(OmniGraph) ─────────────────────────────────────
 K = og.Controller.Keys
@@ -290,6 +378,24 @@ def on_cmd(m):
 
 node.create_subscription(TwistStamped, 'cmd_vel', on_cmd, 10)
 truth_pub = node.create_publisher(PoseStamped, 'sim/ground_truth_pose', 10)
+# 팔·집게 관절 목표(isaac/joint_commands, sensor_msgs/JointState: 이름·위치(rad)·속도(rad/s, 있으면 앞먹임)).
+# WSL의 isaac/arm_bridge.py가 가제보·실제 로봇과 같은 이름의 제어기 Action(팔 궤적, 집게)을 받아 이 토픽으로 바꿔 보낸다.
+# 가제보에서 ros2_control 시뮬레이션 플러그인이 하던 일을 나눠 맡는 것이다. 집게는 finger_joint 값만 보면 된다
+from sensor_msgs.msg import JointState  # noqa: E402
+
+jcmd = {'pos': {}, 'vel': {}, 'new': False, 'n': 0}
+
+
+def on_joint_cmd(m):
+    for i, n in enumerate(m.name):
+        if i < len(m.position) and math.isfinite(m.position[i]):
+            jcmd['pos'][n] = m.position[i]
+            jcmd['vel'][n] = m.velocity[i] if i < len(m.velocity) and math.isfinite(m.velocity[i]) else 0.0
+    jcmd['new'] = True
+    jcmd['n'] += 1
+
+
+node.create_subscription(JointState, 'isaac/joint_commands', on_joint_cmd, 10)
 # 라이다 시각 바로잡기: RTX 렌더링 파이프라인 지연만큼 스캔 시각을 앞당긴다(가제보·실제 장비는 드라이버가 제때 찍는다)
 from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from sensor_msgs.msg import LaserScan  # noqa: E402
@@ -312,6 +418,32 @@ for i in LASERS:
                              qos_profile_sensor_data)
 log('라이다 시각 보정', args.scan_lag, '초')
 
+# 집게 카메라 ROS 2 발행(색 영상·깊이·카메라 정보). 깊이는 32FC1(m), 가제보 브리지와 같은 토픽 이름
+import omni.replicator.core as rep  # noqa: E402
+
+cam_rp = rep.create.render_product(str(cam_geom.GetPath()), (320, 240))
+_crp = cam_rp.path if hasattr(cam_rp, 'path') else str(cam_rp)
+# 색 영상은 OmniGraph 도우미로(관제·물체 인식용, 집기에는 쓰지 않는다). 깊이와 카메라 정보는 아래 주행 루프에서 직접 낸다:
+# 32FC1 깊이(320×240, 약 300 KB)는 Windows → WSL 사이에서 거의 다 사라졌다(2026-12-03). 실제 RealSense 드라이버 기본과
+# 같은 16UC1(mm, 약 150 KB)로 줄여 낸다. box_detector·tray_detector는 두 형식을 모두 받는다
+og.Controller.edit({'graph_path': '/World/CamGraph', 'evaluator_name': 'execution'},
+                   {K.CREATE_NODES: [('tick', 'omni.graph.action.OnPlaybackTick'),
+                                     ('rgb', 'isaacsim.ros2.bridge.ROS2CameraHelper')],
+                    K.CONNECT: [('tick.outputs:tick', 'rgb.inputs:execIn')],
+                    K.SET_VALUES: [('rgb.inputs:renderProductPath', _crp), ('rgb.inputs:type', 'rgb'),
+                                   ('rgb.inputs:topicName', 'sensors/camera_2/color/image'),
+                                   ('rgb.inputs:frameId', 'camera_2_link'), ('rgb.inputs:nodeNamespace', NS),
+                                   ('rgb.inputs:frameSkipCount', args.camera_skip)]})
+depth_annot = rep.AnnotatorRegistry.get_annotator('distance_to_image_plane')
+depth_annot.attach([cam_rp])
+from sensor_msgs.msg import CameraInfo, Image  # noqa: E402
+
+depth_pub = node.create_publisher(Image, 'sensors/camera_2/depth/image', qos_profile_sensor_data)
+info_pub = node.create_publisher(CameraInfo, 'sensors/camera_2/color/camera_info', qos_profile_sensor_data)
+CAM_W, CAM_H, CAM_F = 320, 240, 160.0 / math.tan(1.25 / 2)
+log('집게 카메라 발행', _crp, f'색 {args.camera_skip}프레임 건너뜀, 깊이 16UC1')
+grip_pub = node.create_publisher(LaserScan, 'sensors/grip_sensor/scan', qos_profile_sensor_data)
+
 SimulationManager.setup_simulation(dt=1.0 / 120.0, device='cpu')
 app_utils.play()
 app.update()
@@ -322,6 +454,18 @@ left = [names.index(n) for n in names if n.endswith('wheel_joint') and 'left' in
 right = [names.index(n) for n in names if n.endswith('wheel_joint') and 'right' in n]
 arm = [names.index(f'arm_0_{j}') for j in ('shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint',
                                             'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint')]
+from isaacsim.core.experimental.prims import RigidPrim  # noqa: E402
+import carb  # noqa: E402
+from omni.physx import get_physx_scene_query_interface  # noqa: E402
+
+w3_prim = RigidPrim(str(W3.GetPath()))
+box_prim = RigidPrim(box_path) if box_path else None
+sq = get_physx_scene_query_interface()
+grip_last = {'r': float('inf'), 'hit': ''}
+cam_n = {'n': 0}
+grip = [names.index(n) for n in GRIP_MIMIC]
+grip_mul = np.array([GRIP_MIMIC[n] for n in GRIP_MIMIC])
+log('관절 이름', names)
 art.set_dof_position_targets(np.array([STOW]), dof_indices=arm)
 # 팔은 USD에 펴진 자세(영점)로 들어 있다. 구동 목표만 주면 첫 순간 강한 구동이 팔을 접은 자세로 휘둘러, 그 반동에 차체가
 # 바닥에 박히고 명령 없이 1.2 m 밀려났다(AMCL 초기 위치 오차 0.9 m의 원인). 재생 직후 관절을 접은 자세로 순간 이동시키고
@@ -412,24 +556,86 @@ while time.time() - t0 < args.duration and app.is_running():
     wr = (v + w_drive * WHEEL_SEP / 2) / WHEEL_R
     art.set_dof_velocity_targets(np.array([[wl] * len(left) + [wr] * len(right)]),          # rad/s(텐서 API)
                                  dof_indices=left + right)
+    if args.grip_test and sim0 is not None:                  # 진단: 5초 닫기, 10초 열기, 15초 다시 닫기(렌더용)
+        st = sim_elapsed()
+        for t_on, g in ((5.0, 0.6), (10.0, 0.0), (15.0, 0.6)):
+            if st >= t_on and jcmd.get('gt', -1) < t_on:
+                jcmd['gt'] = t_on
+                jcmd['pos']['arm_0_gripper_finger_joint'], jcmd['new'] = g, True
+                log(f'집게 시험: {g} 명령')
+    if jcmd['new']:                                          # 팔·집게 목표(isaac/joint_commands)
+        jcmd['new'] = False
+        P, V = jcmd['pos'], jcmd['vel']
+        an = [f'arm_0_{j}' for j in ARM_J]
+        if all(n in P for n in an):
+            art.set_dof_position_targets(np.array([[P[n] for n in an]]), dof_indices=arm)
+            art.set_dof_velocity_targets(np.array([[V[n] for n in an]]), dof_indices=arm)   # 앞먹임: 궤적을 늦지 않게 따른다
+        if 'arm_0_gripper_finger_joint' in P:
+            g = float(np.clip(P['arm_0_gripper_finger_joint'], 0.0, GRIP_MAX))
+            if args.grip_mode == 'drive':
+                art.set_dof_position_targets(np.array([g * grip_mul]), dof_indices=grip)
+            else:                                            # 나머지 다섯 관절은 USD의 mimic이 따라오게 한다
+                art.set_dof_position_targets(np.array([[g]]), dof_indices=grip[:1])
     app.update()
     for _ in range(8):      # 시계(약 60 Hz)·주행 명령·스캔 2개를 밀리지 않게 한 프레임에 여러 건 처리한다
         rclpy.spin_once(node, timeout_sec=0.0)
     frames += 1
+    if frames % (args.camera_skip + 1) == 1:                 # 집게 카메라 깊이·보정값(약 5 Hz)
+        d = depth_annot.get_data()
+        d = np.asarray(d.get('data', d) if isinstance(d, dict) else d, dtype=np.float32)
+        if d.size == CAM_W * CAM_H:
+            d = d.reshape(CAM_H, CAM_W)
+            mm = np.where(np.isfinite(d) & (d > 0) & (d < 65.0), d * 1000.0, 0.0).astype(np.uint16)
+            stamp = node.get_clock().now().to_msg()
+            if 't' in clk:
+                stamp.sec, stamp.nanosec = int(clk['t']), int((clk['t'] % 1) * 1e9)
+            im = Image(height=CAM_H, width=CAM_W, encoding='16UC1', is_bigendian=0, step=CAM_W * 2, data=mm.tobytes())
+            im.header.stamp, im.header.frame_id = stamp, 'camera_2_link'
+            depth_pub.publish(im)
+            ci = CameraInfo(height=CAM_H, width=CAM_W, distortion_model='plumb_bob', d=[0.0] * 5,
+                            k=[CAM_F, 0.0, CAM_W / 2, 0.0, CAM_F, CAM_H / 2, 0.0, 0.0, 1.0],
+                            r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                            p=[CAM_F, 0.0, CAM_W / 2, 0.0, 0.0, CAM_F, CAM_H / 2, 0.0, 0.0, 0.0, 1.0, 0.0])
+            ci.header.stamp, ci.header.frame_id = stamp, 'camera_2_link'
+            info_pub.publish(ci)
+            cam_n['n'] += 1
+    if frames % 6 == 3:                                      # 손바닥 물체 감지(약 10 Hz): 손목 자세에서 광선 하나를 쏜다
+        wp, wq = w3_prim.get_world_poses()
+        wp = (wp.numpy() if hasattr(wp, 'numpy') else np.asarray(wp))[0]
+        wq = (wq.numpy() if hasattr(wq, 'numpy') else np.asarray(wq))[0]   # (w, x, y, z)
+        Rw = np.array(Gf.Matrix3d(Gf.Rotation(Gf.Quatd(*[float(v) for v in wq]))).GetTranspose())   # 열 = 손목 축
+        org = wp + Rw @ np.array(GRIP_POS)
+        dirv = Rw[:, 2]
+        hit = sq.raycast_closest(carb.Float3(*[float(v) for v in org]), carb.Float3(*[float(v) for v in dirv]), 1.0)
+        sc = LaserScan()
+        sc.header.frame_id = 'grip_sensor_link'
+        if 't' in clk:
+            sc.header.stamp.sec, sc.header.stamp.nanosec = int(clk['t']), int((clk['t'] % 1) * 1e9)
+        sc.angle_min = sc.angle_max = 0.0
+        sc.range_min, sc.range_max = 0.01, 1.0
+        sc.ranges = [float(hit['distance']) if hit.get('hit') else float('inf')]
+        grip_pub.publish(sc)
+        grip_last['r'], grip_last['hit'] = sc.ranges[0], hit.get('collision', '') if hit.get('hit') else ''
     if frames % 6 == 0:                                      # 실제 자세(약 10 Hz, 평가용)
         pos, ori = art.get_world_poses()
         p = (pos.numpy() if hasattr(pos, 'numpy') else np.asarray(pos))[0]
         o = (ori.numpy() if hasattr(ori, 'numpy') else np.asarray(ori))[0]     # (w, x, y, z)
         q_all = art.get_dof_positions()
         q_all = (q_all.numpy() if hasattr(q_all, 'numpy') else np.asarray(q_all))[0]
-        if np.all(np.isfinite(p)) and np.all(np.isfinite(o)) and np.all(np.isfinite(q_all)):
+        # 값이 NaN이 아니어도 수백 m로 튀면 발산이다(집게 발산 때 위치가 500 m, 관절이 수십만 rad로 "유한하게" 튀어
+        # 그 상태를 정상으로 기억했다). 위치는 창고 안, 바퀴 말고 관절은 ±10 rad 안이어야 정상으로 본다
+        nw = [i for i in range(len(names)) if i not in widx]
+        if (np.all(np.isfinite(p)) and np.all(np.isfinite(o)) and np.all(np.isfinite(q_all))
+                and np.all(np.abs(p[:2]) < 200) and -1 < p[2] < 3 and np.all(np.abs(q_all[nw]) < 10)):
             if frames % 60 == 0:                             # 0.5초마다 정상 상태를 기억해 둔다
                 good = (p.copy(), o.copy(), q_all.copy())
         else:
             # 물리 발산 안전장치: 값이 무한대·NaN이 되면 마지막 정상 상태로 되돌리고 멈춘다. 숨기지 않고 매번 기록한다
             # (평가 기록에서 이 줄이 보이면 그 주행은 실패로 본다)
             recover += 1
-            log(f'물리 발산 감지 {recover}회 → 마지막 정상 자세 {np.round(good[0], 2).tolist()}로 되돌림')
+            bad = [names[i] for i in nw if not (np.isfinite(q_all[i]) and abs(q_all[i]) < 10)]
+            log(f'물리 발산 감지 {recover}회(위치 {np.round(p, 2).tolist()}, 튄 관절 {bad[:4]}) → 마지막 정상 자세 '
+                f'{np.round(good[0], 2).tolist() if good else None}로 되돌림')
             if good is None:
                 break
             art.set_world_poses(np.array([good[0]]), np.array([good[1]]))
@@ -458,20 +664,33 @@ while time.time() - t0 < args.duration and app.is_running():
         q = art.get_dof_positions()
         q = (q.numpy() if hasattr(q, 'numpy') else np.asarray(q))[0]
         log(f'벽 {time.time() - t0:5.1f}s 시뮬 {sim_elapsed():5.1f}s 프레임 {frames} 위치 ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}) '
-            f'cmd_vel {cmd["n"]}건 v={v:.2f} w={w:.2f} 팔 {np.round(q[arm], 2).tolist()}')
+            f'cmd_vel {cmd["n"]}건 v={v:.2f} w={w:.2f} 팔 {np.round(q[arm], 2).tolist()} '
+            f'깊이 {cam_n["n"]}장 손바닥 {grip_last["r"]:.3f} {grip_last["hit"].rsplit("/", 1)[-1]} '
+            + (f'상자 {np.round(np.asarray(box_prim.get_world_poses()[0].numpy() if hasattr(box_prim.get_world_poses()[0], "numpy") else box_prim.get_world_poses()[0])[0], 3).tolist()} ' if box_prim else '')
+            + f'집게 {np.round(q[grip], 3).tolist()} 목표 {np.round(np.asarray(art.get_dof_position_targets().numpy() if hasattr(art.get_dof_position_targets(), "numpy") else art.get_dof_position_targets())[0][grip], 3).tolist()} 관절 명령 {jcmd["n"]}건')
         if args.contact_log and contact_n:
             dt_c = max(sim_elapsed() - contact_t0, 1e-3)
             log('접촉 수직력(N) ' + ', '.join(f'{a}↔{b} {imp / dt_c:.0f}' for (a, b), imp in sorted(contact_n.items())))
             contact_n.clear()
         contact_t0 = sim_elapsed()
-        nxt += 1 if time.time() - t0 < 10 else 5
+        nxt += 1 if time.time() - t0 < 10 or args.grip_test else 5
 
 if args.render:
     import omni.replicator.core as rep
     pos, _ = art.get_world_poses()
     p = pos.numpy()[0] if hasattr(pos, 'numpy') else np.asarray(pos)[0]
     p = [float(v) for v in p] if np.all(np.isfinite(p)) else [X, Y, 0.0]
-    cam = rep.create.camera(position=(p[0] + 2.6, p[1] - 2.2, 1.9), look_at=(p[0], p[1], 0.6), focal_length=16.0)
+    if args.render_close:                                    # 손목 끝(wrist_3) 실제 위치를 보고 비스듬히 가까이서 찍는다
+        from isaacsim.core.experimental.prims import RigidPrim
+        w3 = next(q for q in Usd.PrimRange(rp) if q.GetName() == 'arm_0_wrist_3_link' and q.HasAPI(UsdPhysics.RigidBodyAPI))
+        gp, _ = RigidPrim(str(w3.GetPath())).get_world_poses()
+        g = (gp.numpy() if hasattr(gp, 'numpy') else np.asarray(gp))[0]
+        log('손목 끝 위치', np.round(g, 3).tolist())
+        g = [float(x) for x in g]
+        cam = rep.create.camera(position=(g[0] + 0.45, g[1] - 0.45, g[2] + 0.25), look_at=(g[0], g[1], g[2] - 0.1),
+                                focal_length=24.0)
+    else:
+        cam = rep.create.camera(position=(p[0] + 2.6, p[1] - 2.2, 1.9), look_at=(p[0], p[1], 0.6), focal_length=16.0)
     rpd = rep.create.render_product(cam, (1600, 900))
     wr_ = rep.WriterRegistry.get('BasicWriter')
     wr_.initialize(output_dir=args.render, rgb=True)
