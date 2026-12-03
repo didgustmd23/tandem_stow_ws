@@ -14,7 +14,7 @@ Isaac 쪽(isaac/run_robot.py)과는 토픽 두 개로만 주고받는다.
       실제 관절이 목표의 0.01 rad(MoveIt allowed_start_tolerance) 안으로 들어오기를 기다리고, 그래도 벗어나 있으면 기록만
       남기고 성공으로 끝낸다(원래 제어기와 같은 판정). 새 Goal이 오면 하던 궤적을 그만두고 새것을 따른다.
   집게: finger_joint 목표를 0~0.7 rad로 자르고 1 rad/s로 옮겨 간다. 목표에 0.01 rad 안으로 들어오면 reached_goal,
-        움직임이 0.3초 넘게 멎었는데 목표에 못 미치면(물체를 물었다) stalled로 끝낸다. GripperActionController와 같은 결과 형식이다.
+        0.3초 동안 3 mm도 못 나갔는데 목표에 못 미치면(물체를 물었다) stalled로 끝낸다. GripperActionController와 같은 결과 형식이다.
 
 사용: python3 isaac/arm_bridge.py --ros-args -r __ns:=/robot_1 -p use_sim_time:=true
 """
@@ -35,6 +35,10 @@ ARM = ['arm_0_shoulder_pan_joint', 'arm_0_shoulder_lift_joint', 'arm_0_elbow_joi
        'arm_0_wrist_1_joint', 'arm_0_wrist_2_joint', 'arm_0_wrist_3_joint']
 FINGER = 'arm_0_gripper_finger_joint'
 GRIP_MAX, GRIP_SPEED = 0.7, 1.0
+# 물체에 막혀 멎으면 목표를 실제 위치보다 이만큼(rad) 더 닫힌 쪽으로 옮겨 계속 조인다. 위치 구동(0.1 N·m/도)이라 목표와 실제의
+# 차이가 무는 힘인데, 상자 폭에 맞춘 목표(0.213)와 멎은 위치(0.170)의 차이는 2.5도(약 0.25 N·m)뿐이었다. 그 힘으로는 놓기 전
+# 관측 자세로 팔을 크게 돌릴 때 상자가 빠져 조작 로봇 뒤 바닥에 떨어졌다(2026-12-03). 실제 Robotiq도 설정한 힘으로 계속 문다
+GRIP_SQUEEZE = 0.15
 RATE = 100.0
 SETTLE_TOL, SETTLE_S = 0.01, 1.0
 
@@ -198,7 +202,8 @@ class ArmBridge(Node):
         if not math.isfinite(g):
             gh.abort()
             return res
-        cmd, t_last, still_since, t0 = g, self.now(), None, self.now()
+        cmd, t_last, t0 = g, self.now(), self.now()
+        hist = []                                            # (시각, 손가락 위치): 멎음 판정용
         while rclpy.ok():
             if gh.is_cancel_requested:
                 gh.canceled()
@@ -211,19 +216,22 @@ class ArmBridge(Node):
                 self.grip_target = cmd
             self.send([FINGER], [cmd])
             q = self.actual([FINGER])[0]
-            with self.lock:
-                dq = abs(self.dq.get(FINGER, 0.0))
             res.position, res.effort = float(q), 0.0
             if abs(q - goal) < 0.01:
                 res.reached_goal = True
                 break
-            if cmd == goal and dq < 0.02 and now - t0 > 0.3:      # 목표 명령은 다 냈는데 손가락이 멎었다
-                still_since = still_since or now
-                if now - still_since > 0.3:
-                    res.stalled = True
-                    break
-            else:
-                still_since = None
+            # 목표 명령은 다 냈는데 손가락이 0.3초 동안 3 mm도 못 나갔다 = 물체를 물었다. 예전에는 순간 속도(< 0.02)로
+            # 판정했는데, 상자를 미는 손가락이 미세하게 떨려 속도 조건을 못 채웠다. 그래서 시간 초과(시뮬레이션 8초, 배속 0.38에서
+            # 실제 21초)까지 끌다가 조작 서버가 먼저 포기했다(집게 닫기 실패, 실제로는 상자를 물고 있음, 2026-12-03)
+            hist.append((now, q))
+            while hist and now - hist[0][0] > 0.3:
+                hist.pop(0)
+            if cmd == goal and now - t0 > 0.6 and len(hist) > 2 and now - hist[0][0] > 0.25                     and max(h[1] for h in hist) - min(h[1] for h in hist) < 0.003:
+                res.stalled = True
+                with self.lock:
+                    self.grip_target = min(q + GRIP_SQUEEZE, GRIP_MAX)
+                self.send([FINGER], [self.grip_target])
+                break
             if now - t0 > 8.0:
                 self.get_logger().warn(f'집게 시간 초과: 목표 {goal:.3f}, 실제 {q:.3f}')
                 break

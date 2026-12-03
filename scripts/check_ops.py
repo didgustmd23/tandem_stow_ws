@@ -3,11 +3,12 @@
 
 사용: python3 scripts/check_ops.py <작업 수> [--timeout 초=1500]
 작업·통로 상태(/fleet/tasks, /fleet/corridors)가 바뀔 때마다 한 줄씩 출력한다. 작업이 모두 끝나고
-(완료 또는 실패) 팀이 복귀하거나 멈추면, 가제보의 실제 값으로 판정한다:
+(완료 또는 실패) 팀이 복귀하거나 멈추면, 시뮬레이터의 실제 값으로 판정한다:
   - 완료라고 한 작업의 상자가 정말 그 목적지 자리(선반 2단)에 있는가
   - 통로가 모두 FREE로 돌아왔는가
   - 두 통로가 동시에 쓰인 적이 있는가(두 로봇이 나란히 건넜는지: 참고 정보)
-실제 값은 판정에만 쓴다.
+실제 값은 판정에만 쓴다. 실제 값의 출처는 환경 변수 TS_TRUTH로 고른다: gazebo(기본, gz model 조회) 또는
+isaac(Isaac이 내는 /isaac/boxes와 /<로봇>/sim/ground_truth_pose, isaac/ops_isaac.sh가 쓴다).
 """
 import json
 import math
@@ -20,6 +21,8 @@ import rclpy
 import yaml
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import String
+from geometry_msgs.msg import PoseStamped
 from ts_interfaces.msg import ActuationState, CorridorState, CorridorStateList, GroupTask, GroupTaskList
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -96,6 +99,18 @@ gates = {}                                # 로봇 -> 최종 구동 게이트가
 FLEET = os.environ.get('TS_FLEET', 'robot_1 robot_2').split()
 for _robot in FLEET:
     node.create_subscription(ActuationState, f'/{_robot}/actuation_state', lambda m, r=_robot: gates.__setitem__(r, m), 10)
+# 실제 값의 출처. Isaac이면 지켜보는 동안 받은 마지막 값을 쓴다(가제보처럼 끝난 뒤 따로 물을 곳이 없다)
+TRUTH = os.environ.get('TS_TRUTH', 'gazebo')
+truth = {}                                # 이름(상자 이름 또는 '<로봇>/robot') -> [x, y, z]
+if TRUTH == 'isaac':
+    def on_boxes(msg):
+        for name, v in json.loads(msg.data).get('boxes', {}).items():
+            truth[name] = v[:3]
+    node.create_subscription(String, '/isaac/boxes', on_boxes, 10)
+    for _robot in FLEET:
+        node.create_subscription(PoseStamped, f'/{_robot}/sim/ground_truth_pose',
+                                 lambda m, r=_robot: truth.__setitem__(f'{r}/robot', [m.pose.position.x, m.pose.position.y,
+                                                                                    m.pose.position.z]), 10)
 
 
 # 운영하는 팀: TS_TEAMS(기본 team_1). 팀이 여럿이면 모든 팀이 끝나야 끝이다(설계 13.2절 P6)
@@ -143,6 +158,8 @@ rclpy.shutdown()
 
 
 def pose(model):
+    if TRUTH == 'isaac':
+        return truth.get(model)
     for _ in range(5):
         out = subprocess.run(['gz', 'model', '-m', model, '-p'], capture_output=True, text=True, timeout=10).stdout
         rows = [l.strip().strip('[]').split() for l in out.splitlines() if l.strip().startswith('[')]
@@ -180,7 +197,7 @@ for task_id in sorted(tasks):
               layout['shelf_top_z'][int(level[1:]) - 1] + BOX / 2)
     b = pose(t.object_id)
     if b is None:
-        print(f'[결과] {task_id}: 가제보에서 {t.object_id}를 찾지 못했다'); ok = False
+        print(f'[결과] {task_id}: 시뮬레이터({TRUTH})에서 {t.object_id}를 찾지 못했다'); ok = False
         continue
     dxy = math.hypot(b[0] - target[0], b[1] - target[1])
     there = dxy < 0.04 and abs(b[2] - target[2]) < 0.02
@@ -274,7 +291,7 @@ for robot in FLEET:
     want = expect_lock.get(robot)
     if (want and want not in holders) or (not want and holders):
         print(f'[결과] {robot}의 잠금이 기대와 다르다(기대: {want or "없음"})'); ok = False
-# 대기 위치로 돌아왔다고 기록됐으면 실제로 거기 있는지 가제보의 위치로 확인한다. 작업 관리는 Nav2의 "도착" 보고만 믿는데,
+# 대기 위치로 돌아왔다고 기록됐으면 실제로 거기 있는지 시뮬레이터의 위치로 확인한다. 작업 관리는 Nav2의 "도착" 보고만 믿는데,
 # 위치 추정이 어긋나면 엉뚱한 곳에 서서도 도착했다고 보고한다(실제로 그런 실행이 통과로 판정된 적이 있다).
 homes = {r: h for team in layout['teams'].values() for r, h in team['home'].items()}
 came_home = finished is not None and finished.get('returned_to') == 'home'

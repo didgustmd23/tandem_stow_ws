@@ -14,7 +14,7 @@ cat <<EOF
     </General>
     <Discovery>
       <ParticipantIndex>auto</ParticipantIndex>
-      <MaxAutoParticipantIndex>40</MaxAutoParticipantIndex>
+      <MaxAutoParticipantIndex>120</MaxAutoParticipantIndex>
       <Peers><Peer address="$ME"/></Peers>
     </Discovery>
   </Domain>

@@ -1,6 +1,7 @@
-# Isaac Sim 로봇용 EKF 설정(robot_localization). robots/<id>/platform/config/localization.yaml과 같되 IMU를 뺐다.
-# Isaac 쪽 로봇에는 아직 IMU를 달지 않아 바퀴 오도메트리(platform/odom)만 넣는다. 출력(platform/odom/filtered, odom → base_link
-# TF)은 실제 로봇·가제보와 같아 Nav2 설정을 그대로 쓴다. IMU를 달면 localization.yaml의 imu0 항목을 그대로 되살린다.
+# Isaac Sim 로봇용 EKF 설정(robot_localization)의 공통 부분: 바퀴 오도메트리(platform/odom)와 Isaac 전용 시각 설정.
+# IMU 항목은 여기에 두지 않는다. isaac/isaac_platform.launch.py가 imu:=true(기본)일 때 실제 로봇 설정
+# (robots/<id>/platform/config/localization.yaml)의 imu0 항목을 그대로 더한다(Isaac IMU는 run_robot.py가 sensors/imu_0/data로 냄).
+# 출력(platform/odom/filtered, odom → base_link TF)은 실제 로봇·가제보와 같아 Nav2 설정을 그대로 쓴다.
 /**:
   ros__parameters:
     odom_frame: 'odom'

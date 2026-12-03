@@ -40,12 +40,25 @@ ap.add_argument('--no-realtime', action='store_true',
 ap.add_argument('--scan-lag', type=float, default=0.07,
                 help='RTX 라이다 스캔 시각을 이만큼(초) 앞당겨 낸다. 스캔 데이터는 붙은 시각보다 약 0.07초 전 자세에서 찍힌다'
                      '(제자리 회전 중 스캔을 실제 자세와 지도에 맞춰 잼, 2026-12-03)')
-ap.add_argument('--wheel-collider', choices=('sphere', 'cylinder'), default='sphere',
-                help='바퀴 충돌체: sphere(같은 반지름의 구, 기본) 또는 cylinder(URDF 원통의 볼록 근사)')
+ap.add_argument('--wheel-collider', choices=('sphere', 'exact', 'cylinder'), default='sphere',
+                help='바퀴 충돌체: sphere(같은 반지름의 구, 기본. 다른 로봇과는 충돌하지 않게 거른다), exact(URDF 원통을 PhysX 실제 원통으로), '
+                     'cylinder(URDF 원통의 볼록 다면체 근사)')
 ap.add_argument('--wheel-sep-mult', type=float, default=1.875,
                 help='바퀴 간격 배율(명령 회전 → 바퀴 속도). 실제 Husky 1.875')
+ap.add_argument('--hold-gain', type=float, default=5.0,
+                help='정지 유지 이득(1/s): 멈춤 명령일 때 바퀴 각도 오차 1 rad당 되돌리는 속도(rad/s). 0이면 끔')
+ap.add_argument('--keep-chassis-com', action='store_true',
+                help='차체 질량(inertial_link)의 옆 치우침을 URDF 그대로 둔다. 기본은 옆 치우침(y)만 0으로 옮긴다')
+ap.add_argument('--assist', default='50,60,400,300',
+                help='주행 보조 "kv,kw,최대 힘 N,최대 회전력 Nm"("0,0,0,0"이면 끔). 주행 명령이 있을 때 차체(base_link)에 '
+                     '(명령 - 실제) 속도에 비례하는 전진 힘·회전력을 물리 걸음마다 준다. 기본값에서 원호 주행이 명령의 90%% 이상을 '
+                     '따라갔다(보조 끔: 전진 28~33%%, 2026-12-03)')
 ap.add_argument('--yaw-pi', default='1.0,3.0',
                 help='회전 속도 보정 비례·적분 이득("kp,ki", "0,0"이면 끔)')
+ap.add_argument('--no-imu', action='store_true', help='IMU(sensors/imu_0/data)를 내지 않는다')
+ap.add_argument('--lin-pi', default='0,0',
+                help='전진 속도 보정 비례·적분 이득("kp,ki", 기본 "0,0" 끔). 차체 질량 중심 옆 치우침을 없앤 뒤로는 쓰지 않는다'
+                     '(켜면 회전 주행 중 바퀴가 명령의 4배까지 헛돌았다, 2026-12-03). 예전 값 "1.0,2.0"')
 ap.add_argument('--contact-log', action='store_true', help='진단용: 링크별 바닥 접촉 힘을 주기적으로 기록한다')
 ap.add_argument('--max-depen', type=float, default=1.0, help='링크 침투 해소 속도 상한(m/s), 0이면 PhysX 기본값')
 ap.add_argument('--stop-on-sink', action='store_true',
@@ -68,6 +81,10 @@ ap.add_argument('--camera-skip', type=int, default=11,
                 help='집게 카메라를 이 프레임 수만큼 건너뛰고 낸다(약 60 Hz 렌더 → 11이면 약 5 Hz, 가제보 update_rate 5)')
 ap.add_argument('--no-odom-tf', action='store_true',
                 help='odom → base_link TF를 내지 않는다(실제 로봇처럼 WSL의 EKF가 낸다. Nav2와 함께 쓸 때)')
+ap.add_argument('--gui', action='store_true',
+                help='Isaac 창을 띄워 장면을 직접 본다(기본은 창 없이 돈다). 화면을 그리는 만큼 시뮬레이션이 느려진다')
+ap.add_argument('--show-colliders', action='store_true',
+                help='--gui 창에 충돌 형상을 모두 겹쳐 그린다(바퀴 구·차체 상자 등). 물리 화면 확장(omni.physx.ui)을 켠다')
 args = ap.parse_args()
 
 # 배치 파일의 home(가제보 sim_fleet.sh와 같은 시작 자세). run_robot.bat이 저장소의 배치 파일을 옆에 복사해 둔다
@@ -77,7 +94,7 @@ _layout = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'layout.yaml'
 if os.path.exists(_layout):
     try:
         import yaml
-        for t in yaml.safe_load(open(_layout))['teams'].values():
+        for t in yaml.safe_load(open(_layout, encoding='utf-8'))['teams'].values():
             for r, h in t.get('home', {}).items():
                 HOME[r] = tuple(float(v) for v in h)
     except Exception as e:                                   # 배치 파일을 못 읽으면 위 기본값(가제보와 같은 값)
@@ -90,11 +107,16 @@ for i, usd in enumerate(args.robot):
 
 from isaacsim import SimulationApp  # noqa: E402
 
-app = SimulationApp({'headless': True, 'width': 1280, 'height': 720,
+app = SimulationApp({'headless': not args.gui, 'width': 1280, 'height': 720,
                      'extra_args': ['--/exts/isaacsim.ros2.bridge/ros_distro=jazzy']})
 import isaacsim.core.experimental.utils.app as app_utils  # noqa: E402
 
 app_utils.enable_extension('isaacsim.ros2.bridge')
+if args.gui and args.show_colliders:
+    # 파이썬 단독 실행에서는 물리 화면 확장이 꺼져 있어 화면 메뉴로 충돌 형상을 켤 수 없다. 확장을 켜고 '모두 표시'(2)로 둔다
+    import carb  # noqa: E402
+    app_utils.enable_extension('omni.physx.ui')
+    carb.settings.get_settings().set_int('/persistent/physics/visualizationDisplayColliders', 2)
 app.update()
 import carb  # noqa: E402
 import numpy as np  # noqa: E402
@@ -103,15 +125,17 @@ import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
 import rclpy  # noqa: E402
 import usdrt  # noqa: E402
+import warp as wp  # noqa: E402
+from omni.physx import get_physx_interface  # noqa: E402
 from geometry_msgs.msg import PoseStamped, TwistStamped  # noqa: E402
 from isaacsim.core.experimental.prims import Articulation, RigidPrim  # noqa: E402
 from isaacsim.core.simulation_manager import SimulationManager  # noqa: E402
 from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor  # noqa: E402
 from omni.physx import get_physx_scene_query_interface  # noqa: E402
-from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics, UsdShade  # noqa: E402
+from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade  # noqa: E402
 from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from rosgraph_msgs.msg import Clock  # noqa: E402
-from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan  # noqa: E402
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, LaserScan  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
 # 바퀴 반지름·간격·간격 배율은 control.yaml(Clearpath 플랫폼 제어기) 값. 배율 1.875는 실제 Husky에서 스키드 미끄럼을 메워
@@ -173,6 +197,9 @@ K = og.Controller.Keys
 rclpy.init()
 LAG_NS = int(args.scan_lag * 1e9)
 YAW_KP, YAW_KI = (float(x) for x in args.yaw_pi.split(','))
+HOLD_K = args.hold_gain
+LIN_KP, LIN_KI = (float(x) for x in args.lin_pi.split(','))
+AS_KV, AS_KW, AS_FMAX, AS_TMAX = (float(x) for x in args.assist.split(','))
 clk = {}
 
 
@@ -206,7 +233,18 @@ class Robot:
         # 근사해, 굴러갈 때 차체 높이가 0.09~0.21 m로 출렁였고(라이다가 기울어 지도와 다른 높이를 본다), 제자리 회전이 잘 먹지
         # 않았으며, 바퀴가 바닥 상자에 파묻혀 로봇이 얼어붙기도 했다(2026-12-03). 구는 어느 각도에서도 높이가 같고 바닥과 한 점에서
         # 닿는다. 시뮬레이션 쪽 근사일 뿐 실제 로봇 설정과는 무관하다
-        if args.wheel_collider == 'sphere':
+        # exact: URDF 원통을 그대로 두되 PhysX가 볼록 다면체로 근사하지 않고 실제 원통으로 계산하게 한다
+        # (physxCollisionCustomGeometry). 구는 높이가 일정했지만 타이어 폭(약 11.5 cm)보다 옆으로 11 cm 더 나와, 나란히 정차하는
+        # 두 로봇(차체 사이 11 cm)의 바퀴 구가 맞닿았다(아래 robots 생성 뒤 거르기 참고). 다만 실제 원통은 회전할 때 차체가
+        # 4 cm 내려앉고 옆으로 20~40 cm 미끄러져(2026-12-03) 기본으로 쓰지 않는다
+        if args.wheel_collider == 'exact':
+            n_cyl = 0
+            for p in Usd.PrimRange(rp):
+                if p.IsA(UsdGeom.Cylinder) and p.HasAPI(UsdPhysics.CollisionAPI) and 'wheel' in p.GetPath().pathString:
+                    p.CreateAttribute('physxCollisionCustomGeometry', Sdf.ValueTypeNames.Bool).Set(True)
+                    n_cyl += 1
+            log(f'{ns}: 바퀴 충돌체 실제 원통 {n_cyl}개')
+        elif args.wheel_collider == 'sphere':
             xc = UsdGeom.XformCache(Usd.TimeCode.Default())
             for p in list(Usd.PrimRange(rp)):
                 if not (p.IsA(UsdGeom.Cylinder) and p.HasAPI(UsdPhysics.CollisionAPI) and 'wheel' in p.GetPath().pathString):
@@ -286,6 +324,20 @@ class Robot:
                 body = body.GetParent()
             if body and 'gripper' in body.GetName() and 'knuckle' in body.GetName():
                 UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr().Set(False)
+        # 차체 질량 중심: Clearpath Husky URDF는 차체 질량 46 kg을 옆(y)으로 8.5 cm 치우쳐 둔다. Isaac에서는 그만큼 왼쪽 바퀴가
+        # 덜 눌려, 왼쪽 바퀴가 더 빨리 돌아야 하는 회전(전진하며 오른쪽, 후진하며 왼쪽)에서 왼쪽 바퀴만 헛돌고 차체가 거의 돌지
+        # 않았다(명령 0.15 rad/s에 0.018 rad/s, 반대쪽은 0.12 rad/s). 운송 로봇이 정밀 정차에서 옆 오차를 고치지 못하고 옆에 선
+        # 조작 로봇과 부딪혔다(2026-12-03). Isaac으로 가져오면 inertial_link가 base_link 몸체에 합쳐지므로 그 몸체의 옆 치우침만 0으로 옮긴다(--keep-chassis-com이면 URDF 그대로)
+        if not args.keep_chassis_com:
+            for p in Usd.PrimRange(rp):
+                if p.GetName() == 'base_link' and p.HasAPI(UsdPhysics.RigidBodyAPI) and p.HasAPI(UsdPhysics.MassAPI):
+                    ca = UsdPhysics.MassAPI(p).GetCenterOfMassAttr()
+                    c = ca.Get() if ca else None
+                    if c is not None:
+                        ca.Set(Gf.Vec3f(c[0], 0.0, c[2]))
+                        log(f'{ns}: 차체 질량 중심 ({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}) → 옆 치우침 0')
+                    else:
+                        log(f'{ns}: base_link 질량 중심 값을 찾지 못함')
         for p in Usd.PrimRange(rp):
             if p.HasAPI(UsdPhysics.RigidBodyAPI) and 'gripper' in p.GetName() and p.HasAPI(UsdPhysics.MassAPI):
                 ia = UsdPhysics.MassAPI(p).GetDiagonalInertiaAttr()
@@ -293,6 +345,7 @@ class Robot:
                     ia.Set(Gf.Vec3f(*[v * 10.0 for v in ia.Get()]))
 
         # ── 라이다 2대(RTX). Hokuyo UST-10LX에 가깝게: 0.06~25 m, 10 Hz, 수평 ─────────────
+        self.lidar_sensors = []
         for i, (lx, ly, lz, lyaw) in LASERS.items():
             lidar = Lidar.create(path=f'{root.GetPath()}/lidar2d_{i}_laser', config='Example_Rotary_2D', tick_rate=10.0,
                                  translations=[[lx, ly, lz]], orientations=[[math.cos(lyaw / 2), 0, 0, math.sin(lyaw / 2)]],
@@ -312,6 +365,10 @@ class Robot:
             s.attach_writer('RtxLidarROS2PublishLaserScan', topicName=f'/{ns}/sensors/lidar2d_{i}/scan_raw',
                             frameId=f'lidar2d_{i}_laser', horizontalFov=180.0, horizontalResolution=0.5,
                             depthRange=[0.06, 25.0], rotationRate=rate, azimuthRange=[-90.0, 90.0])
+            # 센서 객체를 붙잡아 둔다. 놓으면 Python이 정리하면서 기록기도 떨어져 라이다가 아무것도 내지 않는다
+            # (로봇 단위로 나눈 뒤 실제로 겪었다: scan_raw 발행자 0, AMCL 추정 없음, 2026-12-03)
+            self.lidar_sensors.append(s)
+            log(f'{ns}: 라이다 {i}', lidar.paths[0], f'{rate} Hz')
 
         # ── 집게 카메라(USD 카메라는 -z를 보고 +y가 위라, 링크 축에 맞춰 돌려 단다) ──────────────
         # 카메라는 가제보 RealSense 설정과 같게: 320×240, 수평 화각 1.25 rad, 가까운 클립 0.1 m. 영상은 camera_2_link 원점에서
@@ -401,6 +458,13 @@ class Robot:
         self.cam_n = 0
         self.good, self.recover = None, 0        # 마지막 정상 상태(위치, 자세, 관절)와 발산 복구 횟수
         self.yaw = {'t': 0.0, 'i': 0.0}
+        self.lin = {'t': 0.0, 'i': 0.0}
+        self.hold = None                                     # 정지 유지: 멈춘 순간의 바퀴 각도(멈춰 있지 않으면 None)
+        # IMU(sensors/imu_0/data): 실제 로봇(Microstrain, robot.yaml)·가제보와 같은 토픽·프레임. imu_0_link는 base_link 원점에
+        # 축을 맞춰 달려 있어(URDF) 차체의 자세·회전 속도·가속도를 그대로 낸다. 가제보 IMU처럼 잡음은 넣지 않고 중력은 포함한다
+        # (EKF 설정 imu0_remove_gravitational_acceleration). 매 물리 단계(120 Hz, 가제보 100 Hz)
+        self.imu_pub = None if args.no_imu else node.create_publisher(Imu, 'sensors/imu_0/data', qos_profile_sensor_data)
+        self.imu_prev = None                                 # (시뮬레이션 시각, 월드 속도)
         self.v = self.w = 0.0
         self.stopped = False
 
@@ -467,6 +531,33 @@ class Robot:
                 mc += m * np.array(_inv.Transform(cw))
         self.log(f'관절 {len(names)}개, 바퀴 왼 {self.left} 오 {self.right}, 시작 ({self.X}, {self.Y}, {self.YAW:.3f}), '
                  f'질량 {tot:.1f} kg, 무게중심(몸체) {np.round(mc / max(tot, 1e-6), 3).tolist()}')
+        self.mass = tot
+        self.assist_on = bool(self.base) and AS_KV + AS_KW > 0
+        self.assist_ft, self.base_li = None, None   # (몸체 앞 방향 힘, 위 방향 회전력), 관절 묶음 안 base_link 번호
+        self.log('주행 보조', '켬' if self.assist_on else '끔', args.assist)
+
+    def publish_imu(self, sim_t):
+        lin, ang = self.art.get_velocities()
+        _, o = self.pose()
+        R = quat_to_R(o)                                     # 열 = 차체 축(월드 좌표)
+        v = npa(lin)[0].astype(float)
+        if not np.all(np.isfinite(v)):
+            return
+        prev, self.imu_prev = self.imu_prev, (sim_t, v)
+        if prev is None or sim_t - prev[0] <= 1e-6:
+            return
+        acc = (v - prev[1]) / (sim_t - prev[0]) + np.array([0.0, 0.0, 9.81])   # 비중력 가속도 + 중력 반작용(가속도계)
+        m = Imu()
+        stamp_of(m.header, clk, self.node)
+        m.header.frame_id = 'imu_0_link'
+        m.orientation.w, m.orientation.x, m.orientation.y, m.orientation.z = (float(x) for x in o)
+        wb, ab = R.T @ npa(ang)[0].astype(float), R.T @ acc
+        m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z = (float(x) for x in wb)
+        m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z = (float(x) for x in ab)
+        m.orientation_covariance = [1e-4, 0.0, 0.0, 0.0, 1e-4, 0.0, 0.0, 0.0, 1e-4]
+        m.angular_velocity_covariance = [1e-5, 0.0, 0.0, 0.0, 1e-5, 0.0, 0.0, 0.0, 1e-5]
+        m.linear_acceleration_covariance = [1e-3, 0.0, 0.0, 0.0, 1e-3, 0.0, 0.0, 0.0, 1e-3]
+        self.imu_pub.publish(m)
 
     def pose(self):
         pos, ori = self.art.get_world_poses()
@@ -485,6 +576,31 @@ class Robot:
         sc.ranges = [r]
         return sc
 
+    def apply_assist(self):
+        """물리 한 걸음마다 불린다. 텐서 API의 외력은 다음 한 걸음에만 들어가므로 앱 프레임(물리 여러 걸음)마다 한 번 주면
+        모자란다. 관절 묶음의 링크에는 RigidPrim으로 준 힘이 들어가지 않아(원호 응답이 그대로였다) 관절 묶음 뷰로 base_link에 준다."""
+        if not self.assist_ft:
+            return
+        view = getattr(self.art, '_physics_articulation_view', None)
+        if view is None:
+            return
+        try:
+            if self.base_li is None:
+                self.base_li = int(np.asarray(npa(self.art.get_link_indices('base_link'))).reshape(-1)[0])
+                self.n_links = int(view.max_links)
+                self.log('주행 보조 적용 링크', self.base_li, '/', self.n_links)
+            f, t = self.assist_ft
+            F = np.zeros((self.n_links, 3), np.float32)
+            T = np.zeros((self.n_links, 3), np.float32)
+            F[self.base_li, 0], T[self.base_li, 2] = f, t
+            dev = getattr(self.art, '_device', 'cpu')
+            view.apply_forces_and_torques_at_position(wp.array(F, dtype=wp.float32, device=dev),
+                                                      wp.array(T, dtype=wp.float32, device=dev), None,
+                                                      wp.array([0], dtype=wp.int32, device=dev), False)
+        except Exception as e:      # noqa: BLE001
+            self.log('주행 보조 실패, 끔:', repr(e))
+            self.assist_on, self.assist_ft = False, None
+
     def step(self, frames, sim_t):
         art, cmd = self.art, self.cmd
         v, w = (cmd['v'], cmd['w']) if time.time() - cmd['t'] < 0.5 else (0.0, 0.0)   # 0.5초 끊기면 멈춤(twist_mux와 같다)
@@ -501,10 +617,58 @@ class Robot:
                 w_drive = w + YAW_KP * err + YAW_KI * self.yaw['i']
             else:
                 self.yaw['i'] = 0.0
-        wl = (v - w_drive * WHEEL_SEP / 2) / WHEEL_R
-        wr = (v + w_drive * WHEEL_SEP / 2) / WHEEL_R
-        art.set_dof_velocity_targets(np.array([[wl] * len(self.left) + [wr] * len(self.right)]),   # rad/s(텐서 API)
-                                     dof_indices=self.left + self.right)
+        # 전진 속도 보정(--lin-pi, 기본 끔): 차체의 실제 전진 속도(차체 좌표)를 명령에 맞춘다. 아래 사정으로 넣었으나 원인이 차체
+        # 질량 중심의 옆 치우침이어서 그것을 없앤 뒤(--keep-chassis-com 설명) 기본을 끔으로 바꿨다. 좌우 바퀴 하중이 달라(Clearpath Husky URDF의
+        # 차체 질량이 옆으로 8.5 cm 치우침) 제자리 회전에도 하중이 큰 쪽 바퀴가 차체를 끌고 나가, 운송 로봇이 정밀 정차 중
+        # 돌 때마다 앞뒤로 밀려 수렴하지 못했다(제자리 회전 77도에 0.14 m, 조작 로봇은 69도에 0.43 m, 2026-12-03).
+        # 회전 보정과 같은 시뮬레이션 쪽 장치다(실제 플랫폼은 이렇게 끌려가지 않는다). 오도메트리에는 영향이 없다
+        v_drive = v
+        if LIN_KP or LIN_KI:
+            lin, _ = art.get_velocities()
+            _, o = self.pose()
+            yaw_now = 2 * math.atan2(o[3], o[0])
+            lv = npa(lin)[0]
+            vx = float(lv[0] * math.cos(yaw_now) + lv[1] * math.sin(yaw_now))
+            dt_l = min(max(sim_t - self.lin['t'], 0.0), 0.1)
+            self.lin['t'] = sim_t
+            if np.isfinite(vx) and (abs(v) > 1e-3 or abs(w) > 1e-3):
+                err = v - vx
+                self.lin['i'] = float(np.clip(self.lin['i'] + err * dt_l, -0.2, 0.2))
+                v_drive = v + LIN_KP * err + LIN_KI * self.lin['i']
+            else:
+                self.lin['i'] = 0.0
+        # 주행 보조(--assist): Isaac 바닥 마찰은 방향과 무관하게 같아(PhysX), 앞뒤·좌우 바퀴 간격이 거의 같은 Husky가 달리면서 돌
+        # 때 옆 미끄럼 저항이 너무 컸다. 회전 보정이 좌우 바퀴 차를 벌리면 전진이 명령의 28~33%로 떨어지고, 끄면 회전이 11%에
+        # 그쳤다(바퀴 속도만으로는 둘 다 맞출 수 없음). 그래서 Nav2가 귀환 자리 주변을 원을 그리며 돌았다(2026-12-03).
+        # 실제 Husky는 타이어가 옆으로 더 잘 미끄러지고 모터 제어기가 명령 속도를 따라간다. 이를 흉내 내어 주행 명령이 있을 때
+        # 차체에 (명령 - 실제) 속도에 비례하는 전진 힘·회전력을 준다(상한 있음). 바퀴·충돌 계산은 그대로다. 시뮬레이션 쪽 장치다
+        self.assist_ft = None
+        if self.assist_on and (abs(v) > 1e-3 or abs(w) > 1e-3):
+            lin_a, ang_a = art.get_velocities()
+            _, o_a = self.pose()
+            yaw_a = 2 * math.atan2(o_a[3], o_a[0])
+            la, aa = npa(lin_a)[0], npa(ang_a)[0]
+            vx_a = float(la[0] * math.cos(yaw_a) + la[1] * math.sin(yaw_a))
+            if np.isfinite(vx_a) and np.isfinite(aa[2]):
+                f = float(np.clip(self.mass * AS_KV * (v - vx_a), -AS_FMAX, AS_FMAX))
+                t = float(np.clip(self.mass * 0.15 * AS_KW * (w - float(aa[2])), -AS_TMAX, AS_TMAX))   # 회전 관성 ≈ 0.15·질량
+                self.assist_ft = (f, t)
+        wl = (v_drive - w_drive * WHEEL_SEP / 2) / WHEEL_R
+        wr = (v_drive + w_drive * WHEEL_SEP / 2) / WHEEL_R
+        target = np.array([[wl] * len(self.left) + [wr] * len(self.right)])
+        # 정지 유지: 멈춤 명령(속도·회전 모두 거의 0)이면 멈춘 순간의 바퀴 각도로 되돌리는 속도를 준다. 바퀴는 감쇠만 있는 속도
+        # 구동이라 멈춤 명령에도 차체가 조금씩 밀렸다(정차를 마친 조작 로봇이 2분에 16 cm 밀려 옆에 서려던 운송 로봇의 정차를
+        # 막았다, 2026-12-03). 실제 Husky의 모터 제어기도 0 속도에서 바퀴를 그 자리에 붙잡는다(--hold-gain, 0이면 끔)
+        if HOLD_K > 0 and abs(v) < 2e-3 and abs(w) < 5e-3:
+            q = npa(art.get_dof_positions(dof_indices=self.left + self.right))[0]
+            if self.hold is None:
+                self.hold = q.copy()
+            target = (-HOLD_K * (q - self.hold))[None, :]
+        else:
+            self.hold = None
+        art.set_dof_velocity_targets(target, dof_indices=self.left + self.right)   # rad/s(텐서 API)
+        if self.imu_pub is not None:
+            self.publish_imu(sim_t)
         if not self.has_arm:
             return
         jc = self.jcmd
@@ -629,6 +793,18 @@ for p in Usd.PrimRange(stage.GetPseudoRoot()):
         log('물리 장면', p.GetPath(), '120 Hz')
 
 robots = [Robot(ns, usd, pose) for ns, usd, pose in SPECS]
+# 바퀴 구 충돌체는 타이어 폭(약 11.5 cm)보다 옆으로 11 cm 더 나온다. 나란히 정차하는 두 로봇(차체 사이 11 cm)의 바퀴 구가
+# 서로 닿아, 운송 로봇이 조작 로봇 뒷바퀴에 걸려 앞으로 못 가고 옆으로 밀렸다(2026-12-03). 바퀴 구는 다른 로봇(관절 전체)과
+# 충돌하지 않게 짝으로 거른다. 바닥·창고 구조물과는 그대로 닿고, 로봇끼리의 충돌은 차체 충돌체가 맡는다
+for a in robots:
+    spheres = [q for q in Usd.PrimRange(a.rp) if q.GetName() == 'wheel_sphere_collider']
+    others = [b.root.GetPath() for b in robots if b is not a and b.root]
+    for q in spheres:
+        rel = UsdPhysics.FilteredPairsAPI.Apply(q).CreateFilteredPairsRel()
+        for o in others:
+            rel.AddTarget(o)
+    if spheres and others:
+        log(f'{a.ns}: 바퀴 구 {len(spheres)}개를 다른 로봇 {[str(o) for o in others]}과 충돌하지 않게 거름')
 
 
 # ── 상자: 가제보 입고 상자와 같은 크기·질량·마찰(1.0). 집게 손가락과 마찰을 더 큰 쪽으로 섞는다 ──────────
@@ -747,6 +923,7 @@ def sim_elapsed():
     return clk['t'] - sim0 if sim0 is not None and 't' in clk else 0.0
 
 
+_assist_sub = get_physx_interface().subscribe_physics_step_events(lambda dt: [r.apply_assist() for r in robots])
 log('로봇', [(r.ns, '조작' if r.has_arm else ('운송' if r.has_tray else '차체')) for r in robots])
 nodes_all = [world] + [r.node for r in robots]
 while time.time() - t0 < args.duration and app.is_running():

@@ -719,8 +719,11 @@ def pallet_rack(spec):
                 if lv == 0 or rng.random() < .8:
                     px, py = (cx + lx, cy) if not along else (cx, cy + lx)
                     if lv and rng.random() < .4:
-                        for j in (-.2, .2):
-                            tote((px, py + j, z0) if not along else (px + j, py, z0), 90, None, gp)
+                        # 토트(0.6 x 0.4)는 90도 돌려 긴 쪽을 선반 깊이 쪽으로 둔다(칸 간격 0.55 m에 폭 0.4 m가 들어간다).
+                        # 예전에는 한 칸에 두 개를 깊이 쪽으로 ±0.2 m 떨어뜨려 놓아 서로 0.2 m씩 파고들었고, 같은 높이의
+                        # 테두리 윗면이 겹쳐 관제 화면에서 깜빡였다(2026-12-03). 한 칸에 하나만 가운데 둔다
+                        tote((px, py, z0), 90, None, gp)
+                        rng.choice([0, 0, 0, 1, 2, 2])                # 두 번째 토트 몫의 난수를 그대로 써서 이후 배치가 예전과 같게 한다
                     else:
                         h = .5 if lv == 0 else rng.uniform(.25, pitch - .15)
                         s = .56 if lv == 0 else rng.uniform(.35, .5)
@@ -797,8 +800,11 @@ for model in ('racks_dest', 'docks', 'conveyor'):
                     carton((x + .1, y + oy, H0 + .02), s_, rng.uniform(-6, 6), gp)        # 선반 위 빈 상자·자재
             cube(gp, (sx, sy, .04), (x, y, sz - .02), M['laminate'])                      # 상판 + 테두리
             cube(gp, (sx + .012, sy + .012, .02), (x, y, sz - .05), M['steel'])
-            for d in (-1, 1):                                                         # 모서리 노란 범퍼
-                cube(gp, (.05, .05, sz - .1), (fx + .005, y + d * (sy / 2 - .005), (sz - .1) / 2 + .05), M['yellow'])
+            # 모서리 노란 범퍼: 작업대 상자 안쪽 모서리에 앞면·옆면과 같은 면으로 단다. 앞면보다 3 cm 튀어나오게 달았을 때는
+            # 정밀 정차가 라이다로 앞면 끝(모서리)을 재는데 범퍼가 그 끝을 가려, 기준선을 못 찾거나 옆 위치가 몇 cm 치우쳤다
+            # (운송 로봇이 입고 도크에 서지 못함, 2026-12-03). 가제보 작업대는 범퍼 없는 상자다
+            for d in (-1, 1):
+                cube(gp, (.05, .05, sz - .1), (fx - .025, y + d * (sy / 2 - .025), (sz - .1) / 2 + .05), M['yellow'])
             bx = x - sx / 2 + .04                                                       # 위 조명 프레임(뒤쪽 모서리)
             for d in (-1, 1):
                 cube(gp, (.04, .04, 1.05), (bx, y + d * (sy / 2 - .05), sz + .525), M['steel'])
