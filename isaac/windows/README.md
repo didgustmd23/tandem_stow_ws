@@ -38,12 +38,19 @@ Isaac은 차체·센서·관절만 맡는다. 겪은 문제와 수치는 [docs/e
 | 조작(입고 작업대 앞 정차, 시험 상자) | `run_robot.bat --no-odom-tf --pose=-8.53,-1.6,3.1416 --box=-9.38,-1.6,0.56 --duration 300` | `isaac/manip_isaac.sh robot_1` |
 
 | 두 대(조작·운송)와 입고 장치 | `set TS_ROBOTS=robot_1 robot_2` 뒤 `run_robot.bat --no-odom-tf --feeder 6 --duration 1200` | `source isaac/isaac_env.sh && python3 isaac/inbound_isaac.py`(입고 사건·작업대 점유) |
+| 운송 시나리오 전체(작업 관리·실행기·정차·조작) | 위와 같고 `--duration 3600` | `isaac/ops_isaac.sh 2`(상자 수). 관제 화면 http://localhost:8765/ (Isaac 장면) |
 
 - 여러 대는 `TS_ROBOTS`(공백으로 구분)로 띄운다. 시작 자세는 `--pose=`를 로봇 순서대로 되풀이하고, 빼면 배치 파일의 home이다.
   팔이 있는 로봇은 집게 카메라·손바닥 센서를, 적재함이 있는 로봇은 칸별 적재 광선(`sensors/load_beam_{0,1,2}/scan`)을 낸다.
 - 입고 장치: `--feeder N`이면 상자 N개를 동쪽 벽 바깥에 세워 두고, WSL의 `isaac/inbound_isaac.py`가 작업대가 빌 때마다 하나씩
   집기 위치에 놓게 한다(컨베이어는 흉내 내지 않는다). 그 노드가 가제보 입고 장치와 같은 이름(`/inbound_scanner`)·토픽으로
   입고 사건과 작업대 점유를 낸다.
+- 창은 기본으로 띄우지 않는다. `--gui`면 Isaac 창을 띄우고, `--show-colliders`를 더하면 충돌체를 그린다. 창을 띄우면 시뮬레이션
+  속도가 약 0.16배로 떨어지므로 WSL 시간 감시의 `rtf_min`을 0.1쯤으로 낮춰야 구동 게이트가 잠기지 않는다.
+- 주행 물리 관련 옵션(기본값으로 운송이 돌아간다, 바꿀 때는 [docs/experiments.md](../../docs/experiments.md) 5.6절 참고):
+  `--assist kv,kw,최대힘,최대회전력`(차체 주행 보조, 기본 50,60,400,300, 0,0,0,0이면 끔),
+  `--yaw-pi kp,ki`(바퀴 좌우 차 회전 보정, 기본 1.0,3.0), `--lin-pi`(전진 보정, 기본 끔),
+  `--wheel-collider sphere|exact|cylinder`(바퀴 충돌체, 기본 구), `--keep-chassis-com`(URDF 질량 중심 그대로), `--no-imu`.
 - 음수로 시작하는 값은 `--pose=-8.53,...`처럼 `=`로 붙인다(띄우면 옵션으로 읽혀 실패한다).
 - Isaac은 약 9 GB를 쓴다. 가제보와 함께 띄우지 않고 Isaac 둘을 겹쳐 띄우지 않는다. 실행 파일들은 `kit.exe`가 이미 있으면 멈춘다.
   끝나지 않고 남았으면 `taskkill /F /IM kit.exe`.

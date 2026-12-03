@@ -375,7 +375,7 @@ function poseArm(a, f) {
 /* ───────── 테마(화면 색·조명·재질)와 스킨(로봇 모양) ───────── */
 // 테마: dashboard/themes/<이름>.json (ui: 화면 색 변수, scene: 배경·안개·조명·그림자·톤 매핑·환경광, materials: 창고 재질)
 // 스킨: simple(지금의 단순 도형) · mesh(robot_description의 메시를 TF 자세대로) · xray(반투명 메시 + 링크 축)
-let hemi = null, sun = null, envTex = null, whWire = null, themeName = "light", skin = "simple", glow = false;
+let hemi = null, sun = null, envTex = null, whWire = null, themeName = "light", skin = "mesh", glow = false;
 const whParts = [], whMesh = [], themes = {};
 const SKINS = {simple: "단순", mesh: "실제 메시", xray: "엑스레이"};
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { /* 저장 못 해도 된다 */ } return null; };
@@ -529,7 +529,7 @@ async function initLook() {
   $("#skinSel").innerHTML = Object.entries(SKINS).map(([n, l]) => `<option value="${n}">${l}</option>`).join("");
   const th = url.get("theme") || pref("ts_theme") || "light";
   applyTheme(themes[th] ? th : "light"); $("#themeSel").value = themeName;
-  setSkin(url.get("skin") || pref("ts_skin") || "simple");
+  setSkin(url.get("skin") || pref("ts_skin") || "mesh");   // 기본은 실제 메시(로봇 URDF 메시). 단순 상자는 고를 때만
   $("#themeSel").addEventListener("change", e => applyTheme(e.target.value));
   $("#skinSel").addEventListener("change", e => setSkin(e.target.value));
   $("#lookBtn").addEventListener("click", () => { const p = $("#spop"); p.style.display = p.style.display === "block" ? "none" : "block"; });
@@ -933,9 +933,11 @@ function remainingPlan(pts, r) {
   return [[r.x, r.y], ...pts.slice(best + 1)];
 }
 function init3D() {
-  renderer = new THREE.WebGLRenderer({canvas: $("#cv"), antialias: true, alpha: true});
+  // 로그 깊이 버퍼: Isaac 창고 메시는 바닥판 위에 1~2 mm 차이로 주차선·표시판이 겹쳐 있어, 멀리서 보면 깊이 정밀도가 모자라
+  // 작업대 윗면·선반 칸판·바닥 구역이 프레임마다 번갈아 보이며 깜빡였다(2026-12-03). 카메라 가까운 면도 0.1 → 0.3 m로 올렸다
+  renderer = new THREE.WebGLRenderer({canvas: $("#cv"), antialias: true, alpha: true, logarithmicDepthBuffer: true});
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(30, 2, .1, 300);
+  scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(30, 2, .3, 300);
   hemi = new THREE.HemisphereLight(0xffffff, 0xd8d4cc, .85); scene.add(hemi);
   const d = sun = new THREE.DirectionalLight(0xffffff, .5); d.position.set(-9, 20, 12); d.castShadow = true; d.shadow.mapSize.set(2048, 2048);
   Object.assign(d.shadow.camera, {left: -24, right: 24, top: 24, bottom: -24, near: 1, far: 70}); scene.add(d);

@@ -1970,10 +1970,16 @@ class TaskManager(Node):
     def arrive(self, robot, park, edge):
         """접근 시작점까지 주행한 뒤 정밀 정차한다. 정차에 실패하면 접근 시작점으로 돌아가 다시 한다."""
         for attempt in range(1 + LIMITS['dock']):
-            if self.navigate(robot, self.site.standoff(park)) and self.dock_at(robot, park, edge):
+            reached = self.navigate(robot, self.site.standoff(park))
+            if reached and self.dock_at(robot, park, edge):
                 return True
             if self.fleet.robots[robot]['state'] == fleet_mod.FAULT:
                 return False                          # 고장으로 자리에서 내렸다: 다시 하지 않는다(추가 시도로 세지 않는다)
+            if reached:
+                # 정차에 실패한 자리는 작업대 바로 앞이라 Nav2 제어기가 경로를 만들지 못했다("Optimizer fail to compute
+                # path"). 접근 시작점으로 가는 주행이 세 번 다 실패해 재시도가 제자리에서 끝났다(Isaac, 2026-12-03).
+                # 먼저 접근선을 따라 곧게 물러난다(정차를 마친 뒤 떠날 때와 같은 동작)
+                self.leave(robot, park, edge)
             self.record('retry', robot=robot, what='dock', used=attempt + 1, limit=LIMITS['dock'])
             self.get_logger().warn(f'{robot}: 정차에 실패했다 ({attempt + 1}/{1 + LIMITS["dock"]})')
         return False
