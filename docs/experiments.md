@@ -1,6 +1,6 @@
 # 실험 기록
 
-2026-11-20 ~ 21(1~3절)과 2026-12-02 ~ 03(4절)에 한 측정과 실험. 환경은 [README.md](README.md)에 적었다.
+2026-11-20 ~ 21(1~3절)과 2026-12-02 ~ 03(4·5절)에 한 측정과 실험. 환경은 [README.md](README.md)에 적었다.
 대부분 한 번씩만 잰 값이다. 여러 번 잰 것은 따로 적었다.
 
 - [1. 가제보 서버의 메모리 누수](#1-가제보-서버의-메모리-누수)
@@ -393,6 +393,9 @@ Isaac 로봇의 팔·집게를 가제보와 같은 조작 계층(MoveIt, 조작 
 | 입고 장치가 놓는 상자 | `run_robot.py --box=x,y,z` (0.10 m, 0.3 kg, 마찰 1.0) |
 
 띄우는 법: Isaac(`run_robot.py --no-odom-tf`) 다음에 `isaac/manip_isaac.sh`. 주행까지 쓰면 `isaac/nav_isaac.sh`를 먼저 띄운다.
+Windows 쪽 준비(작업 폴더, 로봇 USD 가져오기, 창고 장면, 실행 파일)는 [isaac/windows/README.md](../isaac/windows/README.md).
+2026-12-03에 새 작업 폴더에서 처음부터(`setup.sh` → `import_robot.bat` → `build_world.bat` → `run_robot.bat`) 다시 만들어
+같은 시험을 돌렸다: 로봇 USD는 경로 주석만 다르고, 장면 JSON·GLB는 저장소의 것과 같았다. 인식 집기·놓기 통과(놓은 y −1.351, 목표 −1.35), 발산 0회.
 
 ### 5.2 겪은 문제
 

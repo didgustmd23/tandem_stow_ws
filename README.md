@@ -10,6 +10,8 @@
 | `robot_3` | 조작(예비) | `robot_1`과 같은 구성 |
 | `robot_4` | 운송(예비) | `robot_2`와 같은 구성 |
 
+시뮬레이터는 Gazebo Harmonic(기본, WSL)이고, 로봇 한 대는 Windows의 Isaac Sim 6.1에도 띄울 수 있습니다(주행·조작 확인, [아래](#isaac-sim에서-실행)). 어느 쪽이든 그 위의 Nav2·MoveIt·작업 계층은 같은 노드와 설정을 씁니다. 시뮬레이션은 수단이고 실제 로봇으로 옮기는 것을 전제로 합니다.
+
 `robot_3`·`robot_4`는 `TS_FLEET`로 함께 띄우면 예비로 대기하다가, 같은 역할의 로봇이 고장 나면 그 자리를 이어받습니다([docs/fleet.md](docs/fleet.md)). `TS_TEAMS="team_1 team_2"`로 두 팀을 함께 운영하면 robot_3·robot_4가 team_2로 일합니다(입고 도크 IB-02, 선반 rack_A-01·A-02). 기본은 team_1의 두 대만 띄웁니다.
 
 ## 환경
@@ -18,6 +20,7 @@
 - Clearpath Simulator (`clearpath_simulator`, `clearpath_gz`, `clearpath_manipulators` 등)
 - Nav2, slam_toolbox, MoveIt 2
 - Python: `numpy`, `opencv`, `yaml`
+- (선택) Windows의 Isaac Sim 6.1(`C:\isaacsim`): Isaac에서 돌릴 때만
 
 WSL2는 기본 렌더링이 CPU(llvmpipe)라 매우 느립니다. `scripts/env.sh`가 Mesa D3D12 드라이버로 GPU를 쓰도록 설정합니다.
 
@@ -185,6 +188,19 @@ scripts/demo_ops.sh [--headless] [상자 수=2]
 
 Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행은 `--headless`로 15분 안쪽을 권합니다. 시연을 띄우면 메모리 감시(`scripts/mem_guard.sh`)가 함께 돌아 남은 메모리를 `log/memory.log`에 적고, 1.5 GB 아래로 떨어지면 시뮬레이션을 끝냅니다.
 
+### Isaac Sim에서 실행
+
+로봇 한 대(`robot_1`)를 Windows의 Isaac Sim에 띄우고, WSL에서 주행 계층이나 조작 계층을 붙입니다. 통신은 도메인 78(가제보 77과 분리), Cyclone DDS 상대 주소로 합니다. 처음 준비(작업 폴더, 로봇 USD, 창고 장면)와 실행 명령은 [isaac/windows/README.md](isaac/windows/README.md)에 있습니다.
+
+| 무엇 | Windows | WSL |
+|---|---|---|
+| 주행(Nav2·AMCL, 지도 `maps/tandem_warehouse_isaac.yaml`) | `run_robot.bat --no-odom-tf --duration 600` | `isaac/nav_isaac.sh robot_1` |
+| 조작(입고 작업대 앞 정차, 시험 상자) | `run_robot.bat --no-odom-tf --pose=-8.53,-1.6,3.1416 --box=-9.38,-1.6,0.56 --duration 300` | `isaac/manip_isaac.sh robot_1` |
+
+- Isaac은 약 9 GB를 씁니다. 가제보와 함께 띄우지 않고, Isaac 둘을 겹쳐 띄우지 않습니다.
+- Isaac이 맡는 것은 차체·센서·관절뿐입니다. 가제보의 ros2_control 대신 `isaac/arm_bridge.py`가 팔 궤적·집게 Action을 냅니다. 운송 시나리오 전체(두 대, 작업 관리)는 아직 Isaac에서 돌리지 않았습니다.
+- 확인한 것과 겪은 문제는 [docs/experiments.md](docs/experiments.md)의 4·5절에 있습니다.
+
 ### 시연 스크립트
 
 | 스크립트 | 내용 |
@@ -255,7 +271,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 |---|---|
 | `sim_fleet.sh` | 창고 월드에 로봇 여러 대 생성 (기본: `robot_1 robot_2`, 4대까지) |
 | `sim_single.sh` | 로봇 한 대만 생성 |
-| `nav.sh <robot_id>` | 위치 추정(지도 서버 + AMCL)과 Nav2 실행 |
+| `nav.sh <robot_id>` | 위치 추정(지도 서버 + AMCL, `config/localization_a200.yaml`)과 Nav2 실행 |
 | `slam.sh`, `make_map.sh` | SLAM으로 지도를 새로 작성 |
 | `sim_stop.sh` | 이 프로젝트의 시뮬레이션 프로세스 전부 종료 |
 | `view_rviz.sh [robot_id]` | 로봇 한 대의 주행 화면을 RViz2로 연다 (창을 닫으면 시뮬레이션도 끝난다) |
@@ -285,7 +301,7 @@ src/
   ts_executor       (A) 로봇별 실행 계층: 최종 구동 게이트, 로컬 작업 실행기(실행 원장, 배정 확인, 조작 lease 발급) (C++)
   ts_docking        정밀 정차 액션 서버: 라이다로 작업대 앞면을 보고 목표 자세에 정차 (C++)
   ts_manipulation   (C) 조작 액션 서버: MoveIt으로 UR5e·집게 제어 (C++)
-  ts_perception     깊이 영상에서 상자·적재함 위치 찾기, 집게 상태 감시, 컬러 영상에서 상자·로봇·사람 인식 (Python, YOLO11n ONNX)
+  ts_perception     깊이 영상(32FC1·16UC1)에서 상자·적재함 위치 찾기, 집게 상태 감시, 컬러 영상에서 상자·로봇·사람 인식 (Python, YOLO11n ONNX)
   ts_operations     (D) 작업 관리: 작업 등록, 팀 배정, 단계 지휘, 통로 허가, 재고 기록, 보류·실패 사건·격리,
                     입력 상식 검사, 실행 원장과 재시작 복원, Fleet(로봇 상태·배정 세대·예비 재배정), 관제 화면 중계 (Python)
   ts_power          배터리 모의, 저전력 감시, 충전 액션 (Python)
@@ -296,10 +312,13 @@ src/
   ts_grasp_ml       집기 성공 확률: 집기 직전의 인식 결과로 성공 확률을 낸다, 참고값. 집기 후보 묶음 게시 (Python, XGBoost)
   ts_agent          중앙 Agent: 상태를 읽고 다음 회차 계획을 만들어 작업 관리에 제출. 로봇별 Agent: 자기 로봇의 집기 후보 선호·보류 요청을 제안 (Python, 추론은 모의 LLM 또는 Ollama의 로컬 LLM)
 robots/             로봇별 Clearpath 구성(robot.yaml)과 URDF/SRDF, 덧붙이는 것(extras.urdf.xacro: 집게 감지 센서·카메라·적재함), 공용 정의(common/: 카메라·집게 감지 센서·적재함)
-config/             Nav2 설정(nav2_a200.yaml), 통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml),
-                    공용 감독기의 허용 목록(supervision.yaml), 로봇별 역할·공구·적재함(fleet.yaml)
-maps/               점유 지도 (pgm/yaml)
-worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성
+config/             Nav2 설정(nav2_a200.yaml), 위치 추정 설정(localization_a200.yaml, 가제보·Isaac·실로봇 공통),
+                    통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml),
+                    공용 감독기의 허용 목록(supervision.yaml), 로봇별 역할·공구·적재함(fleet.yaml), 발신자 인증 원본(security/)
+maps/               점유 지도 (pgm/yaml). 가제보 SLAM 지도와 Isaac 장면에서 자른 지도(tandem_warehouse_isaac)
+worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성. Isaac 장면의 관제 화면용 JSON·GLB
+isaac/              Isaac Sim 연결: 로봇 실행(run_robot.py, Windows), 창고 장면 짓기(build_warehouse.py), 팔·집게 중계(arm_bridge.py),
+                    주행·조작 계층 기동(nav_isaac.sh, manip_isaac.sh), 지도 만들기(make_map.py), Windows 쪽 준비(windows/)
 dashboard/          관제 화면 (index.html)
 models/             학습한 모델과 정상 주행 모음 (실행하면 만들어진다. 깃에 넣지 않는다)
 datasets/, runs/    YOLO 학습 영상과 학습 기록 (만들면 생긴다. 깃에 넣지 않는다)
@@ -346,6 +365,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 보안을 켜지 않으면(`TS_SECURITY` 기본 `0`) 운영자 서비스, 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다. 켜면 막히지만 센서·`tf`·`/clock`은 보호 밖이고, 보안 밖 프로세스도 로봇을 세울 수는 있습니다([docs/control-auth.md](docs/control-auth.md)의 6절).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
 - 조작 로봇의 예비 재배정은 3대로만 통과했습니다(4대에서는 시뮬레이션 속도가 시간 유효성 하한에 걸림). 고장 로봇이 입고 도크나 선반의 진입로를 막으면 바꾸지 않고 팀을 격리할 뿐, 치운 뒤 이어 가거나 다른 도크로 돌리는 절차는 없습니다. 두 팀 동시 운영은 짧은 운송(상자 2~4개)만 시험했고, 그 중 고장·장시간 운영은 하지 않았습니다.
-- 시뮬레이션 전용입니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
+- Isaac Sim에서는 로봇 한 대로 주행과 정차 상태의 조작만 확인했습니다. 팔이 움직이면 차체가 1~2 cm 밀리고, 손목 카메라 컬러 영상은 Windows → WSL로 초당 약 1장만 닿습니다([docs/experiments.md](docs/experiments.md)의 5.4절).
+- 아직 실제 로봇에서 돌린 적은 없습니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
 
 구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에, 설계 시나리오별 구현·시험 상태와 흐름도는 [docs/scenarios/](docs/scenarios/README.md)에 정리했습니다.
