@@ -89,6 +89,10 @@ sleep 6
 # 생성기가 모르는 중계(집게 센서·적재 광선)와 라이다 발행 깊이(TS_LIDAR_DEPTH)도 같은 설정에 넣는다.
 # 중계는 생성기 출력과 같은 enclave(platform_<id>)로 띄운다(cmd_vel 중계가 보호 이름을 쓴다). 0이면 예전 방식이다
 MERGE=${TS_MERGE_BRIDGES:-1}
+# 가제보 속도 조정 2단계(docs/fleet.md 7절): 아무도 보지 않는 카메라는 그리지 않고(TS_LAZY_CAMERAS, 기본 1),
+# 라이다 렌더 주기를 낮춘다(TS_SIM_LIDAR_HZ, 기본 20. 비우면 생성기 값 40 그대로). 둘 다 합치기(MERGE=1)에서만 쓴다
+LAZY_CAMERAS=${TS_LAZY_CAMERAS:-1}
+SIM_LIDAR_HZ=${TS_SIM_LIDAR_HZ-20}
 extras_of() {   # 로봇의 extras.urdf.xacro가 불러오는 직접 넣은 센서의 중계 인자
   local x="$TS_WS/robots/$1/extras.urdf.xacro"
   grep -q "grip_sensor.urdf.xacro" "$x" 2>/dev/null && echo "/$1/sensors/grip_sensor/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan"
@@ -108,7 +112,11 @@ if [ "$MERGE" = 1 ]; then
       ARGS=()
       [ ${#EX[@]} -gt 0 ] && ARGS+=(--extra "${EX[@]}")
       [ -n "$TS_LIDAR_DEPTH" ] && ARGS+=(--lidar-depth "$TS_LIDAR_DEPTH")
+      [ "$LAZY_CAMERAS" = 1 ] && ARGS+=(--lazy-cameras)
       python3 "$TS_WS/scripts/merge_bridges.py" "$S" "${ARGS[@]}"
+      # 2D 라이다 렌더 주기(시뮬레이션에서만): 실물 UST는 40 Hz지만 가제보에서는 GPU 라이다 8개가 가장 큰 비용이다.
+      # 제어기 20 Hz·지역 지도 5 Hz·충돌 감시 1초 제한에는 20 Hz로 충분하다. 실물 설정(robot.yaml)은 그대로다
+      [ -n "$SIM_LIDAR_HZ" ] && sed -i -E "/<xacro:hokuyo_ust /s/update_rate=\"[0-9.]+\"/update_rate=\"$SIM_LIDAR_HZ\"/" "$S/robot.urdf.xacro"
     ) &
     GEN_PIDS+=($!)
   done
