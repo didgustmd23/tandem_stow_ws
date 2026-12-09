@@ -23,6 +23,10 @@
   role       MANIPULATOR 또는 TRANSPORTER
   backend    mock(기본) | ollama.  mock_policy, mock_fault, mock_delay, mock_busy / ollama_url, ollama_model
   timeout    추론 한 번의 시간 제한(벽시계 초, 기본 20)
+  조작 로봇만: 관측 영상을 요청에 붙인다(영상을 읽는 모델이 후보의 숫자에 없는 것을 보게, image_input.py)
+  image_topic      컬러 영상 토픽(로봇 namespace 기준, 기본 sensors/camera_2/color/image). 빈 글이면 영상을 쓰지 않는다
+  image_max_age    받은 지 이 초가 지난 영상은 붙이지 않는다(기본 2). 영상이 없으면 글로만 묻는다
+  image_width      붙이기 전에 줄일 너비(픽셀, 기본 640)
 """
 import json
 import threading
@@ -32,10 +36,12 @@ import uuid
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
+from sensor_msgs.msg import Image
 
+from ts_agent.image_input import LatestImage, encode_image
 from ts_agent.plan_format import FormatError
 from ts_agent.proposal_format import ACTION_IDS, parse_proposal
 from ts_agent.robot_backend import make_robot_backend
@@ -125,8 +131,15 @@ class RobotAgent(Node):
         self.create_subscription(AgentReceiveState, '/fleet/agent/receive_state', self.on_receive_state,
                                  QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                                             durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.image, self.image_width, topic = None, int(p('image_width', 640).value), ''
+        if self.role == 'MANIPULATOR':
+            topic = str(p('image_topic', 'sensors/camera_2/color/image').value).strip('/')
+            if topic:
+                self.image = LatestImage(max_age=float(p('image_max_age', 2.0).value))
+                self.create_subscription(Image, f'/{self.robot_id}/{topic}', self.image.put, qos_profile_sensor_data)
         self.create_timer(1.0, self.publish_state)
-        self.get_logger().info(f'로봇 Agent 시작: {self.agent_id}({self.role}), 백엔드 {self.backend.model_id}, 세션 {self.session}')
+        self.get_logger().info(f'로봇 Agent 시작: {self.agent_id}({self.role}), 백엔드 {self.backend.model_id}, 세션 {self.session}'
+                               + (f', 영상 /{self.robot_id}/{topic}' if self.image else ''))
 
     def publish_state(self):
         self.state_pub.publish(AgentReasoningState(
@@ -185,12 +198,13 @@ class RobotAgent(Node):
         """추론 한 번: 백엔드에 묻고, 형식을 검사하고, 제안을 낸다(작업 스레드에서 돈다)."""
         try:
             self.set_state(AgentReasoningState.REASONING)
-            user = user_prompt(view, self.feedback)
+            images, seen = self.attach_image()
+            user = user_prompt(dict(view, image_attached=bool(images)) if self.image else view, self.feedback)
             box, t0 = {}, time.monotonic()
 
             def ask():
                 try:
-                    box['text'] = self.backend.complete(self.system, user)
+                    box['text'] = self.backend.complete(self.system, user, images)
                 except Exception as e:
                     box['error'] = f'{type(e).__name__}: {e}'
 
@@ -231,11 +245,24 @@ class RobotAgent(Node):
             self.proposal_pub.publish(msg)
             what = parsed['candidate_id'] if parsed['action'] == 'PREFER_CANDIDATE' else parsed['reason_code']
             self.get_logger().info(f'제안 {msg.proposal_id} 제출: {parsed["action"]} {what}, 근거 snapshot {msg.snapshot_id}, '
-                                   f'추론 {self.latency:.2f}초')
+                                   f'추론 {self.latency:.2f}초' + (f', {seen}' if seen else ''))
             self.publish_state()
         finally:
             with self.lock:
                 self.busy = False
+
+    def attach_image(self):
+        """요청에 붙일 영상 목록과 기록용 한 줄. 조작 로봇이 아니거나, 영상이 없거나 낡았으면 빈 목록이다.
+        이 영상은 근거 상태로 적지 않는다(작업 관리가 다시 확인할 수 없다). 근거는 그대로 후보 묶음이다."""
+        if self.image is None:
+            return [], ''
+        msg, age = self.image.fresh()
+        if msg is None:
+            return [], ('영상 없음' if age is None else f'영상 낡음({age:.1f}초)')
+        data = encode_image(msg, self.image_width)
+        if data is None:
+            return [], f'영상 형식을 읽지 못함({msg.encoding})'
+        return [data], f'영상 {msg.width}x{msg.height}({age:.1f}초 전)'
 
     def discard(self, error):
         """답을 버린다(FALLBACK). 작업 관리에는 아무것도 보내지 않는다."""

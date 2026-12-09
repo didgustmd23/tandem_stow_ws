@@ -128,3 +128,13 @@ def test_make_backend_knows_ollama():
 
 def test_read_stats_handles_missing_fields():
     assert read_stats({})['total_s'] == 0 and read_stats({})['output_tokens'] == 0
+
+
+def test_images_ride_on_the_user_message(fake):
+    server = fake(lambda body: chat('{}'))
+    backend = OllamaBackend(url=server.url)
+    backend.complete('s', 'u', ['QUJD'])
+    backend.complete('s', 'u')                                   # 영상이 없으면 images 키도 없다(글만 받는 모델과 같다)
+    with_image, without = server.requests[0][1]['messages'], server.requests[1][1]['messages']
+    assert with_image[1]['images'] == ['QUJD'] and 'images' not in with_image[0]
+    assert 'images' not in without[1]

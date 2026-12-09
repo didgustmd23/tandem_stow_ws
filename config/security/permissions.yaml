@@ -27,7 +27,8 @@ enclaves:
     subscribe: [rt/fleet/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
   agent_@R@:                  # 로봇별 Agent(예비 포함, docs/agent.md 4대로 넓히는 조건): 그 로봇의 snapshot만 읽는다.
     publish: [rt/fleet/agent/agent_@R@/*]                 # 자리에 앉지 않은 Agent의 제안은 창구가 UNBOUND로 받지 않는다
-    subscribe: [rt/@R@/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state]
+    subscribe: [rt/@R@/agent/snapshot, rt/fleet/agent/decision, rt/fleet/agent/receive_state,
+                rt/@R@/sensors/camera_2/color/image]  # 조작 로봇 Agent가 관측 영상을 LLM에 붙인다(읽기만)
   dashboard:                  # 관제 화면 중계: 읽기. 쓰기는 통로 가중치 요청 하나(화면에서 한 번 더 확인한 것)
     subscribe: [rt/fleet/agent/*/reasoning_state, rt/fleet/agent/receive_state, rt/*/battery_state, rt/*/amcl_pose,
                 rt/*/actuation_state, rt/fleet/time_validity]

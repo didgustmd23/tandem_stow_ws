@@ -19,7 +19,6 @@ from ts_agent.prompts import read_request
 
 QUEUED, FREE = 1, 1
 
-
 # 추론 시간 흉내(부하 측정용, docs/agent.md "4대로 넓히는 조건"의 6): 코어 하나를 delay_s 동안 바쁘게 돌리는 별도 프로세스.
 # 같은 PC에서 CPU로 추론하는 경우의 비관적 근사다(실제 LLM 서버도 Agent 노드 밖의 프로세스다)
 BUSY = '''import sys, time
@@ -42,8 +41,9 @@ def pretend_inference(delay_s, busy=False):
 class Backend:
     model_id = 'none'
 
-    def complete(self, system, user):
-        """지시문(system)과 요청(user)을 받아 답의 글을 돌려준다. 실패하면 예외를 던진다."""
+    def complete(self, system, user, images=None):
+        """지시문(system)과 요청(user)을 받아 답의 글을 돌려준다. 실패하면 예외를 던진다.
+        images: 요청에 붙이는 영상(base64 JPEG 글의 목록). 영상을 읽지 못하는 백엔드는 무시한다."""
         raise NotImplementedError
 
 
@@ -72,7 +72,7 @@ class MockBackend(Backend):
         self.policy, self.fault, self.delay_s, self.busy = policy, fault, float(delay_s), bool(busy)
         self.model_id = f'mock:{policy}' + (f'+{fault}' if fault else '')
 
-    def complete(self, system, user):
+    def complete(self, system, user, images=None):
         pretend_inference(self.delay_s, self.busy)
         if self.fault == 'malformed':
             return '계획은 다음과 같습니다: 먼저 상자를 집고, 그다음 선반으로 갑니다.'
@@ -195,9 +195,12 @@ class OllamaBackend(Backend):
         self.model_id = f'ollama:{model}'
         self.last = {}                                # 마지막 답의 계측값(토큰 수, 시간)
 
-    def payload(self, system, user):
+    def payload(self, system, user, images=None):
+        request = dict(role='user', content=user)
+        if images:
+            request['images'] = list(images)          # Ollama: 메시지에 base64 영상을 붙인다(영상을 읽는 모델만 쓴다)
         body = dict(model=self.model, stream=False, think=self.think, keep_alive=self.keep_alive,
-                    messages=[dict(role='system', content=system), dict(role='user', content=user)],
+                    messages=[dict(role='system', content=system), request],
                     options=dict(temperature=self.temperature, num_ctx=self.num_ctx, num_predict=self.max_tokens))
         if self.structured == 'schema':
             body['format'] = self.schema
@@ -211,9 +214,9 @@ class OllamaBackend(Backend):
         with urllib.request.urlopen(request, timeout=self.request_timeout) as response:
             return json.loads(response.read().decode())
 
-    def complete(self, system, user):
+    def complete(self, system, user, images=None):
         try:
-            reply = self.post('/api/chat', self.payload(system, user))
+            reply = self.post('/api/chat', self.payload(system, user, images))
         except urllib.error.HTTPError as e:
             raise RuntimeError(f'OLLAMA_HTTP_{e.code}:{e.read().decode(errors="replace")[:200]}')
         except (urllib.error.URLError, OSError) as e:
