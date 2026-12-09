@@ -20,6 +20,7 @@
   mock_policy  모의 LLM의 정책: rule | last_rack
   mock_fault   모의 LLM이 일부러 낼 잘못(backend.py 참고). 기본은 없음
   mock_delay   모의 LLM의 응답 지연(초)
+  mock_busy    그 지연 동안 코어 하나를 바쁘게 돌린다(같은 PC에서 CPU로 추론하는 경우의 부하 흉내)
   timeout      추론 한 번의 시간 제한(벽시계 초, 기본 20)
 """
 import json
@@ -75,7 +76,8 @@ class CentralAgent(Node):
         if name == 'mock':
             options = dict(policy=self.declare_parameter('mock_policy', 'rule').value,
                            fault=self.declare_parameter('mock_fault', '').value,
-                           delay_s=self.declare_parameter('mock_delay', 0.0).value)
+                           delay_s=self.declare_parameter('mock_delay', 0.0).value,
+                           busy=self.declare_parameter('mock_busy', False).value)
         elif name == 'ollama':
             options = dict(url=self.declare_parameter('ollama_url', '').value,
                            model=self.declare_parameter('ollama_model', 'qwen3.5:9b').value,

@@ -2,14 +2,17 @@
 <!-- Cyclone DDS 설정(시험용). RMW_IMPLEMENTATION=rmw_cyclonedds_cpp 와 함께
      CYCLONEDDS_URI=file://<작업공간>/config/cyclonedds.xml 로 쓴다.
      기본 설정으로는 프로세스가 많아(로봇 두 대, 노드 100여 개) "참여자 번호를 배정할 수 없다"며 노드가 만들어지지 않았다.
-     참여자 번호를 쓰지 않고, 멀티캐스트로 서로 찾게 한다. -->
+     참여자 번호를 쓰지 않고, 멀티캐스트로 서로 찾게 한다.
+     멀티캐스트는 참여자 발견(SPDP)에만 쓰고 데이터는 받는 쪽마다 유니캐스트로 보낸다(spdp). 데이터까지 멀티캐스트로 보내면
+     같은 PC의 모든 참여자(ROS 프로세스 100여 개)의 수신 스레드가 메시지마다 깨어나 자기 것이 아닌 것을 버려,
+     두 팀 운영의 RTF가 평균 0.84로 떨어졌다(spdp는 0.91,docs/agent.md "부하 측정"의 멀티캐스트 비교). -->
 <CycloneDDS xmlns="https://cdds.io/config">
   <Domain id="any">
     <General>
       <Interfaces>
         <NetworkInterface name="eth0" multicast="true"/>
       </Interfaces>
-      <AllowMulticast>true</AllowMulticast>
+      <AllowMulticast>spdp</AllowMulticast>
     </General>
     <Discovery>
       <ParticipantIndex>none</ParticipantIndex>

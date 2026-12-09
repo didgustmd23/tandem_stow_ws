@@ -24,6 +24,7 @@
     받는 제안 종류는 NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD뿐이다(배정·재시도·재개 검토·등록 지점 이동은 없다).
   - snapshot에는 지금 구현된 영역만 있다(안전·구동·위치 건전성은 없다. 조작 후보와 적재 판정은 로봇별 snapshot에만 있다).
 """
+import collections
 import copy
 import hashlib
 import json
@@ -45,6 +46,7 @@ CANDIDATE_MAX_AGE = 3.0                        # 이보다 오래된 후보 묶�
 # 발신자 위반으로 세는 사유(설계 5.2절: 권한·근거·대상 위반과 빈도 초과). 형식 오류·낡은 snapshot은 품질 문제라 세지 않는다
 VIOLATIONS = {'AUTH_FAILED', 'TARGET_OUT_OF_SCOPE', 'PERMISSION_DENIED', 'EVIDENCE_MISMATCH', 'RATE_LIMITED'}
 QUARANTINE_AFTER = 3                           # 한 수신 세대에서 위반이 이만큼 쌓이면 격리한다(개발 초깃값)
+AREA_HISTORY = 256                             # 팀 영역 지문을 남기는 snapshot 수(이보다 오래된 근거는 낡은 것으로 본다)
 RATE_WINDOW, RATE_LIMIT = 60.0, 12             # 이 시간(단조 시계 초) 안에 받는 계획 수의 상한(개발 초깃값)
 BUSY_STATES = (GroupTask.STATE_ASSIGNED, GroupTask.STATE_RUNNING, GroupTask.STATE_RETRY_PENDING)
 OPEN_STATES = (GroupTask.STATE_QUEUED,) + BUSY_STATES
@@ -70,6 +72,7 @@ class AgentDesk:
             mode = 'ADVISORY'
         self.mode = mode
         self.snapshot_id, self.digest, self.snapshot = 0, None, None
+        self.areas = collections.OrderedDict()        # snapshot_id -> {팀: 영역 지문}
         # 로봇별 Agent: Fleet의 모든 로봇(예비 포함)에 하나씩 등록한다. 권한은 팀 자리에 앉았을 때만 있다(결합, sync_bindings).
         # 자기 로봇만 대상으로 제안할 수 있다(docs/agent.md "4대로 넓히는 조건" 1)
         self.robot_agents = {f'agent_{rid}': dict(agent_id=f'agent_{rid}', robot_id=rid, role=r['role'])
@@ -281,6 +284,36 @@ class AgentDesk:
             corridor.pop('corridor_revision'), corridor.pop('active_grant_id')
         return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()
 
+    @staticmethod
+    def team_digests(snapshot):
+        """팀 영역별 지문(설계 "상태 수락은 snapshot_id와 영역별 revision·배정 세대 대조를 주 조건으로 한다").
+        그 팀의 계획·제안에 영향을 주는 것만 담는다: 팀(인계 잠금 제외), 팀 로봇(잔량 수치 제외, 배정 세대 포함),
+        팀의 작업과 그 팀 입고 지점의 미배정 작업(단계·메시지 제외), 팀의 자리, 팀 로봇의 빠진 입력, 통로 폐쇄 여부, 모드.
+        통로의 점유는 넣지 않는다: 다른 팀의 운행으로 늘 바뀌고, 통로는 실행 때 허가를 따로 받는다.
+        두 팀 운영에서 다른 팀 입고 도크에 상자가 들어올 때마다 snapshot_id가 올라, 추론 10초 남짓의 중앙 계획이
+        모두 낡은 것이 됐다(docs/agent.md "실제 LLM으로 운송 시나리오")."""
+        s = json.loads(json.dumps(snapshot))
+        closed = sorted(c['corridor_id'] for c in s['corridors'] if c.get('closed'))
+        out = {}
+        for team in s['teams']:
+            tid = team['team_id']
+            robots = [{k: v for k, v in r.items() if k != 'battery_percent'} for r in s['robots'] if r['team_id'] == tid]
+            mine = tuple(f"{r['robot_id']}/" for r in robots)
+            area = dict(mode=s['mode'], closed=closed,
+                        team={k: v for k, v in team.items() if k != 'handover_locked'}, robots=robots,
+                        tasks=[{k: v for k, v in t.items() if k not in ('step', 'message')} for t in s['tasks']
+                               if t['team_id'] == tid or (not t['team_id'] and t['source_location_id'] == team['station_id'])],
+                        slots=[x for x in s['slots'] if x['team_id'] == tid],
+                        missing=[m for m in s['missing_sources'] if m.startswith(mine)])
+            out[tid] = hashlib.sha256(json.dumps(area, sort_keys=True).encode()).hexdigest()
+        return out
+
+    def area_unchanged(self, snapshot_id, team_id):
+        """snapshot_id 때와 지금, 그 팀 영역이 같은가. 그때의 기록이 없으면(오래됐거나 모르는 번호) 같지 않은 것으로 본다:
+        최신성이 불명확하면 승인하지 않는다."""
+        then, now = self.areas.get(snapshot_id), self.areas.get(self.snapshot_id)
+        return bool(then and now and team_id and team_id in then and then[team_id] == now.get(team_id))
+
     def refresh(self):
         """상태를 다시 묶고, 내용이 바뀌었으면 snapshot_id를 올린다. 최신 snapshot(사전)을 돌려준다."""
         with self.node.lock:
@@ -289,6 +322,10 @@ class AgentDesk:
             if digest != self.digest:
                 self.snapshot_id += 1
                 self.digest = digest
+                # 팀 영역 지문은 번호마다 남긴다(영역은 relevant에 든 값만 쓰므로 번호가 같으면 영역도 같다)
+                self.areas[self.snapshot_id] = self.team_digests(snapshot)
+                while len(self.areas) > AREA_HISTORY:
+                    self.areas.popitem(last=False)
             snapshot['snapshot_id'] = self.snapshot_id
             self.snapshot = snapshot
             return snapshot
@@ -375,7 +412,7 @@ class AgentDesk:
         reason, detail = self.gate(agent_id, msg)
         ok = not reason
         if ok:
-            ok, reason, detail = validate_proposal(proposal, snapshot, scope)
+            ok, reason, detail = validate_proposal(proposal, snapshot, scope, self.area_unchanged)
         hold_id, merged = '', False
         if ok and action == 'REQUEST_HOLD':
             # 예산은 자리마다 센다: 예비 재배정으로 로봇이 바뀌어도 같은 작업의 예산이 새로 생기지 않는다
@@ -436,7 +473,7 @@ class AgentDesk:
         reason, detail = self.gate(agent, msg)
         ok = not reason
         if ok:
-            ok, reason, detail = validate(plan, snapshot)
+            ok, reason, detail = validate(plan, snapshot, self.area_unchanged)
         if ok:
             self.note_session(agent, msg)
         decision = AgentDecision.REJECTED

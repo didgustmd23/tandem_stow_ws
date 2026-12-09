@@ -8,6 +8,8 @@
 """
 import json
 import os
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -16,6 +18,25 @@ from ts_agent.plan_format import FAIL_TERMINATE, OPERATIONS, ROLES
 from ts_agent.prompts import read_request
 
 QUEUED, FREE = 1, 1
+
+
+# 추론 시간 흉내(부하 측정용, docs/agent.md "4대로 넓히는 조건"의 6): 코어 하나를 delay_s 동안 바쁘게 돌리는 별도 프로세스.
+# 같은 PC에서 CPU로 추론하는 경우의 비관적 근사다(실제 LLM 서버도 Agent 노드 밖의 프로세스다)
+BUSY = '''import sys, time
+end = time.monotonic() + float(sys.argv[1])
+while time.monotonic() < end:
+    pass
+'''
+
+
+def pretend_inference(delay_s, busy=False):
+    """모의 LLM의 응답 지연. busy가 아니면 잠만 잔다(다른 컴퓨터의 추론 서버를 기다리는 것과 같다)."""
+    if delay_s <= 0:
+        return
+    if busy:
+        subprocess.run([sys.executable, '-c', BUSY, str(delay_s)], check=False)
+    else:
+        time.sleep(delay_s)
 
 
 class Backend:
@@ -44,15 +65,15 @@ class MockBackend(Backend):
       other_slot    다른 팀의 자리에 놓는다      → 작업 관리가 거절(TARGET_OUT_OF_SCOPE)
       no_confirm    적재 확인 없이 출발시킨다    → 작업 관리가 거절(PERMISSION_DENIED)
       spoof         발신자·plan_id를 써 넣는다   → 어댑터가 그 필드를 버린다(계획 자체는 정상)
+    delay_s, busy   응답 지연(초)과 그동안 코어 하나를 쓰는지(pretend_inference). 부하 측정에 쓴다
     """
 
-    def __init__(self, policy='rule', fault='', delay_s=0.0):
-        self.policy, self.fault, self.delay_s = policy, fault, float(delay_s)
+    def __init__(self, policy='rule', fault='', delay_s=0.0, busy=False):
+        self.policy, self.fault, self.delay_s, self.busy = policy, fault, float(delay_s), bool(busy)
         self.model_id = f'mock:{policy}' + (f'+{fault}' if fault else '')
 
     def complete(self, system, user):
-        if self.delay_s > 0:
-            time.sleep(self.delay_s)
+        pretend_inference(self.delay_s, self.busy)
         if self.fault == 'malformed':
             return '계획은 다음과 같습니다: 먼저 상자를 집고, 그다음 선반으로 갑니다.'
         team_id, snapshot = read_request(user)

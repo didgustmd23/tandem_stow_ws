@@ -21,7 +21,7 @@
 매개변수
   robot_id   대상 로봇(기본: namespace)
   role       MANIPULATOR 또는 TRANSPORTER
-  backend    mock(기본) | ollama.  mock_policy, mock_fault, mock_delay / ollama_url, ollama_model
+  backend    mock(기본) | ollama.  mock_policy, mock_fault, mock_delay, mock_busy / ollama_url, ollama_model
   timeout    추론 한 번의 시간 제한(벽시계 초, 기본 20)
 """
 import json
@@ -105,7 +105,8 @@ class RobotAgent(Node):
         self.agent_id = f'agent_{self.robot_id}'
         name = p('backend', 'mock').value
         if name == 'mock':
-            options = dict(policy=p('mock_policy', 'best').value, fault=p('mock_fault', '').value, delay_s=p('mock_delay', 0.0).value)
+            options = dict(policy=p('mock_policy', 'best').value, fault=p('mock_fault', '').value, delay_s=p('mock_delay', 0.0).value,
+                           busy=p('mock_busy', False).value)
         else:
             options = dict(url=p('ollama_url', '').value, model=p('ollama_model', 'qwen3.5:9b').value)
         self.backend = make_robot_backend(name, self.role, **options)

@@ -224,3 +224,26 @@ def test_hold_budget_seat_key():
     assert budget.take('agent_robot_3', 'task-0001', 'GRASP_UNLIKELY', seat='team_1/manipulator') == (True, 'hold-task-0001-1', True)
     assert budget.take('agent_robot_3', 'task-0001', 'BATTERY_LOW', seat='team_1/manipulator') == (False, 'AGENT_LIMIT:1', False)
     assert budget.take('agent_robot_2', 'task-0001', 'BATTERY_LOW', seat='team_1/transport') == (True, 'hold-task-0001-2', False)
+
+
+def test_team_area_ignores_other_teams_and_corridor_traffic():
+    """두 팀 운영: 다른 팀 입고 도크의 새 작업·통로 점유는 snapshot_id를 올려도 team_1 영역을 바꾸지 않는다.
+    자기 팀 작업의 상태가 바뀌거나 통로가 폐쇄되면 바뀐다. 기록이 없는 번호는 같지 않은 것으로 본다."""
+    node = FakeNode(('team_1', 'team_2'))
+    node.corridors = {'C-01': dict(state='FREE', owner='', grant='', revision=1, weight=0.0)}
+    desk = AgentDesk(node, 'ADVISORY')
+    first = desk.refresh()['snapshot_id']
+    node.tasks['task-0002'] = dict(receipt='r2', object='box_002', team='', generation=0, state=1, step='',
+                                   source='IB-02', destination='', message='')
+    node.order.append('task-0002')
+    node.corridors['C-01'].update(state='OCCUPIED', owner='robot_3', grant='g1', revision=2)
+    second = desk.refresh()['snapshot_id']
+    assert second > first
+    assert desk.area_unchanged(first, 'team_1') and not desk.area_unchanged(first, 'team_2')
+    node.tasks['task-0001']['state'] = 2
+    third = desk.refresh()['snapshot_id']
+    assert not desk.area_unchanged(first, 'team_1') and desk.area_unchanged(second, 'team_2')
+    node.corridors['C-01']['weight'] = 100.0
+    desk.refresh()
+    assert not desk.area_unchanged(third, 'team_2')
+    assert not desk.area_unchanged(999, 'team_1') and not desk.area_unchanged(first, '')

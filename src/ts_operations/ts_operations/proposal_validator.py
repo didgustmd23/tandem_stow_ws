@@ -40,13 +40,14 @@ class Rejection(Exception):
         self.reason_code, self.detail = reason_code, detail
 
 
-def validate_proposal(proposal, snapshot, agent):
+def validate_proposal(proposal, snapshot, agent, area_unchanged=None):
     """제안을 검증한다. 통과면 (True, 'OK', ''), 아니면 (False, 사유 코드, 구체 사유).
     proposal: AgentProposal을 사전으로 바꾼 것. snapshot: 그 로봇 범위의 snapshot 사전.
-    agent: 등록된 발신자 dict(agent_id, robot_id, role, team_id)."""
+    agent: 등록된 발신자 dict(agent_id, robot_id, role, team_id).
+    area_unchanged(snapshot_id, team_id): 그 snapshot 때와 지금 그 팀 영역이 같은가(작업 관리가 준다). 없으면 번호만 본다."""
     try:
         action = check_schema(proposal)
-        check_fresh(proposal, snapshot)
+        check_fresh(proposal, snapshot, (agent or {}).get('team_id'), area_unchanged)
         check_scope(proposal, snapshot, agent)
         check_permission(proposal, action, agent)
         check_candidate_set(proposal, snapshot, action)
@@ -100,8 +101,11 @@ def candidate_set(snapshot, set_id):
     return next((s for s in snapshot.get('candidate_sets', []) if s['candidate_set_id'] == set_id), None)
 
 
-def check_fresh(proposal, snapshot):
-    if proposal.get('snapshot_id') != snapshot['snapshot_id']:
+def check_fresh(proposal, snapshot, team_id='', area_unchanged=None):
+    """근거 snapshot이 지금 것이거나, 번호는 올랐어도 자기 팀 영역이 그대로면 통과(계획과 같은 규칙).
+    후보 묶음·장면은 따로 본다(check_candidate_set)."""
+    if proposal.get('snapshot_id') != snapshot['snapshot_id'] and not (
+            area_unchanged and area_unchanged(proposal.get('snapshot_id'), team_id)):
         raise Rejection('STALE_SNAPSHOT', f'{proposal.get("snapshot_id")}!={snapshot["snapshot_id"]}')
 
 

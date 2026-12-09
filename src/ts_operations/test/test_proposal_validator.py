@@ -74,6 +74,19 @@ def test_candidate_is_only_for_preference():
 def test_stale_snapshot_and_scene_are_not_violations():
     """낡은 snapshot, 사라진 후보 묶음, 바뀐 장면은 STALE_SNAPSHOT이다(발신자 위반으로 세지 않는 사유)."""
     assert validate_proposal(proposal('PREFER_CANDIDATE', snapshot_id=7), snapshot(), MANIP)[:2] == (False, 'STALE_SNAPSHOT')
+
+
+def test_old_snapshot_passes_when_own_team_area_is_unchanged():
+    """다른 팀만 바뀐 사이에 온 제안은 통과(자기 팀 영역으로 본다). 후보 묶음·장면 검사는 그대로다."""
+    old = proposal('PREFER_CANDIDATE', snapshot_id=7)
+    asked = []
+    same = lambda sid, team: asked.append((sid, team)) or True
+    assert validate_proposal(old, snapshot(), MANIP, same)[:2] == (True, 'OK')
+    assert asked == [(7, 'team_1')]
+    assert validate_proposal(old, snapshot(), MANIP, lambda sid, team: False)[:2] == (False, 'STALE_SNAPSHOT')
+    gone = proposal('PREFER_CANDIDATE', snapshot_id=7,
+                    candidate=dict(candidate_set_id='cs-robot_1-3', candidate_id='fixed', scene_revision=3))
+    assert validate_proposal(gone, snapshot(), MANIP, same)[:2] == (False, 'STALE_SNAPSHOT')
     gone = proposal('PREFER_CANDIDATE', candidate=dict(candidate_set_id='cs-robot_1-3', candidate_id='fixed', scene_revision=3))
     assert validate_proposal(gone, snapshot(), MANIP) == (False, 'STALE_SNAPSHOT', 'CANDIDATE_SET_GONE:cs-robot_1-3')
     moved = proposal('PREFER_CANDIDATE', candidate=dict(candidate_set_id='cs-robot_1-4', candidate_id='fixed', scene_revision=3))

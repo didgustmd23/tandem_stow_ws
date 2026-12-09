@@ -4,9 +4,8 @@
   ollama  Ollama의 로컬 LLM(backend.OllamaBackend). 답을 그 역할의 제안 스키마로 묶는다
 """
 import json
-import time
 
-from ts_agent.backend import Backend, OllamaBackend
+from ts_agent.backend import Backend, OllamaBackend, pretend_inference
 from ts_agent.proposal_format import HOLD_REASONS, ROLE_ACTIONS
 from ts_agent.robot_prompts import GRASP_UNLIKELY_BELOW, open_task_ids, read_request
 
@@ -39,8 +38,8 @@ class MockRobotBackend(Backend):
       spoof        발신자·대상 로봇을 써 넣는다         → 어댑터가 그 필드를 버린다(제안 자체는 정상)
     """
 
-    def __init__(self, role, policy='best', fault='', delay_s=0.0):
-        self.role, self.policy, self.fault, self.delay_s = role, policy, fault, float(delay_s)
+    def __init__(self, role, policy='best', fault='', delay_s=0.0, busy=False):
+        self.role, self.policy, self.fault, self.delay_s, self.busy = role, policy, fault, float(delay_s), bool(busy)
         self.model_id = f'mock:{role.lower()}:{policy}' + (f'+{fault}' if fault else '')
 
     def decide(self, view):
@@ -71,8 +70,7 @@ class MockRobotBackend(Backend):
                     explanation=f'성공 확률 {best["success_probability"]:.2f}로 가장 높다')
 
     def complete(self, system, user):
-        if self.delay_s > 0:
-            time.sleep(self.delay_s)
+        pretend_inference(self.delay_s, self.busy)
         if self.fault == 'malformed':
             return '이 상자는 왼쪽에서 집는 편이 좋겠습니다.'
         view = read_request(user)

@@ -33,6 +33,15 @@ export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
 if [ "$RMW_IMPLEMENTATION" = rmw_cyclonedds_cpp ]; then
   export CYCLONEDDS_URI=${CYCLONEDDS_URI:-file://$TS_WS/config/cyclonedds.xml}
 fi
+# Agent의 로컬 LLM(Ollama) 주소. 주어지면 그대로 쓴다. WSL에서는 Ollama가 Windows에 있으므로 Windows 쪽 주소(기본 게이트웨이,
+# 재시작마다 바뀔 수 있다)로, 그 밖(실제 로봇 컴퓨터 등)은 같은 컴퓨터로 본다. Windows 쪽 준비는 docs/agent.md "WSL에서 Windows의 Ollama에 닿는 길"
+if [ -z "$TS_OLLAMA_URL" ]; then
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    export TS_OLLAMA_URL="http://$(ip route 2>/dev/null | awk '/^default/ {print $3; exit}'):11434"
+  else
+    export TS_OLLAMA_URL=http://localhost:11434
+  fi
+fi
 # 발신자 인증 1단계(docs/auth-design.md, docs/agent-auth.md): TS_SECURITY=1이면 작업 관리·Agent·관제 중계만 SROS2로 띄운다.
 # ROS_SECURITY_*를 셸 전체에 주면 Nav2 등 모든 노드가 enclave를 찾다가 뜨지 못하므로, 보안 노드의 명령 앞에만 TS_SEC_ENV를
 # 붙인다(꺼져 있으면 빈 값). 각 노드의 --enclave 인자는 보안이 꺼져 있으면 쓰이지 않는다. 키 저장소: scripts/security_setup.sh

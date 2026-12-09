@@ -121,7 +121,7 @@ flowchart LR
 | E-23 | Agent ID 사칭 | `demo_agent.sh` `forged`·`robot_forged`, `check_auth.py` | 통과 | 12-02. SROS2 권한(남의 경로 쓰기 거부, 보안 끈 프로세스 차단)과 필드 대조([../agent-auth.md](../agent-auth.md)) |
 | E-24-R | D 규칙의 보류·격리 | `load-lost`, `exhaust`, `demo_fleet.sh` B | 일부 | 무응답(`COMMUNICATION_LOST`) 경로 없음 |
 | E-24-A | Agent 보류·재검토 | — | 미구현 | 인증 후 ASSISTED가 먼저 |
-| E-25 | 후보 의견 없음·지연 | 후보 선호(시험용 모드) | 일부 | 의견이 없으면 기본 전략. 인증 없음 |
+| E-25 | 후보 의견 없음·지연 | 후보 선호(시험용 모드) | 일부 | 의견이 없으면 최대 3초(`preference_wait_s`) 기다린 뒤 기본 전략. 인증 없음 |
 | E-26 | 인증 미완료·shadow | `check_auth.py` G1·G2·H | 일부 | 인증 NONE·ENFORCED면 ASSISTED 거절, VERIFIED면 받음(12-02). 격리·shadow 중 ASSISTED 거절은 따로 시험하지 않음 |
 | E-31 | 반복 입고·배치 유실 | 재시작 시험, 판정기 | 일부 | 재전송 입고의 중복 등록 없음. 배치 결과 유실 주입 없음 |
 | E-32 | 지도·지점 변경 | — | 미구현 | |

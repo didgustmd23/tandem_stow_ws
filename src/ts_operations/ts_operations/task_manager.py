@@ -326,6 +326,10 @@ class TaskManager(Node):
         self.sim_apply = bool(self.declare_parameter('sim_apply_candidates', False).value)
         # 비교 시험의 대조군: 관측 단계와 의견 선택은 똑같이 하되 집기 Goal에 싣지 않는다(반영의 효과만 가르려고)
         self.sim_observe_only = bool(self.declare_parameter('sim_observe_only', False).value)
+        # 관측이 끝난 뒤 후보 선호를 기다리는 최대 초(벽시계). 조작 로봇 Agent는 관측 끝에 게시되는 후보 묶음을 보고 추론하므로
+        # (로컬 LLM 약 1.5초) 기다리지 않으면 의견이 늘 집기 Goal보다 늦는다. Goal을 보내기 전에 도착한 의견만 쓴다는 조건은
+        # 그대로다(설계 7.13절). Agent가 ACTIVE·결합 상태가 아니면 기다리지 않는다. 0이면 기다리지 않는다
+        self.preference_wait = max(0.0, float(self.declare_parameter('preference_wait_s', 3.0).value))
         if self.sim_apply and agent_mode != 'ADVISORY':
             self.get_logger().error('sim_apply_candidates는 agent_mode가 ADVISORY일 때만 켠다: 끈다')
             self.sim_apply = False
@@ -2149,6 +2153,10 @@ class TaskManager(Node):
                         message=r['message'])
             return None
         preference, why = self.agent.preference_for(robot, task['id'], started)
+        deadline = boottime() + self.preference_wait
+        while why == 'NO_OPINION' and boottime() < deadline and rclpy.ok():
+            time.sleep(0.1)                       # 의견이 아직 없을 때만 기다린다(Agent가 없거나 낡은 경우는 바로 끝)
+            preference, why = self.agent.preference_for(robot, task['id'], started)
         if preference is not None and self.sim_observe_only:
             why = 'OBSERVE_ONLY'                  # 대조군: 실을 수 있었지만 싣지 않는다
         self.record('candidate_preference', task_id=task['id'], robot=robot,

@@ -200,3 +200,19 @@ def test_no_planning_when_team_is_not_ready(change):
     snap = snapshot(2)
     change(snap)
     assert agent.ready_teams(snap) == []
+
+
+def test_pretend_inference_waits_and_busy_uses_a_core():
+    """부하 측정용 추론 흉내: 잠만 자는 것과 코어 하나를 쓰는 것 모두 정한 시간만큼 걸린다."""
+    import resource
+    import time
+    from ts_agent.backend import pretend_inference
+    t0 = time.monotonic()
+    pretend_inference(0.2)
+    assert time.monotonic() - t0 >= 0.2
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+    t0 = time.monotonic()
+    pretend_inference(0.3, busy=True)
+    assert time.monotonic() - t0 >= 0.3
+    assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before >= 0.2     # 별도 프로세스가 CPU를 썼다
+    assert MockBackend(delay_s=0.0, busy=True).busy

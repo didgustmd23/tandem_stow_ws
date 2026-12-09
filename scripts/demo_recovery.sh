@@ -19,6 +19,7 @@
 #            끝: 운송 로봇의 실행 계층이 LOST로 판정해 스스로 구동을 잠그고, 작업 관리가 팀의 주행을 세운다.
 #            두 작업은 FAILED. 로봇은 그 자리에 선다(사람이 확인해야 한다).
 #
+#   Agent: TS_AGENT_MODE=ADVISORY(와 TS_AGENT_BACKEND=ollama 등, scripts/agents.sh)를 주면 중앙·로봇별 Agent도 띄운다(기록만).
 #   관제 화면은 http://localhost:8765/ 로 본다. 끝나면 시뮬레이션을 스스로 종료한다. 띄워 두려면 환경 변수 TS_KEEP_SIM=1 을 준다.
 ARGS=(); SCENARIO=
 for a in "$@"; do
@@ -36,6 +37,7 @@ case "$SCENARIO" in
   *) echo "시나리오를 고른다: retry, exhaust 또는 load-lost"; exit 1 ;;
 esac
 source "$(dirname "$0")/pick_setup.sh" "${ARGS[@]}" --drive 2 || exit 1
+source "$(dirname "$0")/agents.sh" || { bash scripts/sim_stop.sh >/dev/null 2>&1; exit 1; }
 trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1; exit 0' INT TERM
 for d in box_detector tray_detector; do
   ros2 run ts_perception $d --ros-args -r __ns:=/robot_1 -r /tf:=tf -r /tf_static:=tf_static \
@@ -43,7 +45,9 @@ for d in box_detector tray_detector; do
 done
 : > log/ops_ledger.jsonl
 rm -f log/ops_ledger_state.json   # 시연은 빈 상태에서 시작한다(작업 관리는 상태 파일이 있으면 되살린다)
-$(ts_sec task_manager) ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true > log/task_manager.log 2>&1 &
+$(ts_sec task_manager) ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" > log/task_manager.log 2>&1 &
+start_agents
+announce_agents
 $(ts_sec dashboard) ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 echo "[시연] 시나리오 '$SCENARIO'. 관제 화면: http://localhost:8765/"
 if [ "$SCENARIO" = retry ]; then

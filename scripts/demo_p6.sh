@@ -71,13 +71,18 @@ if want F; then
 EXPECT=""
 TAG=${TS_P6_TAG:-F}
 stop_all
-note "F($TAG) 시작: 두 팀, 상자 4개, RTF 기록"
+note "F($TAG) 시작: 두 팀, 상자 4개, RTF 기록 (Agent ${TS_AGENT_MODE:-OFF}, 추론 지연 중앙 ${TS_AGENT_DELAY:-0}초·로봇별 ${TS_AGENT_DELAY_ROBOT:-${TS_AGENT_DELAY:-0}}초, CPU 사용 ${TS_AGENT_BUSY:-0})"
 start_demo 4 || { note "F 기동 실패"; tail -5 log/live_demo.log | tee -a $O; stop_all; exit 1; }
 sample "F_$TAG" & SAMPLER=$!
 R python3 scripts/rtf_probe.py "log/p6_rtf_$TAG.log" &
+# Agent 동시 추론·센서 수신(scripts/agent_load_probe.py). Agent를 끈 실행에서도 센서는 잰다(비교 기준)
+R python3 scripts/agent_load_probe.py "log/p6_agent_load_$TAG.json" &
 finish_demo "F($TAG)"
-pkill -TERM -f "[r]tf_probe.py"; sleep 2
+pkill -TERM -f "[r]tf_probe.py"; pkill -TERM -f "[a]gent_load_probe.py"; sleep 2
 note "F($TAG) $(tail -1 log/p6_rtf_$TAG.log)"
+# 제어 주기 초과: Nav2 제어기가 20 Hz를 지키지 못했다고 남긴 경고 수(로봇별)
+note "F($TAG) Nav2 제어 주기 초과 경고: $(for r in robot_1 robot_2 robot_3 robot_4; do echo -n "$r $(grep -a -c 'Control loop missed its desired rate' log/nav_$r.log 2>/dev/null) "; done)"
+note "F($TAG) Agent·센서: $(python3 -c "import json; print(json.dumps(json.load(open('log/p6_agent_load_$TAG.json')), ensure_ascii=False))" 2>/dev/null | cut -c1-1500)"
 stop_all
 fi
 
