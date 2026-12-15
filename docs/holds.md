@@ -24,6 +24,7 @@
 | `RECOVERY_EXHAUSTED` | 팀의 자동 복구가 끝남(재시도 예산 소진, 보유 상태 불명 등) | 없음 → 실패 |
 | `STATION_BLOCKED` | 싣지 못한 물체가 작업대에 남음 | 없음 → 입고 지점만 격리(로봇은 막지 않는다) |
 | `OPERATOR_HOLD` | 운영자·시험 하네스 | 재검토 요청이 와야 재판정. 30분(`operator_hold_limit`)을 넘기면 실패 |
+| `BATTERY_LOW`, `LOAD_UNCONFIRMED`, `GRASP_UNLIKELY` (출처 `AGENT`) | ASSISTED에서 로봇별 Agent의 보류 요청(E-24-A, 아래) | 재검토 요청이 와야 재판정. 120초(`agent_hold_limit`)가 지나면 요청이 없어도 한 번 재판정해 사유가 풀렸으면 풀고, 아니면 실패 |
 | `SAFE_STOP` | 전체 정지 요청 | 자동으로는 풀지 않는다. 운영자 사후 조치로만 해제(5절) |
 | `NODE_RESTART` | 공용 감독기가 맡은 노드가 죽어 재시작을 요청함 | 다시 떠서 준비되면 풀린다. 재시작 실패·예산 소진이면 실패([supervisor.md](supervisor.md)) |
 | `TIME_INVALID` | 시간 유효성(`/fleet/time_validity`)이 VALID가 아니거나 3초 넘게 끊김(sim time 정지·역행·RTF 이탈) | 다시 유효해지고 구동 상태·적재 판정을 새로 받으면 풀린다. 600초를 넘기면 실패([time.md](time.md)) |
@@ -47,7 +48,20 @@
 
 상태 토픽: `/fleet/holds`(보류 목록), `/fleet/mode`(Agent 모드와 시스템 상태 NORMAL/SAFE_STOP).
 
-`RequestHold`·`RequestResumeReview`·`CancelTask`는 설계 계약에 없는 이름이다. 계약의 Agent `REQUEST_HOLD`·`REQUEST_RESUME_REVIEW`가 ASSISTED에서 할 일을 시험하려고 두었다. Agent의 보류 요청은 지금도 ADVISORY라 기록만 한다.
+`RequestHold`·`RequestResumeReview`·`CancelTask`는 설계 계약에 없는 이름이다. 계약의 Agent `REQUEST_HOLD`·`REQUEST_RESUME_REVIEW`가 할 일을 운영자 쪽에서도 시험하려고 두었다.
+
+### Agent의 보류와 재검토 (ASSISTED, 설계 E-24-A)
+
+ADVISORY에서 Agent의 보류 요청은 기록만 한다. ASSISTED(발신자 인증 `VERIFIED`)에서는 검증과 예산을 통과한 요청이 실제 팀 보류가 된다.
+
+- **보류.** 사유는 Agent가 낸 사유 코드 그대로, 출처는 `AGENT`. 팀의 두 로봇을 막는다. 같은 팀·같은 사유의 보류가 이미 진행 중이면 그것에 합친다(`SAME_AS:<hold_id>`). 보류에는 건 Agent·로봇·자리(`team_1/transport` 등)·제안 ID가 남는다.
+- **보이는 범위.** 로봇별 snapshot의 `holds`에 그 자리가 건 진행 중 보류만 실린다.
+- **재검토 요청(`REQUEST_RESUME_REVIEW`).** 근거로 보류 하나(`hold:<hold_id>`)를 든다. 같은 자리가 건 보류만 받는다. 남의 보류면 `PRECONDITION_FAILED` `NOT_OWN_HOLD`로 거절한다(위반으로 세지 않는다). 받은 요청은 재개 명령이 아니다: 작업 관리가 자기 상태로 사유를 다시 판정하고 재개 조건까지 맞아야 푼다(설계 E-09).
+- **사유 해소 판정.** `BATTERY_LOW`는 그 로봇이 저전력이 아닐 때, `LOAD_UNCONFIRMED`는 적재 판정이 작업과 맞을 때, `GRASP_UNLIKELY`는 새 후보 묶음의 가장 좋은 성공 확률이 0.30 이상일 때.
+- **건 Agent가 사라지면.** 120초(`agent_hold_limit`)가 지나면 요청 없이도 한 번 재판정한다. 풀렸으면 풀고, 아니면 `RECHECK_BUDGET_EXHAUSTED`로 실패 종료한다. 운영 연속성 때문에 바로 실패로 격리하지 않고 한 번 더 본다.
+- **예산.** 같은 자리가 같은 작업·사유로 다시 보내면 진행 중 보류로 합친다. 그 보류가 이미 끝났으면 `BUDGET_EXHAUSTED` `HOLD_ENDED`로 거절한다. 다시 막아야 하면 운영자 보류를 쓴다.
+
+단위 시험으로 확인했다. 시뮬레이션 시험은 아직 하지 않았다.
 
 ## 4. 시뮬레이션에서 확인한 것 (2026-11-29)
 

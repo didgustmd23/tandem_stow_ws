@@ -16,7 +16,7 @@ uint8 STOP_NOT_CONFIRMED = 2     # 기한 안에 실제 정지를 확인하지 �
 string hold_id                   # hold-…
 uint8 state
 string reason_code               # 예: LOAD_UNKNOWN, LOAD_LOST, INPUT_UNTRUSTED, OPERATOR_HOLD, SAFE_STOP, RECOVERY_EXHAUSTED
-string source                    # D_RULE(작업 관리의 규칙) / OPERATOR(운영자·시험 하네스) / SAFE_STOP
+string source                    # D_RULE(작업 관리의 규칙) / OPERATOR(운영자·시험 하네스) / SAFE_STOP / AGENT(ASSISTED의 보류 요청)
 string team_id
 string[] robot_ids               # 다음 단계가 막힌 로봇
 string[] task_ids

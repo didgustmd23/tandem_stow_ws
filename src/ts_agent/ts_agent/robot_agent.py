@@ -57,7 +57,11 @@ STATE = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=D
 def proposal_key(view, snapshot):
     """의견이 달라질 수 있는 입력. 같으면 다시 묻지 않는다. 낼 상황이 아니면 None.
     조작 로봇: 유효한 후보 묶음이 있고 그것이 어느 작업의 상자인지 알 때 — (묶음 ID, 장면 revision, 작업).
-    운송 로봇: 끝나지 않은 작업이 있고 저전력이거나 적재가 확인되지 않았을 때 — (저전력, 미확인 자리들, 작업들)."""
+    운송 로봇: 끝나지 않은 작업이 있고 저전력이거나 적재가 확인되지 않았을 때 — (저전력, 미확인 자리들, 작업들).
+    자기 자리가 건 보류가 있으면(ASSISTED) 그것이 먼저다 — (보류마다 ID와 사유 해소 여부). 보류 중인 로봇은 FAULT로
+    보이므로 가용성보다 먼저 본다."""
+    if view.get('my_holds'):
+        return ('holds',) + tuple((h['hold_id'], h['cleared']) for h in view['my_holds'])
     tasks = tuple(open_task_ids(view))
     if not tasks or view['robot']['availability'] == 'FAULT':
         return None
@@ -93,6 +97,13 @@ def build_proposal(parsed, snapshot, robot_id, sender):
         # 묶음 ID와 장면 revision은 LLM에 보여 준 그 묶음의 것을 어댑터가 넣는다. LLM은 후보 ID만 고른다
         out['candidate'] = dict(candidate_set_id=held['candidate_set_id'] if held else '', candidate_id=parsed['candidate_id'],
                                 scene_revision=held['scene_revision'] if held else 0)
+    elif parsed['action'] == 'REQUEST_RESUME_REVIEW':
+        # 어느 보류인가는 어댑터가 정한다(LLM은 보류 ID를 쓰지 않는다): 사유가 풀린 자기 보류의 첫째, 없으면 첫 보류
+        holds = robot_view(snapshot, robot_id)['my_holds']
+        pick = next((h for h in holds if h['cleared']), holds[0] if holds else None)
+        if pick:
+            out['evidence_state_ids'] = [f'hold:{pick["hold_id"]}']
+        out['task_id'] = ''                           # 대상은 보류다. LLM이 적은 작업이 보류와 어긋나 거절되지 않게 비운다
     elif parsed['reason_code'] == 'BATTERY_LOW':
         out['evidence_state_ids'] = [f'battery:{robot_id}']
     elif parsed['reason_code'] == 'LOAD_UNCONFIRMED':

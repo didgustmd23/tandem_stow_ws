@@ -105,19 +105,27 @@ sequenceDiagram
   Note over P,D: 같은 도메인에서 올바른 ID를 쓰면 막지 못함(인증 없음)
 ```
 
-## E-24-A — Agent의 보류·재검토 (미구현)
+## E-24-A — Agent의 보류·재검토 (구현, 시뮬레이션 미확인)
 
-인증 뒤 ASSISTED에서 실행하는 시험이다. 지금 Agent의 보류 요청은 기록만 한다. 아래는 설계가 기대하는 흐름이다.
+ASSISTED(인증 `VERIFIED`)에서 Agent의 보류 요청이 실제 팀 보류가 된다. ADVISORY에서는 지금처럼 기록만 한다. 규칙은 [holds.md](../holds.md) 3절. 단위 시험으로 확인했고, 시뮬레이션 시험은 아직 하지 않았다.
 
 ```mermaid
 sequenceDiagram
   participant E as Agent(인증됨)
   participant D as 작업 관리
-  E->>D: REQUEST_HOLD
-  D->>D: 발신 권한·모드·수신 상태 검사
-  D->>D: 보류(E-24-R과 같은 판정)
-  E->>D: REQUEST_RESUME_REVIEW
-  D->>D: 재개 조건 재판정(Agent가 풀지 않음)
+  E->>D: REQUEST_HOLD(근거 상태)
+  D->>D: 발신 권한·모드·수신 상태·근거·예산 검사
+  D->>D: 팀 보류(출처 AGENT)
+  D-->>E: ACCEPTED(hold_id), snapshot의 holds에 보임
+  E->>D: REQUEST_RESUME_REVIEW(hold:<id>)
+  alt 같은 자리가 건 진행 중 보류
+    D->>D: 사유·재개 조건 재판정(Agent가 풀지 않음)
+  else 남의 보류·끝난 보류
+    D-->>E: PRECONDITION_FAILED
+  end
+  opt 120초 동안 요청 없음
+    D->>D: 한 번 재판정: 풀렸으면 RELEASED, 아니면 FAILED
+  end
 ```
 
 ## E-25 — 후보 의견 없음·지연 (일부)

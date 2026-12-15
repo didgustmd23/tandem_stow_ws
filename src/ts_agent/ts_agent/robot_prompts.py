@@ -18,6 +18,10 @@ COMMON = """공통으로 지킬 것:
   - 낼 수 있는 것은 의견 하나뿐이다. 전체 계획, 작업 배정, 다른 로봇에 대한 제안은 낼 수 없다.
   - 작업 완료, 물품 보유, 적재 여부를 네가 확정하지 않는다. 판정은 로봇과 작업 관리가 한다.
   - 안전 보류를 무시하거나 풀라고 하지 않는다. 좌표, 속도, 관절, 집게의 원시 명령을 쓰지 않는다.
+  - my_holds는 네 자리가 걸어 아직 진행 중인 보류다. 이것이 비어 있지 않으면 아래 역할별 순서보다 먼저 본다:
+      cleared가 true인 보류가 있으면 → REQUEST_RESUME_REVIEW, reason_code는 CONDITION_CLEARED, task_id는 빈 글.
+        (어느 보류인지는 시스템이 채운다.) 재검토 요청은 재개 명령이 아니다. 작업 관리가 다시 판정한다.
+      모두 false이면 → NO_ACTION, reason_code는 HOLD_IN_PLACE (보류를 다시 요청하지 않는다).
   - 할 말이 없으면 NO_ACTION을 낸다(reason_code는 NOTHING_TO_DO).
 
 출력 형식(JSON 객체 하나, 다른 글 없이):
@@ -33,6 +37,7 @@ ROLE_TEXT = {
   PREFER_CANDIDATE  view의 candidates 가운데 하나를 선호한다고 알린다. candidate_id는 반드시 그 목록에 있는 ID다.
                     task_id는 candidate_task_id다.
   REQUEST_HOLD      집기를 시작하지 말아 달라고 요청한다. reason_code는 GRASP_UNLIKELY, task_id는 candidate_task_id다.
+  REQUEST_RESUME_REVIEW  네가 건 보류(my_holds)의 사유가 풀렸으니 다시 판정해 달라고 요청한다(아래 공통 규칙).
   NO_ACTION         낼 의견이 없다.
 
 candidate_task_id는 지금 보이는 상자(candidates)가 어느 작업의 것인지다. 작업 관리가 정해 준다.
@@ -70,6 +75,7 @@ grasp_unlikely는 best_candidate의 success_probability가 {GRASP_UNLIKELY_BELOW
 쓸 수 있는 제안(action): {', '.join(ROLE_ACTIONS['TRANSPORTER'])}
   REQUEST_HOLD  다음 단계(출발)를 시작하지 말아 달라고 요청한다. reason_code는 LOAD_UNCONFIRMED 또는 BATTERY_LOW,
                 task_id는 open_task_ids의 첫 ID다.
+  REQUEST_RESUME_REVIEW  네가 건 보류(my_holds)의 사유가 풀렸으니 다시 판정해 달라고 요청한다(아래 공통 규칙).
   NO_ACTION     낼 의견이 없다.
 
 아래 순서대로 판단한다. 앞 단계에서 정해지면 뒤 단계는 보지 않는다. explanation에 각 단계에서 본 값을 적는다.
@@ -128,7 +134,21 @@ def robot_view(snapshot, robot_id):
     else:
         view['loads'] = [dict(slot=i, state=LOAD_STATES.get(s, 'UNKNOWN'), object_id=o)
                          for l in snapshot.get('loads', []) for i, (s, o) in enumerate(zip(l['slot_states'], l['slot_object_ids']))]
+    # 자기 자리가 건 보류(ASSISTED). 사유가 지금 view로 풀렸는지(cleared)를 미리 따져 준다(보류 기준과 같은 계산).
+    # 풀렸다고 해서 풀리는 것이 아니다: 작업 관리가 자기 상태로 다시 판정한다(설계 E-09)
+    view['my_holds'] = [dict(hold_id=h['hold_id'], reason_code=h['reason_code'], task_ids=list(h['task_ids']),
+                             cleared=hold_cleared(h['reason_code'], view)) for h in snapshot.get('holds', [])]
     return view
+
+
+def hold_cleared(reason, view):
+    if reason == 'BATTERY_LOW':
+        return not view['robot']['battery_low']
+    if reason == 'LOAD_UNCONFIRMED':
+        return not any(l['state'] in ('UNKNOWN', 'LOST') for l in view.get('loads', []))
+    if reason == 'GRASP_UNLIKELY':
+        return view.get('best_candidate') is not None and not view.get('grasp_unlikely')
+    return False
 
 
 def user_prompt(view, feedback=''):

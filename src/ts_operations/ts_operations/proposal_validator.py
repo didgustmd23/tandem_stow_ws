@@ -2,9 +2,13 @@
 
 로봇별 Agent는 자기 로봇의 상황을 해석해 의견만 낸다. 전체 계획이나 다른 로봇의 일은 제안할 수 없다.
 
-  역할          받을 수 있는 제안                      보류 요청에 쓸 수 있는 사유
-  MANIPULATOR   NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD   GRASP_UNLIKELY
-  TRANSPORTER   NO_ACTION, REQUEST_HOLD                     BATTERY_LOW, LOAD_UNCONFIRMED
+  역할          받을 수 있는 제안                                             보류 요청에 쓸 수 있는 사유
+  MANIPULATOR   NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD, REQUEST_RESUME_REVIEW   GRASP_UNLIKELY
+  TRANSPORTER   NO_ACTION, REQUEST_HOLD, REQUEST_RESUME_REVIEW                     BATTERY_LOW, LOAD_UNCONFIRMED
+
+재검토 요청(REQUEST_RESUME_REVIEW)은 근거로 보류 하나(hold:<hold_id>)를 든다. 그 로봇 범위의 snapshot에 있는 보류, 곧
+같은 자리의 Agent가 걸어 아직 진행 중인 보류만 가리킬 수 있다(남의 보류는 EVIDENCE_MISMATCH). 재개 명령이 아니다:
+작업 관리가 사유와 재개 조건을 다시 판정하고, 맞지 않으면 보류를 유지한다(설계 E-09).
 
 검사 순서(계획 검증기와 같다. 하나라도 걸리면 거절한다. 사유 코드는 계약 D-19)
   1 형식    SCHEMA_INVALID        모르는 제안 종류, 빠진 필드, 종류에 맞지 않는 필드
@@ -24,8 +28,8 @@ ACTIONS = {1: 'NO_ACTION', 2: 'ASSIGN_TASK', 3: 'DEFER_TASK', 4: 'RECOMMEND_RETR
            6: 'RECOMMEND_PRIORITY_CHANGE', 7: 'REQUEST_HOLD', 8: 'REQUEST_RESUME_REVIEW', 9: 'PREFER_CANDIDATE',
            10: 'MOVE_TO_LOCATION', 11: 'WAIT_AT_LOCATION'}
 ACTION_IDS = {name: number for number, name in ACTIONS.items()}
-ROLE_ACTIONS = {'MANIPULATOR': ('NO_ACTION', 'PREFER_CANDIDATE', 'REQUEST_HOLD'),
-                'TRANSPORTER': ('NO_ACTION', 'REQUEST_HOLD')}
+ROLE_ACTIONS = {'MANIPULATOR': ('NO_ACTION', 'PREFER_CANDIDATE', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW'),
+                'TRANSPORTER': ('NO_ACTION', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW')}
 HOLD_REASONS = {'MANIPULATOR': ('GRASP_UNLIKELY',), 'TRANSPORTER': ('BATTERY_LOW', 'LOAD_UNCONFIRMED')}
 # 가장 좋은 후보의 성공 확률이 이보다 낮아야 "집기 어려움"으로 보류를 요청할 수 있다(개발 초깃값)
 GRASP_UNLIKELY_BELOW = 0.30
@@ -91,9 +95,19 @@ def check_schema(proposal):
             raise Rejection('SCHEMA_INVALID', 'MISSING:candidate')
     elif set_id or candidate_id:
         raise Rejection('SCHEMA_INVALID', f'CANDIDATE_WITH_{action}')       # 후보는 선호 제안에만 넣는다
-    if action in ('PREFER_CANDIDATE', 'REQUEST_HOLD') and not evidence:
+    if action in ('PREFER_CANDIDATE', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW') and not evidence:
         raise Rejection('SCHEMA_INVALID', 'MISSING:evidence_state_ids')
+    if action == 'REQUEST_RESUME_REVIEW' and len(hold_evidence(proposal)) != 1:
+        raise Rejection('SCHEMA_INVALID', 'ONE_HOLD_EVIDENCE')            # 재검토는 보류 하나씩 요청한다
     return action
+
+
+def hold_evidence(proposal):
+    return [e.partition(':')[2] for e in proposal.get('evidence_state_ids') or [] if e.startswith('hold:')]
+
+
+def scoped_hold(snapshot, hold_id):
+    return next((h for h in snapshot.get('holds', []) if h['hold_id'] == hold_id), None)
 
 
 # ── 2. 최신성 ───────────────────────────────────────────────────────────
@@ -157,6 +171,8 @@ def evidence_exists(evidence_id, snapshot, agent):
         return rest == agent['robot_id'] and any(r['robot_id'] == rest and r['battery_percent'] >= 0 for r in snapshot['robots'])
     if kind == 'load':
         return rest == agent['robot_id'] and any(l['robot_id'] == rest for l in snapshot.get('loads', []))
+    if kind == 'hold':
+        return scoped_hold(snapshot, rest) is not None       # 로봇별 snapshot에는 같은 자리가 건 진행 중 보류만 있다
     return False
 
 
@@ -229,6 +245,11 @@ def check_preconditions(proposal, snapshot, action, agent):
     task_id = proposal.get('task_id', '')
     if action == 'REQUEST_HOLD' and not task_id:
         raise Rejection('PRECONDITION_FAILED', 'HOLD_WITHOUT_TASK')
+    if action == 'REQUEST_RESUME_REVIEW':
+        hold = scoped_hold(snapshot, hold_evidence(proposal)[0])
+        if task_id and task_id not in hold.get('task_ids', []):
+            raise Rejection('PRECONDITION_FAILED', f'TASK_NOT_IN_HOLD:{task_id}')
+        return                                         # 보류에 걸린 작업은 열린 작업이 아닐 수도 있다(재검토는 보류를 본다)
     if task_id:
         task = next(t for t in snapshot['tasks'] if t['task_id'] == task_id)
         if task['state'] not in TASK_OPEN:
@@ -241,7 +262,8 @@ def check_preconditions(proposal, snapshot, action, agent):
 class HoldBudget:
     """작업마다 받는 보류 요청의 상한을 센다. 같은 Agent가 같은 사유로 다시 보낸 것은 기존 hold_id로 합치고 세지 않는다.
     소진되면 새 보류 요청을 거절한다. 소진은 발신자 위반이 아니다(격리로 세지 않는다).
-    ADVISORY에서는 접수한 보류도 실제로 단계를 막지 않는다. 여기서는 접수와 상한만 다룬다."""
+    ADVISORY에서는 접수한 보류도 실제로 단계를 막지 않는다. ASSISTED에서 실제 보류를 거는 것은 창구다(agent_desk.py).
+    여기서는 접수와 상한만 다룬다."""
 
     def __init__(self, per_agent=1, per_task=2):
         self.per_agent, self.per_task = per_agent, per_task      # 개발 초깃값

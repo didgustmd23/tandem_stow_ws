@@ -9,6 +9,7 @@ from ts_interfaces.msg import AgentProposal, AgentReceiveState
 
 from ts_operations import agent_desk as desk_mod
 from ts_operations import fleet as fleet_mod
+from ts_operations import holds as hb
 from ts_operations.agent_desk import AgentDesk, seat_bindings
 from ts_operations.proposal_validator import ACTION_IDS, HoldBudget
 
@@ -48,6 +49,21 @@ class FakeNode:
         self.order = ['task-0001']
         self.tray_capacity = 3
         self.pubs, self.records = {}, []
+        self.book = hb.HoldBook()
+
+    def hold_team(self, team_id, reason_code, detail, source='D_RULE', time_limit=0.0, auto=True,
+                  review_on_timeout=False, extra=None, **_kw):
+        """TaskManager.hold_team과 같은 규칙: 같은 팀·같은 사유의 보류가 진행 중이면 그것을 돌려준다."""
+        with self.lock:
+            same = self.book.find_active(reason_code=reason_code, team_id=team_id)
+            if same:
+                return same[0]
+            hold = self.book.create(reason_code, source, 0.0, team_id=team_id,
+                                    robots=(self.fleet.seats[team_id]['manipulator'], self.fleet.seats[team_id]['transport']),
+                                    tasks=['task-0001'], detail=detail, time_limit=time_limit, auto=auto,
+                                    review_on_timeout=review_on_timeout)
+            hold.update(extra or {})
+        return hold
 
     def create_publisher(self, _type, topic, _qos):
         self.pubs[topic] = Pub(topic)
@@ -73,10 +89,11 @@ class FakeNode:
         return [r for r in self.records if r['kind'] == kind]
 
 
-def proposal(agent_id, generation, action='REQUEST_HOLD', reason='BATTERY_LOW', task='task-0001'):
+def proposal(agent_id, generation, action='REQUEST_HOLD', reason='BATTERY_LOW', task='task-0001', evidence=(), pid=''):
     m = AgentProposal()
     m.sender_agent_id, m.agent_session_id, m.agent_receive_generation = agent_id, 's1', generation
-    m.proposal_id, m.action, m.task_id, m.reason_code = f'p-{agent_id}-{generation}', ACTION_IDS[action], task, reason
+    m.proposal_id, m.action, m.task_id, m.reason_code = pid or f'p-{agent_id}-{generation}', ACTION_IDS[action], task, reason
+    m.evidence_state_ids = list(evidence)
     return m
 
 
@@ -247,3 +264,60 @@ def test_team_area_ignores_other_teams_and_corridor_traffic():
     desk.refresh()
     assert not desk.area_unchanged(third, 'team_2')
     assert not desk.area_unchanged(999, 'team_1') and not desk.area_unchanged(first, '')
+
+
+@pytest.fixture
+def assisted(node, monkeypatch):
+    monkeypatch.setattr(desk_mod, 'validate_proposal', lambda *_a: (True, '', ''))
+    return AgentDesk(node, 'ASSISTED')
+
+
+def test_advisory_hold_request_places_no_hold(node, desk, monkeypatch):
+    monkeypatch.setattr(desk_mod, 'validate_proposal', lambda *_a: (True, '', ''))
+    desk.on_proposal('agent_robot_2', proposal('agent_robot_2', 1))
+    assert last_decision(node).reason_code == 'MODE_RECORD_ONLY'
+    assert not node.book.holds
+
+
+def test_assisted_hold_request_places_a_team_hold(node, assisted):
+    assisted.on_proposal('agent_robot_2', proposal('agent_robot_2', 1))
+    d = last_decision(node)
+    hold = node.book.holds[d.detail]
+    assert (d.decision, d.reason_code) == (desk_mod.AgentDecision.ACCEPTED, 'OK')
+    assert (hold['source'], hold['reason_code'], hold['agent_seat'], hold['agent_robot']) == \
+        ('AGENT', 'BATTERY_LOW', 'team_1/transport', 'robot_2')
+    assert hold['robot_ids'] == ['robot_1', 'robot_2'] and not hold['auto'] and hold['review_on_timeout']
+    assert hold['time_limit'] == assisted.hold_limit
+    # 그 자리의 로봇별 snapshot에만 보인다
+    full = assisted.refresh()
+    assert [h['hold_id'] for h in assisted.robot_snapshot(full, assisted.scope('agent_robot_2'))['holds']] == [hold['hold_id']]
+    assert assisted.robot_snapshot(full, assisted.scope('agent_robot_1'))['holds'] == []
+
+
+def test_assisted_repeat_merges_and_ended_hold_spends_the_budget(node, assisted):
+    assisted.on_proposal('agent_robot_2', proposal('agent_robot_2', 1, pid='p1'))
+    hold_id = last_decision(node).detail
+    assisted.on_proposal('agent_robot_2', proposal('agent_robot_2', 1, pid='p2'))
+    assert last_decision(node).detail == f'SAME_AS:{hold_id}' and len(node.book.holds) == 1
+    node.book.holds[hold_id]['state'] = hb.RELEASED
+    assisted.on_proposal('agent_robot_2', proposal('agent_robot_2', 1, pid='p3'))
+    d = last_decision(node)
+    assert (d.reason_code, d.detail) == ('BUDGET_EXHAUSTED', f'HOLD_ENDED:{hold_id}')
+    assert assisted.receivers['agent_robot_2']['violations'] == 0
+
+
+def test_assisted_review_only_for_own_seat(node, assisted):
+    assisted.on_proposal('agent_robot_2', proposal('agent_robot_2', 1, pid='p1'))
+    hold_id = last_decision(node).detail
+    # 남의 자리(조작 로봇)가 운송 로봇 자리의 보류를 재검토해 달라고 한다: 받지 않지만 위반으로 세지 않는다
+    assisted.on_proposal('agent_robot_1', proposal('agent_robot_1', 1, 'REQUEST_RESUME_REVIEW', 'CONDITION_CLEARED', '',
+                                                   evidence=[f'hold:{hold_id}'], pid='p2'))
+    d = last_decision(node)
+    assert (d.reason_code, d.detail) == ('PRECONDITION_FAILED', f'NOT_OWN_HOLD:{hold_id}')
+    assert not node.book.holds[hold_id]['review_requested'] and assisted.receivers['agent_robot_1']['violations'] == 0
+    assisted.on_proposal('agent_robot_2', proposal('agent_robot_2', 1, 'REQUEST_RESUME_REVIEW', 'CONDITION_CLEARED', '',
+                                                   evidence=[f'hold:{hold_id}'], pid='p3'))
+    d = last_decision(node)
+    assert (d.decision, d.detail) == (desk_mod.AgentDecision.ACCEPTED, hold_id)
+    assert node.book.holds[hold_id]['review_requested'] and node.book.holds[hold_id]['state'] in hb.ACTIVE   # 바로 풀지 않는다
+    assert node.kinds('resume_review')[-1]['accepted']

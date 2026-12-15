@@ -63,7 +63,7 @@ def test_each_role_has_its_own_tools_and_limits():
         assert word in m
     for word in ('적재가 불명확', '통로 진입', '임의 하역'):
         assert word in t
-    assert proposal_schema('TRANSPORTER')['properties']['action']['enum'] == ['NO_ACTION', 'REQUEST_HOLD']
+    assert proposal_schema('TRANSPORTER')['properties']['action']['enum'] == ['NO_ACTION', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW']
     assert list(proposal_schema('MANIPULATOR')['properties'])[-1] == 'action'          # 결론은 맨 끝에 적게 한다
 
 
@@ -314,3 +314,41 @@ def test_view_precomputes_best_candidate_and_grasp_unlikely():
     assert view['best_candidate']['candidate_id'] == 'fixed' and view['grasp_unlikely'] is True
     view = robot_view(snapshot((-1.0, -1.0)), 'robot_1')
     assert view['best_candidate'] is None and view['grasp_unlikely'] is False
+
+
+# ── 자기 보류의 재검토 요청(ASSISTED, 설계 E-24-A) ─────────────────────
+def with_hold(snap, reason='BATTERY_LOW'):
+    snap['holds'] = [dict(hold_id='hold-0007', state=2, reason_code=reason, source='AGENT', team_id='team_1',
+                          robot_ids=['robot_1', 'robot_2'], task_ids=['task-0001'], detail='')]
+    snap['robots'][1]['availability'] = 'FAULT'          # 보류 중인 로봇은 가용성이 FAULT로 보인다
+    return snap
+
+
+def test_view_shows_own_holds_and_whether_they_cleared():
+    assert robot_view(snapshot(), 'robot_2')['my_holds'] == []
+    assert robot_view(with_hold(snapshot(battery_low=True)), 'robot_2')['my_holds'][0]['cleared'] is False
+    assert robot_view(with_hold(snapshot()), 'robot_2')['my_holds'][0]['cleared'] is True
+    assert robot_view(with_hold(snapshot(loads=(3, 2)), 'LOAD_UNCONFIRMED'), 'robot_2')['my_holds'][0]['cleared'] is False
+    assert robot_view(with_hold(snapshot(), 'GRASP_UNLIKELY'), 'robot_1')['my_holds'][0]['cleared'] is True
+    assert robot_view(with_hold(snapshot(probabilities=(0.05, 0.2)), 'GRASP_UNLIKELY'), 'robot_1')['my_holds'][0]['cleared'] is False
+
+
+def test_key_follows_own_hold_before_availability():
+    assert key('robot_2', with_hold(snapshot(battery_low=True))) == ('holds', ('hold-0007', False))
+    assert key('robot_2', with_hold(snapshot())) == ('holds', ('hold-0007', True))
+
+
+def test_mock_asks_review_only_when_the_reason_cleared():
+    still = parse_proposal(*answer('robot_2', with_hold(snapshot(battery_low=True))))[0]
+    assert (still['action'], still['reason_code']) == ('NO_ACTION', 'HOLD_IN_PLACE')
+    snap = with_hold(snapshot())
+    p = submitted('robot_2', snap)
+    assert (p['action'], p['evidence_state_ids'], p['task_id']) == (8, ['hold:hold-0007'], '')
+    assert validator.validate_proposal(p, snap, TRANS) == (True, 'OK', '')
+    snap = with_hold(snapshot(), 'GRASP_UNLIKELY')
+    assert validator.validate_proposal(submitted('robot_1', snap), snap, MANIP) == (True, 'OK', '')
+
+
+def test_review_parses_without_a_task():
+    parsed, _ = parse_proposal('{"action": "REQUEST_RESUME_REVIEW", "reason_code": "CONDITION_CLEARED", "task_id": ""}', 'TRANSPORTER')
+    assert parsed['action'] == 'REQUEST_RESUME_REVIEW'

@@ -16,3 +16,4 @@ string[] missing_sources        # 받지 못한 관측의 출처(예: robot_1/am
 # 아래 둘은 로봇별 snapshot(로봇 namespace 아래 agent/snapshot)에만 채운다. 전체 snapshot에서는 비어 있다
 CandidateSet[] candidate_sets   # 그 로봇이 게시 중인 집기 후보 묶음(유효하고 낡지 않은 것만)
 LoadState[] loads               # 그 로봇의 적재 판정(운송 로봇)
+HoldStatus[] holds              # 그 로봇의 자리가 걸어 아직 진행 중인 Agent 보류(ASSISTED, 설계 E-24-A). 재검토 요청의 근거

@@ -233,6 +233,9 @@ class TaskManager(Node):
         self.station_occupied = {}                    # 입고 지점 -> 작업대 점유(시뮬레이션에서는 입고 장치가 낸다)
         self.team_running = set()                     # 운송 루프가 돌고 있는 팀(사후 조치 뒤 다시 띄울 때 둘이 되지 않게)
         self.operator_hold_limit = float(self.declare_parameter('operator_hold_limit', 1800.0).value)
+        # ASSISTED에서 Agent가 건 보류(설계 E-24-A)의 시간 예산(초). 지나면 요청이 없어도 한 번 재판정한다: 사유가 해소되고
+        # 재개 조건이 맞으면 풀고, 아니면 예산 소진으로 실패 종료한다(건 Agent가 응답하지 않아도 팀이 끝없이 서 있지 않게)
+        self.agent_hold_limit = float(self.declare_parameter('agent_hold_limit', 120.0).value)
         # 비핵심 노드 재시작(설계 9.8절): 공용 감독기가 다시 띄우기 전에 묻는다. 작업 관리 쪽 예산(프로세스마다 창 안의 횟수)과
         # 재시작 보류의 시간 예산. 예산 기록은 상태 파일에 남아 작업 관리가 다시 떠도 유지된다
         self.restart_limit = int(self.declare_parameter('restart_limit', 3).value)
@@ -320,6 +323,7 @@ class TaskManager(Node):
             self.get_logger().error(f'모르는 agent_mode {agent_mode!r}: OFF로 뜬다')
         elif agent_mode != 'OFF':
             self.agent = AgentDesk(self, agent_mode)
+            self.agent.hold_limit = self.agent_hold_limit
         # 시뮬레이션 시험용: 검증을 통과한 조작 로봇 Agent의 후보 선호를 집기 Goal에 싣는다(설계의 ASSISTED가 하는 일 가운데
         # 이 하나만). 실제 발신자 인증이 없어 ASSISTED는 막혀 있다. 설계는 개발 모의 시험을 허용하되 그것을 인증 검증으로
         # 보고하지 말라고 한다. 그래서 ADVISORY에서만 켜지고, 켜면 기록과 기록 파일에 그렇게 남긴다
@@ -597,8 +601,9 @@ class TaskManager(Node):
                 and t['state'] in (GroupTask.STATE_ASSIGNED, GroupTask.STATE_RUNNING, GroupTask.STATE_RETRY_PENDING)]
 
     def hold_team(self, team_id, reason_code, detail, source='D_RULE', terminal_cause='', recheck_limit=0, time_limit=0.0,
-                  auto=True, robots=None, station=''):
-        """보류를 만든다(같은 팀·같은 사유의 보류가 진행 중이면 그것을 돌려준다). 영향 로봇의 다음 단계가 곧바로 막힌다."""
+                  auto=True, robots=None, station='', review_on_timeout=False, extra=None):
+        """보류를 만든다(같은 팀·같은 사유의 보류가 진행 중이면 그것을 돌려준다). 영향 로봇의 다음 단계가 곧바로 막힌다.
+        extra: 보류에 덧붙여 남길 칸(Agent 보류의 발신 Agent·자리·제안 ID 등). 새로 만들 때만 붙인다."""
         with self.lock:
             same = self.book.find_active(reason_code=reason_code, team_id=team_id)
             if same:
@@ -608,7 +613,8 @@ class TaskManager(Node):
                                     robots=self.team_robots(team_id) if robots is None else robots,
                                     tasks=[t['id'] for t in tasks], objects=[t['object'] for t in tasks], station=station,
                                     detail=detail, recheck_limit=recheck_limit, time_limit=time_limit,
-                                    terminal_cause=terminal_cause, auto=auto)
+                                    terminal_cause=terminal_cause, auto=auto, review_on_timeout=review_on_timeout)
+            hold.update(extra or {})
             self.refresh_halted()
         self.record('hold', hold_id=hold['hold_id'], state='HOLD_PENDING', reason=reason_code, source=source, team=team_id,
                     robots=hold['robot_ids'], tasks=hold['task_ids'], station=station, detail=detail)
@@ -713,6 +719,8 @@ class TaskManager(Node):
     def hold_resolved(self, hold):
         """보류 사유가 해소됐는가: (해소, 설명). 복구 절차가 정해진 사유만 판정한다."""
         reason = hold['reason_code']
+        if hold['source'] == 'AGENT':
+            return self.agent_hold_resolved(hold)
         if reason == 'LOAD_UNKNOWN':
             ok, why = self.load_consistent(hold['team_id'])
             return ok, ('적재 판정이 STOWED로 돌아왔다' if ok else why)
@@ -731,6 +739,20 @@ class TaskManager(Node):
             return (not pending), ('다시 띄운 노드의 준비를 감독기가 확인했다' if not pending
                                    else f'다시 띄우는 중: {", ".join(pending)}')
         return False, '정해진 복구 절차가 없다'
+
+    def agent_hold_resolved(self, hold):
+        """Agent가 건 보류(설계 E-24-A)의 사유가 지금 상태로 해소됐는가. 재검토 요청은 판정을 부를 뿐이다(설계 E-09):
+        Agent가 "풀어도 된다"고 해도 여기서 상태가 뒷받침하지 않으면 보류를 유지한다."""
+        reason, robot = hold['reason_code'], hold.get('agent_robot', '')
+        if reason == 'BATTERY_LOW':
+            low = bool(self.battery_low.get(robot, True))
+            return (not low), (f'{robot} 저전력이 풀렸다' if not low else f'{robot} 아직 저전력')
+        if reason == 'LOAD_UNCONFIRMED':
+            ok, why = self.load_consistent(hold['team_id'])
+            return ok, ('적재 판정이 STOWED로 돌아왔다' if ok else why)
+        if reason == 'GRASP_UNLIKELY':
+            return self.agent.grasp_ok(robot) if self.agent else (False, 'Agent 창구가 없다')
+        return False, f'모르는 Agent 보류 사유 {reason}'
 
     def review_holds(self):
         """1초마다 진행 중인 보류를 한 단계씩 판정한다(앞 판정이 끝나지 않았으면 이번은 건너뛴다)."""

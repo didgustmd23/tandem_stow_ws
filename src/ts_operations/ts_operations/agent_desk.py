@@ -15,13 +15,16 @@
 운영 모드
   OFF       이 창구를 만들지 않는다(snapshot도 내지 않는다).
   ADVISORY  계획을 받아 검증·기록만 한다. 실제 작업과 목적지는 지금까지처럼 작업 관리의 규칙이 정한다.
-  ASSISTED  지원하지 않는다. 설계는 실제 발신자 인증(SROS2)이 검증되기 전의 ASSISTED를 금지한다. 요청하면 ADVISORY로 뜬다.
+  ASSISTED  발신자 인증 VERIFIED를 작업 관리가 확인했을 때만 준다(auth_state.effective_mode. 아니면 ADVISORY로 뜬다).
+            검증을 통과한 조작 로봇 Agent의 후보 선호를 집기 Goal에 싣고, 보류 요청은 실제 보류로 건다(설계 E-24-A):
+            팀의 다음 단계를 막고, 같은 자리의 Agent가 낸 재검토 요청(REQUEST_RESUME_REVIEW)이나 운영자 재검토, 또는 시간 예산이
+            지났을 때 작업 관리가 사유와 재개 조건을 다시 판정한다. 재검토 요청은 재개 명령이 아니다(설계 E-09).
 
 지금의 한계(설계와 다른 점)
   - 발신자 확인은 "그 Agent의 토픽으로 왔고 메시지의 sender_agent_id가 같다"까지다. 실제 인증이 아니다(SROS2 없음).
   - 격리된 Agent를 되돌리는 절차(RECOVERY_SHADOW)가 없다. 작업 관리를 다시 띄워야 ACTIVE로 돌아온다.
-  - 로봇별 Agent의 제안은 기록만 한다: 후보 선호를 조작 쪽에 전달하지 않고, 접수한 보류 요청도 단계를 막지 않는다.
-    받는 제안 종류는 NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD뿐이다(배정·재시도·재개 검토·등록 지점 이동은 없다).
+  - ADVISORY에서 로봇별 Agent의 제안은 기록만 한다: 후보 선호를 조작 쪽에 전달하지 않고, 접수한 보류 요청도 단계를 막지 않는다.
+    받는 제안 종류는 NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD, REQUEST_RESUME_REVIEW뿐이다(배정·재시도·등록 지점 이동은 없다).
   - snapshot에는 지금 구현된 영역만 있다(안전·구동·위치 건전성은 없다. 조작 후보와 적재 판정은 로봇별 snapshot에만 있다).
 """
 import collections
@@ -37,7 +40,8 @@ from rosidl_runtime_py.set_message import set_message_fields
 from ts_interfaces.msg import (AgentDecision, AgentPlan, AgentProposal, AgentReceiveState, CandidateSet, FleetSnapshot,
                                GroupTask, LoadState, SlotState)
 from ts_operations.plan_validator import SCHEMA_VERSION, destinations_of, rule_plan, validate
-from ts_operations.proposal_validator import ACTIONS, HoldBudget, validate_proposal
+from ts_operations import holds as hb
+from ts_operations.proposal_validator import ACTIONS, GRASP_UNLIKELY_BELOW, HoldBudget, hold_evidence, validate_proposal
 from ts_operations.time_gate import boottime
 
 MODES = {'OFF': FleetSnapshot.MODE_OFF, 'ADVISORY': FleetSnapshot.MODE_ADVISORY, 'ASSISTED': FleetSnapshot.MODE_ASSISTED}
@@ -52,6 +56,8 @@ BUSY_STATES = (GroupTask.STATE_ASSIGNED, GroupTask.STATE_RUNNING, GroupTask.STAT
 OPEN_STATES = (GroupTask.STATE_QUEUED,) + BUSY_STATES
 EVENT = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE)
 STATE = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+AGENT_HOLD_LIMIT = 120.0                       # Agent 보류의 시간 예산 기본값(초, 작업 관리의 agent_hold_limit)
+HOLD_FIELDS = ('hold_id', 'state', 'reason_code', 'source', 'team_id', 'robot_ids', 'task_ids', 'detail')
 FLEET_AVAILABILITY = {'AVAILABLE': 'AVAILABLE', 'FAULT': 'FAULT'}   # Fleet 상태 → snapshot의 가용성(자리에 없는 로봇). 그 밖은 BUSY
 
 
@@ -65,8 +71,9 @@ def seat_bindings(fleet, team_ids):
 class AgentDesk:
     def __init__(self, node, mode):
         """node는 TaskManager. mode는 'ADVISORY' 또는 'ASSISTED'. ASSISTED는 작업 관리가 발신자 인증 VERIFIED를 확인한 뒤에만
-        준다(auth_state.effective_mode). ASSISTED에서 실행에 반영하는 것은 조작 로봇 Agent의 집기 후보 선호뿐이다(ACCEPTED).
-        중앙 계획과 보류 요청은 ASSISTED에서도 기록만 한다(작업 관리의 실행이 계획 형식이 아니고, 보류 반영은 아직 없다)."""
+        준다(auth_state.effective_mode). ASSISTED에서 실행에 반영하는 것(ACCEPTED)은 조작 로봇 Agent의 집기 후보 선호,
+        로봇별 Agent의 보류 요청(팀 보류를 건다)과 그 보류의 재검토 요청이다. 중앙 계획은 ASSISTED에서도 기록만 한다
+        (작업 관리의 실행이 계획 형식이 아니다)."""
         self.node = node
         if mode not in ('ADVISORY', 'ASSISTED'):
             mode = 'ADVISORY'
@@ -84,6 +91,8 @@ class AgentDesk:
         self.advice = {}                          # 작업 ID -> (계획 ID, 계획이 고른 목적지): 기록된 가장 최근 계획 기준
         self.candidates, self.loads = {}, {}      # 로봇 -> 가장 최근의 후보 묶음(사전, 받은 시각) / 적재 판정(사전)
         self.holds = HoldBudget()                 # 보류 접수 예산(설계 5.3절): 작업마다 받는 보류 요청의 상한
+        self.placed = {}                          # 예산의 hold_id -> 작업 관리 보류 장부의 hold_id(ASSISTED에서 건 것)
+        self.hold_limit = AGENT_HOLD_LIMIT        # Agent 보류의 시간 예산(초). 작업 관리가 매개변수로 덮어쓴다
         self.preferences = {}                     # 작업 ID -> 검증을 통과한 가장 최근의 후보 선호(on_proposal)
         self.snapshot_pub = node.create_publisher(FleetSnapshot, '/fleet/agent/snapshot', STATE)
         self.decision_pub = node.create_publisher(AgentDecision, '/fleet/agent/decision', EVENT)
@@ -213,7 +222,28 @@ class AgentDesk:
             scoped['loads'] = [self.loads[robot]]
         else:
             scoped['missing_sources'].append(f'{robot}/load_state')
+        scoped['holds'] = self.seat_holds(f'{team_id}/{agent["seat"]}')
         return scoped
+
+    def seat_holds(self, seat):
+        """이 자리의 Agent가 걸어 아직 진행 중인 보류(로봇별 snapshot에 싣는다). Agent는 이것만 재검토 요청할 수 있다."""
+        book = getattr(self.node, 'book', None)
+        if book is None:
+            return []
+        with self.node.lock:
+            return [{k: copy.deepcopy(h[k]) for k in HOLD_FIELDS} for h in book.active()
+                    if h['source'] == 'AGENT' and h.get('agent_seat') == seat]
+
+    def grasp_ok(self, robot):
+        """집기 어려움(GRASP_UNLIKELY) 보류가 풀릴 만한가: 지금 후보 묶음에서 가장 좋은 후보의 성공 확률이 기준 이상인가."""
+        held = self.candidates.get(robot)
+        if not held or not held[0]['valid'] or boottime() - held[1] > CANDIDATE_MAX_AGE:
+            return False, '지금 유효한 후보 묶음이 없다'
+        known = [c['success_probability'] for c in held[0]['candidates'] if c['success_probability'] >= 0]
+        best = max(known) if known else None
+        if best is None or best < GRASP_UNLIKELY_BELOW:
+            return False, f'가장 좋은 후보의 성공 확률이 아직 낮다({best if best is not None else "모름"})'
+        return True, f'가장 좋은 후보의 성공 확률 {best:.2f}'
 
     # ── snapshot ────────────────────────────────────────────────────────
     def build(self):
@@ -422,12 +452,19 @@ class AgentDesk:
                 reason, detail, hold_id = 'BUDGET_EXHAUSTED', hold_id, ''
         if ok:
             self.note_session(agent_id, msg)
-        decision = AgentDecision.REJECTED
+        decision, budget_id = AgentDecision.REJECTED, hold_id
         if ok and self.mode == 'ASSISTED' and action == 'PREFER_CANDIDATE':
             # ASSISTED(발신자 인증 VERIFIED): 검증을 통과한 후보 선호는 다음 집기 Goal에 실린다(조작 서버가 다시 확인하고 정한다)
             decision, reason, detail = AgentDecision.ACCEPTED, 'OK', ''
+        elif ok and self.mode == 'ASSISTED' and action == 'REQUEST_HOLD':
+            ok, reason, detail, hold_id = self.place_hold(agent_id, agent, scope, msg, budget_id, merged)
+            decision = AgentDecision.ACCEPTED if ok else AgentDecision.REJECTED
+        elif ok and self.mode == 'ASSISTED' and action == 'REQUEST_RESUME_REVIEW':
+            hold_id = hold_evidence(proposal)[0]
+            ok, reason, detail = self.request_review(agent_id, scope, msg, hold_id)
+            decision = AgentDecision.ACCEPTED if ok else AgentDecision.REJECTED
         elif ok:
-            # ADVISORY(그리고 ASSISTED의 보류 요청): 기록만 한다. 보류 요청은 실제로 단계를 막지 않는다
+            # ADVISORY: 기록만 한다. 보류 요청은 실제로 단계를 막지 않는다
             decision, reason = AgentDecision.RECORDED_ONLY, 'MODE_RECORD_ONLY'
             detail = f'SAME_AS:{hold_id}' if merged else hold_id
         self.decision_pub.publish(AgentDecision(
@@ -438,7 +475,7 @@ class AgentDesk:
                       action=action, task_id=msg.task_id, proposal_reason=msg.reason_code, snapshot_id=msg.snapshot_id,
                       current_snapshot_id=snapshot['snapshot_id'], evidence=list(msg.evidence_state_ids),
                       decision=('ACCEPTED' if decision == AgentDecision.ACCEPTED else 'RECORDED_ONLY') if ok else 'REJECTED',
-                      reason=reason, detail=detail, hold_id=hold_id, mode=self.mode,
+                      reason=reason, detail=detail, hold_id=hold_id, budget_hold_id=budget_id, mode=self.mode,
                       explanation=msg.explanation[:300])
         if action == 'PREFER_CANDIDATE':
             # 조작 쪽이 의견 없이 고를 후보(기본 순위의 첫째)와 견준다
@@ -460,11 +497,53 @@ class AgentDesk:
             what = (f'{msg.candidate.candidate_id}' + ('' if fields.get('same_as_default') else f' (기본은 {fields.get("default_candidate")})')
                     if action == 'PREFER_CANDIDATE' else msg.reason_code)
             done = '반영(ASSISTED)' if decision == AgentDecision.ACCEPTED else f'기록({self.mode})'
+            what = what if action != 'REQUEST_RESUME_REVIEW' else hold_id
             log.info(f'[Agent {agent_id}] 제안 {msg.proposal_id} {done}: {action} {what} {detail}'.rstrip())
         else:
             log.warn(f'[Agent {agent_id}] 제안 {msg.proposal_id} 거절: {reason} {detail}')
             if reason in VIOLATIONS:
                 self.violation(agent_id, reason)
+
+    def place_hold(self, agent_id, agent, scope, msg, budget_id, merged):
+        """ASSISTED의 보류 요청을 팀 보류로 건다(설계 E-24-A). 결과: (반영했는가, 사유 코드, 구체 사유, 장부의 hold_id).
+        같은 자리가 같은 작업·사유로 다시 보낸 것은 이미 건 보류로 합친다. 그 보류가 이미 끝났으면 예산을 쓴 것이라 거절한다
+        (풀린 뒤 같은 사유로 다시 막으려면 운영자 보류를 쓴다)."""
+        seat = f'{scope["team_id"]}/{scope["seat"]}'
+        if merged:
+            placed = self.placed.get(budget_id, '')
+            with self.node.lock:
+                hold = self.node.book.holds.get(placed)
+                active = hold is not None and hold['state'] in hb.ACTIVE
+            if active:
+                return True, 'OK', f'SAME_AS:{placed}', placed
+            return False, 'BUDGET_EXHAUSTED', f'HOLD_ENDED:{placed or budget_id}', placed
+        hold = self.node.hold_team(scope['team_id'], msg.reason_code, f'Agent {agent_id}: {msg.explanation[:200]}',
+                                   source='AGENT', auto=False, time_limit=self.hold_limit, review_on_timeout=True,
+                                   extra=dict(agent=agent_id, agent_robot=agent['robot_id'], agent_seat=seat,
+                                              proposal_id=msg.proposal_id, budget_hold_id=budget_id))
+        self.placed[budget_id] = hold['hold_id']
+        if hold.get('budget_hold_id') != budget_id:
+            # 같은 팀·같은 사유의 보류가 이미 진행 중이었다(다른 출처). 그것이 팀을 막고 있으므로 따로 걸지 않는다
+            return True, 'OK', f'SAME_AS:{hold["hold_id"]}', hold['hold_id']
+        return True, 'OK', hold['hold_id'], hold['hold_id']
+
+    def request_review(self, agent_id, scope, msg, hold_id):
+        """ASSISTED의 재검토 요청: 같은 자리가 건 진행 중 보류만 받는다. 받으면 다음 판정에서 사유와 재개 조건을 다시 보고,
+        맞지 않으면 보류를 유지한다(설계 E-09). 결과: (받았는가, 사유 코드, 구체 사유)."""
+        seat = f'{scope["team_id"]}/{scope["seat"]}'
+        n = self.node
+        with n.lock:
+            hold = n.book.holds.get(hold_id)
+            if hold is None or hold['source'] != 'AGENT' or hold.get('agent_seat') != seat:
+                # snapshot을 받은 뒤 자리가 바뀌었거나 보류가 바뀌었다. 위반으로 세지 않는다
+                accepted, message = False, f'NOT_OWN_HOLD:{hold_id}'
+            else:
+                accepted, message = n.book.request_review(hold_id)
+        n.record('resume_review', hold_id=hold_id, accepted=accepted, message=message, source='AGENT', agent=agent_id,
+                 proposal_id=msg.proposal_id)
+        if not accepted:
+            return False, 'PRECONDITION_FAILED', message if message.startswith('NOT_OWN') else f'HOLD_NOT_ACTIVE:{hold_id}'
+        return True, 'OK', hold_id
 
     # ── 계획 접수(중앙 Agent) ───────────────────────────────────────────
     def on_plan(self, agent, msg):

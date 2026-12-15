@@ -57,6 +57,15 @@ class MockRobotBackend(Backend):
     def decide(self, view):
         tasks = open_task_ids(view)
         nothing = dict(action='NO_ACTION', task_id='', reason_code='NOTHING_TO_DO', candidate_id='', explanation='낼 의견이 없다')
+        if view.get('my_holds'):
+            # 지시문의 공통 규칙: 자기 보류가 있으면 그것이 먼저다
+            if self.role == 'MANIPULATOR':
+                nothing = dict(nothing, image_check=self.seen if view.get('image_attached') else dict.fromkeys(IMAGE_CHECKS, 'no_image'))
+            done = next((h for h in view['my_holds'] if h['cleared']), None)
+            if done:
+                return dict(nothing, action='REQUEST_RESUME_REVIEW', reason_code='CONDITION_CLEARED',
+                            explanation=f'보류 {done["hold_id"]}의 사유({done["reason_code"]})가 지금 상태에서 풀렸다')
+            return dict(nothing, reason_code='HOLD_IN_PLACE', explanation='건 보류의 사유가 아직 남아 있다')
         if self.role == 'TRANSPORTER':
             if not tasks:
                 return nothing
