@@ -252,7 +252,7 @@ ASSISTED는 `VERIFIED`일 때만 받는다. 아니면 지금처럼 ADVISORY로 �
 | `robots/robot_*/robot.yaml` | 차체 명령 다중화(`twist_mux`)의 원격 조종 입력 셋(joy·rc·interactive marker)을 모두 구동 게이트의 출력(`cmd_vel`)에 묶었다(`platform.extras.ros_parameters`). Clearpath 생성기가 기동할 때마다 `platform/config/twist_mux.yaml`을 다시 만들므로 그 파일이 아니라 `robot.yaml`에 둔다. **원격 조종은 이제 게이트의 입력(`cmd_vel_request`)으로 보내야 한다.** 비상 정지 등 잠금(lock) 입력은 그대로다 |
 | `launch/nav2.launch.py` | 도킹 서버(`opennav_docking`)가 게이트를 거치지 않고 `cmd_vel`에 바로 쓰고 있었다(아래의 발행자 감시가 찾았다). `nav2_bringup`이 다른 주행 노드처럼 돌려 두지 않았다. 모든 노드의 `cmd_vel`을 `cmd_vel_nav`로 돌려 속도 평활 → 충돌 감시 → `cmd_vel_request` → 게이트로 가게 했다 |
 | 구동 게이트 | 고장 주입(`inject_*`)은 시작할 때 `allow_fault_injection`을 켰을 때만 받는다(`TS_ALLOW_FAULT_INJECTION=true`, 제어 이상 탐지 시연만 켠다). 실행 중 매개변수 변경은 그 밖에 모두 거절한다. 속도 상한을 배율을 곱한 뒤에 자른다(전에는 자른 뒤에 곱해 배율을 키우면 상한을 넘었다) |
-| 구동 게이트: 발행자 감시 | 1초마다 `cmd_vel`(자기와 Gazebo 중계만), `platform/cmd_vel`(명령 다중화만), `actuation_state`(자기만)의 발행자를 본다. 다른 노드나 같은 이름이 둘이면 가로채기로 보고, 다시 띄울 때까지 0만 내고 구동 상태를 UNKNOWN, 잠금 주체에 `tamper`를 낸다 |
+| 구동 게이트: 발행자 감시 | 1초마다 `cmd_vel`(자기와 Gazebo 중계만), `platform/cmd_vel`(명령 다중화만), `actuation_state`(자기만)의 발행자를 본다. 다른 노드나 같은 이름이 둘이면 가로채기로 보고, 다시 띄울 때까지 0만 내고 구동 상태를 UNKNOWN, 잠금 주체에 `tamper`를 낸다. 노드 이름이 아직 `_NODE_NAME_UNKNOWN_`인 발행자는 3초 연속일 때만 확정한다(아래 2026-12-04) |
 | 실행기 | 조작·잠금 해제를 맡기 전과 맡는 동안, 자기와 상대 로봇의 `actuation_state` 발행자가 그 로봇의 구동 게이트 하나뿐인지 본다. 아니면 그 상태를 믿지 않는다(`ERROR_PARTNER_NOT_READY` 또는 `ERROR_NOT_STOPPED`). 실행 중 매개변수 변경을 거절한다 |
 | 조작 서버, 정밀 정차 서버, 저전력 감시 | 실행 중 매개변수 변경을 거절한다. 저전력 감시는 기준값을 실행 중에 읽고 있었다 |
 
@@ -264,6 +264,8 @@ ASSISTED는 `VERIFIED`일 때만 받는다. 아니면 지금처럼 ADVISORY로 �
 | 인계 잠금 중 원격 조종 입력으로 4초 회전 | 약 70도 | **0도** |
 | 매개변수 바꾸기(게이트 `inject_gain`·`max_linear_mps`, 저전력 감시 `low_threshold`, 실행기 `state_timeout`, 조작 서버 `verify_holding`) | 바뀜 | **모두 거절** |
 | 정상 조작(두 로봇 잠금 → 조작 로봇 실행기에 팔 접기) | | 성공 |
+
+**기동 직후 오탐(2026-12-04).** 두 팀 4대 시연(F)에서 시작 1초 뒤 robot_2~4의 게이트가 `cmd_vel`에서 `_NODE_NAMESPACE_UNKNOWN_/_NODE_NAME_UNKNOWN_` 발행자를 보고 가로채기로 확정했다. DDS 발견 직후에는 엔드포인트가 노드 이름 정보보다 먼저 도착해 정상 노드도 잠깐 이름 없이 보인다. 세 대가 재기동 전까지 UNKNOWN에 묶였고, 시간 보류가 "실제 정지 미확인"으로 600초 뒤 `FAILED_ISOLATED`가 되어 운송이 하나도 끝나지 않았다. 이름 없는 발행자는 3초 연속 그대로일 때만 확정하게 바꿨다. 노드 정보를 내지 않는 바깥 발행자는 계속 이름이 없으므로 3초 뒤 잡힌다. 이름이 있는 낯선 발행자와 같은 이름 둘은 전처럼 바로 확정한다. 고친 뒤 같은 시연: 오탐 없음, 통과.
 | 거짓 "실제 정지 확인"을 내면서 같은 조작 | (해 보지 않음) | **실행기가 거절**(`ERROR_PARTNER_NOT_READY`, 예상하지 않은 발행자). 상대 로봇의 게이트도 감지 |
 | 게이트 출력(`cmd_vel`)에 직접 4초 회전 | 약 69도 | **6.6도**에서 감지하고 세움 |
 

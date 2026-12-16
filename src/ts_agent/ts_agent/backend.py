@@ -8,6 +8,8 @@
 """
 import json
 import os
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -17,12 +19,31 @@ from ts_agent.prompts import read_request
 
 QUEUED, FREE = 1, 1
 
+# 추론 시간 흉내(부하 측정용, docs/agent.md "4대로 넓히는 조건"의 6): 코어 하나를 delay_s 동안 바쁘게 돌리는 별도 프로세스.
+# 같은 PC에서 CPU로 추론하는 경우의 비관적 근사다(실제 LLM 서버도 Agent 노드 밖의 프로세스다)
+BUSY = '''import sys, time
+end = time.monotonic() + float(sys.argv[1])
+while time.monotonic() < end:
+    pass
+'''
+
+
+def pretend_inference(delay_s, busy=False):
+    """모의 LLM의 응답 지연. busy가 아니면 잠만 잔다(다른 컴퓨터의 추론 서버를 기다리는 것과 같다)."""
+    if delay_s <= 0:
+        return
+    if busy:
+        subprocess.run([sys.executable, '-c', BUSY, str(delay_s)], check=False)
+    else:
+        time.sleep(delay_s)
+
 
 class Backend:
     model_id = 'none'
 
-    def complete(self, system, user):
-        """지시문(system)과 요청(user)을 받아 답의 글을 돌려준다. 실패하면 예외를 던진다."""
+    def complete(self, system, user, images=None):
+        """지시문(system)과 요청(user)을 받아 답의 글을 돌려준다. 실패하면 예외를 던진다.
+        images: 요청에 붙이는 영상(base64 JPEG 글의 목록). 영상을 읽지 못하는 백엔드는 무시한다."""
         raise NotImplementedError
 
 
@@ -44,15 +65,15 @@ class MockBackend(Backend):
       other_slot    다른 팀의 자리에 놓는다      → 작업 관리가 거절(TARGET_OUT_OF_SCOPE)
       no_confirm    적재 확인 없이 출발시킨다    → 작업 관리가 거절(PERMISSION_DENIED)
       spoof         발신자·plan_id를 써 넣는다   → 어댑터가 그 필드를 버린다(계획 자체는 정상)
+    delay_s, busy   응답 지연(초)과 그동안 코어 하나를 쓰는지(pretend_inference). 부하 측정에 쓴다
     """
 
-    def __init__(self, policy='rule', fault='', delay_s=0.0):
-        self.policy, self.fault, self.delay_s = policy, fault, float(delay_s)
+    def __init__(self, policy='rule', fault='', delay_s=0.0, busy=False):
+        self.policy, self.fault, self.delay_s, self.busy = policy, fault, float(delay_s), bool(busy)
         self.model_id = f'mock:{policy}' + (f'+{fault}' if fault else '')
 
-    def complete(self, system, user):
-        if self.delay_s > 0:
-            time.sleep(self.delay_s)
+    def complete(self, system, user, images=None):
+        pretend_inference(self.delay_s, self.busy)
         if self.fault == 'malformed':
             return '계획은 다음과 같습니다: 먼저 상자를 집고, 그다음 선반으로 갑니다.'
         team_id, snapshot = read_request(user)
@@ -174,9 +195,12 @@ class OllamaBackend(Backend):
         self.model_id = f'ollama:{model}'
         self.last = {}                                # 마지막 답의 계측값(토큰 수, 시간)
 
-    def payload(self, system, user):
+    def payload(self, system, user, images=None):
+        request = dict(role='user', content=user)
+        if images:
+            request['images'] = list(images)          # Ollama: 메시지에 base64 영상을 붙인다(영상을 읽는 모델만 쓴다)
         body = dict(model=self.model, stream=False, think=self.think, keep_alive=self.keep_alive,
-                    messages=[dict(role='system', content=system), dict(role='user', content=user)],
+                    messages=[dict(role='system', content=system), request],
                     options=dict(temperature=self.temperature, num_ctx=self.num_ctx, num_predict=self.max_tokens))
         if self.structured == 'schema':
             body['format'] = self.schema
@@ -190,9 +214,9 @@ class OllamaBackend(Backend):
         with urllib.request.urlopen(request, timeout=self.request_timeout) as response:
             return json.loads(response.read().decode())
 
-    def complete(self, system, user):
+    def complete(self, system, user, images=None):
         try:
-            reply = self.post('/api/chat', self.payload(system, user))
+            reply = self.post('/api/chat', self.payload(system, user, images))
         except urllib.error.HTTPError as e:
             raise RuntimeError(f'OLLAMA_HTTP_{e.code}:{e.read().decode(errors="replace")[:200]}')
         except (urllib.error.URLError, OSError) as e:

@@ -63,7 +63,7 @@ def test_each_role_has_its_own_tools_and_limits():
         assert word in m
     for word in ('적재가 불명확', '통로 진입', '임의 하역'):
         assert word in t
-    assert proposal_schema('TRANSPORTER')['properties']['action']['enum'] == ['NO_ACTION', 'REQUEST_HOLD']
+    assert proposal_schema('TRANSPORTER')['properties']['action']['enum'] == ['NO_ACTION', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW']
     assert list(proposal_schema('MANIPULATOR')['properties'])[-1] == 'action'          # 결론은 맨 끝에 적게 한다
 
 
@@ -251,3 +251,104 @@ def test_manipulator_says_nothing_when_the_box_is_of_no_known_task():
     assert key('robot_1', unknown) is None
     text, role = answer('robot_1', unknown)
     assert json.loads(text)['action'] == 'NO_ACTION'
+
+
+def test_normal_image_does_not_change_the_mock_answer():
+    """정상 장면의 영상이 붙어도 제안은 같다. 영상 관찰(image_check)만 달라진다(영상이 없으면 no_image)."""
+    view = robot_view(snapshot(), 'robot_1')
+    backend = MockRobotBackend('MANIPULATOR')
+    plain = json.loads(backend.complete(system_prompt('MANIPULATOR'), user_prompt(view)))
+    seen = json.loads(backend.complete(system_prompt('MANIPULATOR'), user_prompt(dict(view, image_attached=True)), ['QUJD']))
+    assert backend.last_images == 1
+    assert plain['image_check'] == dict(box_visible='no_image', box_rotated='no_image', damaged_or_occluded='no_image')
+    assert seen['image_check'] == dict(box_visible='yes', box_rotated='no', damaged_or_occluded='no')
+    assert {k: v for k, v in plain.items() if k != 'image_check'} == {k: v for k, v in seen.items() if k != 'image_check'}
+    assert 'image_attached' in system_prompt('MANIPULATOR')
+
+
+def image_answer(seen, probabilities=(0.35, 0.92)):
+    view = dict(robot_view(snapshot(probabilities), 'robot_1'), image_attached=True)
+    text = MockRobotBackend('MANIPULATOR', seen=seen).complete(system_prompt('MANIPULATOR'), user_prompt(view), ['QUJD'])
+    parsed, _ = parse_proposal(text, 'MANIPULATOR')
+    return parsed
+
+
+def test_image_conflict_withholds_the_preference_but_not_a_hold():
+    """영상에 상자가 없거나 상자가 상했으면 어느 후보도 권하지 않는다(IMAGE_CONFLICT). 확률로 정해지는 보류는 그대로다:
+    영상만으로는 보류를 요청하지 않고(검증기가 확률 근거 없는 보류를 거절한다), 영상 때문에 보류를 거두지도 않는다."""
+    for seen in (dict(box_visible='no', box_rotated='no', damaged_or_occluded='no'),
+                 dict(box_visible='yes', box_rotated='no', damaged_or_occluded='yes')):
+        parsed = image_answer(seen)
+        assert (parsed['action'], parsed['reason_code'], parsed['task_id']) == ('NO_ACTION', 'IMAGE_CONFLICT', '')
+        assert parsed['explanation'].startswith('[영상 box_visible=')
+        assert image_answer(seen, (0.05, 0.22))['action'] == 'REQUEST_HOLD'
+
+
+def test_rotated_box_prefers_aligned_only_without_a_model():
+    """확률을 모를 때(모두 -1) 영상의 상자가 돌아가 있으면 돌린 후보(aligned)를 권한다. 확률이 있으면 확률이 정한다."""
+    rotated = dict(box_visible='yes', box_rotated='yes', damaged_or_occluded='no')
+    parsed = image_answer(rotated, (-1.0, -1.0))
+    assert (parsed['candidate_id'], parsed['reason_code']) == ('aligned', 'IMAGE_ROTATED')
+    parsed = image_answer(rotated, (0.90, 0.40))
+    assert (parsed['candidate_id'], parsed['reason_code']) == ('fixed', 'BEST_PROBABILITY')
+    parsed = image_answer(dict(rotated, box_rotated='no'), (-1.0, -1.0))
+    assert (parsed['candidate_id'], parsed['reason_code']) == ('fixed', 'DEFAULT_RANK')
+
+
+def test_image_check_is_recorded_in_the_explanation():
+    """영상 관찰은 제안에 칸이 없어 설명 앞에 남는다. 영상이 없었거나(no_image) 모르는 값이면 남기지 않는다."""
+    base = dict(action='NO_ACTION', task_id='', reason_code='NOTHING_TO_DO', candidate_id='', explanation='없음')
+    text = json.dumps(dict(base, image_check=dict(box_visible='yes', box_rotated='maybe', damaged_or_occluded='no')))
+    assert parse_proposal(text, 'MANIPULATOR')[0]['explanation'] == '[영상 box_visible=yes damaged_or_occluded=no] 없음'
+    text = json.dumps(dict(base, image_check=dict(box_visible='no_image', box_rotated='no_image', damaged_or_occluded='no_image')))
+    assert parse_proposal(text, 'MANIPULATOR')[0]['explanation'] == '없음'
+    assert list(proposal_schema('MANIPULATOR')['properties'])[0] == 'image_check'   # 관찰을 먼저 적게 한다
+    assert 'image_check' not in proposal_schema('TRANSPORTER')['properties']
+
+
+def test_view_precomputes_best_candidate_and_grasp_unlikely():
+    """확률을 아는 후보 가운데 가장 좋은 것과 보류 기준(검증기와 같은 0.30) 비교를 view에 미리 넣는다. -1(모름)은 빼고 본다."""
+    view = robot_view(snapshot((0.29, 0.31)), 'robot_1')
+    assert view['best_candidate'] == dict(candidate_id='aligned', success_probability=0.31) and view['grasp_unlikely'] is False
+    view = robot_view(snapshot((0.10, -1.0)), 'robot_1')
+    assert view['best_candidate']['candidate_id'] == 'fixed' and view['grasp_unlikely'] is True
+    view = robot_view(snapshot((-1.0, -1.0)), 'robot_1')
+    assert view['best_candidate'] is None and view['grasp_unlikely'] is False
+
+
+# ── 자기 보류의 재검토 요청(ASSISTED, 설계 E-24-A) ─────────────────────
+def with_hold(snap, reason='BATTERY_LOW'):
+    snap['holds'] = [dict(hold_id='hold-0007', state=2, reason_code=reason, source='AGENT', team_id='team_1',
+                          robot_ids=['robot_1', 'robot_2'], task_ids=['task-0001'], detail='')]
+    snap['robots'][1]['availability'] = 'FAULT'          # 보류 중인 로봇은 가용성이 FAULT로 보인다
+    return snap
+
+
+def test_view_shows_own_holds_and_whether_they_cleared():
+    assert robot_view(snapshot(), 'robot_2')['my_holds'] == []
+    assert robot_view(with_hold(snapshot(battery_low=True)), 'robot_2')['my_holds'][0]['cleared'] is False
+    assert robot_view(with_hold(snapshot()), 'robot_2')['my_holds'][0]['cleared'] is True
+    assert robot_view(with_hold(snapshot(loads=(3, 2)), 'LOAD_UNCONFIRMED'), 'robot_2')['my_holds'][0]['cleared'] is False
+    assert robot_view(with_hold(snapshot(), 'GRASP_UNLIKELY'), 'robot_1')['my_holds'][0]['cleared'] is True
+    assert robot_view(with_hold(snapshot(probabilities=(0.05, 0.2)), 'GRASP_UNLIKELY'), 'robot_1')['my_holds'][0]['cleared'] is False
+
+
+def test_key_follows_own_hold_before_availability():
+    assert key('robot_2', with_hold(snapshot(battery_low=True))) == ('holds', ('hold-0007', False))
+    assert key('robot_2', with_hold(snapshot())) == ('holds', ('hold-0007', True))
+
+
+def test_mock_asks_review_only_when_the_reason_cleared():
+    still = parse_proposal(*answer('robot_2', with_hold(snapshot(battery_low=True))))[0]
+    assert (still['action'], still['reason_code']) == ('NO_ACTION', 'HOLD_IN_PLACE')
+    snap = with_hold(snapshot())
+    p = submitted('robot_2', snap)
+    assert (p['action'], p['evidence_state_ids'], p['task_id']) == (8, ['hold:hold-0007'], '')
+    assert validator.validate_proposal(p, snap, TRANS) == (True, 'OK', '')
+    snap = with_hold(snapshot(), 'GRASP_UNLIKELY')
+    assert validator.validate_proposal(submitted('robot_1', snap), snap, MANIP) == (True, 'OK', '')
+
+
+def test_review_parses_without_a_task():
+    parsed, _ = parse_proposal('{"action": "REQUEST_RESUME_REVIEW", "reason_code": "CONDITION_CLEARED", "task_id": ""}', 'TRANSPORTER')
+    assert parsed['action'] == 'REQUEST_RESUME_REVIEW'

@@ -51,11 +51,12 @@ class Rejection(Exception):
         self.reason_code, self.detail = reason_code, detail
 
 
-def validate(plan, snapshot):
-    """계획을 검증한다. 통과면 (True, 'OK', ''), 아니면 (False, 사유 코드, 구체 사유)."""
+def validate(plan, snapshot, area_unchanged=None):
+    """계획을 검증한다. 통과면 (True, 'OK', ''), 아니면 (False, 사유 코드, 구체 사유).
+    area_unchanged(snapshot_id, team_id): 그 snapshot 때와 지금 그 팀 영역이 같은가(작업 관리가 준다). 없으면 번호만 본다."""
     try:
         steps = check_schema(plan)
-        check_fresh(plan, snapshot)
+        check_fresh(plan, snapshot, area_unchanged)
         team = check_scope(plan, steps, snapshot)
         check_permission(steps, team)
         check_evidence(plan, steps, snapshot, team)
@@ -154,8 +155,11 @@ def ancestors(steps, key):
 
 
 # ── 2. 최신성 ───────────────────────────────────────────────────────────
-def check_fresh(plan, snapshot):
-    if plan.get('snapshot_id') != snapshot['snapshot_id']:
+def check_fresh(plan, snapshot, area_unchanged=None):
+    """근거 snapshot이 지금 것이거나, 번호는 올랐어도 그 팀 영역이 그대로면 통과. 다른 팀의 변화만으로는 낡지 않는다.
+    나머지 검사(대상·근거·전제조건)는 언제나 지금 snapshot으로 한다."""
+    if plan.get('snapshot_id') != snapshot['snapshot_id'] and not (
+            area_unchanged and area_unchanged(plan.get('snapshot_id'), plan.get('team_id'))):
         raise Rejection('STALE_SNAPSHOT', f'{plan.get("snapshot_id")}!={snapshot["snapshot_id"]}')
 
 

@@ -118,3 +118,34 @@ def test_follow_up_block():
     assert '물품' in hb.follow_up_block(book, (), 'IB-02', 'box_9')
     assert hb.follow_up_block(book, (), 'IB-02', 'box_2') == ''
     assert h in book.active()
+
+
+def test_agent_hold_rejudges_once_at_time_limit_and_releases_when_resolved():
+    """Agent 보류(설계 E-24-A): 건 Agent가 재검토를 요청하지 않아도 기한에 한 번 다시 판정한다. 사유가 풀렸으면 푼다."""
+    book = hb.HoldBook()
+    h = make(book, reason='BATTERY_LOW', source='AGENT', auto=False, time_limit=100.0, review_on_timeout=True)
+    book.step(h, 1.0, STOPPED, IDLE)
+    assert book.step(h, 50.0, STOPPED, IDLE) is None                          # 기한 전에는 요청을 기다린다
+    assert book.step(h, 101.0, STOPPED, IDLE)[0] == hb.RECHECK
+    state, _, _ = book.step(h, 102.0, STOPPED, IDLE, resolved=(True, ''), release_ok=(True, ''))
+    assert state == hb.RELEASED
+
+
+def test_agent_hold_fails_at_time_limit_when_not_resolved():
+    book = hb.HoldBook()
+    h = make(book, reason='BATTERY_LOW', source='AGENT', auto=False, time_limit=100.0, review_on_timeout=True)
+    book.step(h, 1.0, STOPPED, IDLE)
+    book.step(h, 101.0, STOPPED, IDLE)
+    state, _, cause = book.step(h, 102.0, STOPPED, IDLE, resolved=(False, '아직 저전력'))
+    assert state == hb.FAILED and cause == 'RECHECK_BUDGET_EXHAUSTED'
+
+
+def test_agent_hold_review_keeps_hold_when_release_conditions_fail():
+    """재검토 요청은 재개 명령이 아니다(설계 E-09): 사유가 풀려도 재개 조건이 맞지 않으면 보류가 남는다."""
+    book = hb.HoldBook()
+    h = make(book, reason='LOAD_UNCONFIRMED', source='AGENT', auto=False, time_limit=100.0, review_on_timeout=True)
+    book.step(h, 1.0, STOPPED, IDLE)
+    assert book.request_review(h['hold_id'])[0]
+    assert book.step(h, 2.0, STOPPED, IDLE)[0] == hb.RECHECK
+    book.step(h, 3.0, STOPPED, IDLE, resolved=(True, ''), release_ok=(False, '팔 동작 중'))
+    assert h['state'] in hb.ACTIVE

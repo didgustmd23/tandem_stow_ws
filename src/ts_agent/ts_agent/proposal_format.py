@@ -12,10 +12,13 @@ import re
 from ts_agent.plan_format import FormatError, extract_json, text_field
 
 # 역할별 도구 허용 목록(설계 5.4절: Agent마다 분리한다). 작업 관리의 검증기(proposal_validator.py)와 같은 내용이다
-ROLE_ACTIONS = {'MANIPULATOR': ('NO_ACTION', 'PREFER_CANDIDATE', 'REQUEST_HOLD'),
-                'TRANSPORTER': ('NO_ACTION', 'REQUEST_HOLD')}
+ROLE_ACTIONS = {'MANIPULATOR': ('NO_ACTION', 'PREFER_CANDIDATE', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW'),
+                'TRANSPORTER': ('NO_ACTION', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW')}
 HOLD_REASONS = {'MANIPULATOR': ('GRASP_UNLIKELY',), 'TRANSPORTER': ('BATTERY_LOW', 'LOAD_UNCONFIRMED')}
-ACTION_IDS = {'NO_ACTION': 1, 'REQUEST_HOLD': 7, 'PREFER_CANDIDATE': 9}       # AgentProposal.msg의 숫자
+# 조작 로봇 Agent가 영상에서 따로 적는 관찰(robot_prompts의 image_check). 영상이 없으면 모두 no_image다
+IMAGE_CHECKS = ('box_visible', 'box_rotated', 'damaged_or_occluded')
+IMAGE_VALUES = ('yes', 'no', 'no_image')
+ACTION_IDS = {'NO_ACTION': 1, 'REQUEST_HOLD': 7, 'REQUEST_RESUME_REVIEW': 8, 'PREFER_CANDIDATE': 9}   # AgentProposal.msg의 숫자
 ADAPTER_FIELDS = ('sender_agent_id', 'agent_session_id', 'agent_receive_generation', 'proposal_id', 'schema_version',
                   'team_id', 'target_robot_id', 'snapshot_id', 'candidate_set_id', 'scene_revision',
                   'evidence_state_ids', 'candidate')
@@ -35,9 +38,13 @@ def parse_proposal(text, role):
         raise FormatError(f'BAD_REASON_CODE:{reason[:40]}')
     if action == 'REQUEST_HOLD' and reason not in HOLD_REASONS[role]:
         raise FormatError(f'HOLD_REASON_NOT_ALLOWED:{role}:{reason}')
+    explanation = text_field(raw, 'explanation', 'proposal')
+    seen = image_check(raw)
+    if seen:
+        # 영상 관찰은 제안에 칸이 없다. 설명(기록용) 앞에 붙여 남긴다
+        explanation = '[영상 ' + ' '.join(f'{k}={v}' for k, v in seen.items()) + '] ' + explanation
     out = dict(action=action, task_id=text_field(raw, 'task_id', 'proposal'), reason_code=reason,
-               candidate_id=text_field(raw, 'candidate_id', 'proposal'),
-               explanation=text_field(raw, 'explanation', 'proposal')[:1000])
+               candidate_id=text_field(raw, 'candidate_id', 'proposal'), explanation=explanation[:1000])
     if action == 'PREFER_CANDIDATE' and not out['candidate_id']:
         raise FormatError('MISSING:proposal.candidate_id')
     if action != 'PREFER_CANDIDATE':
@@ -49,3 +56,13 @@ def parse_proposal(text, role):
     if action == 'REQUEST_HOLD' and not out['task_id']:
         raise FormatError('MISSING:proposal.task_id')
     return out, dropped
+
+
+def image_check(raw):
+    """LLM 답의 영상 관찰(image_check) → {항목: 값}. 없거나 영상이 없다고(모두 no_image) 했으면 빈 사전.
+    모르는 항목·값은 버린다(관찰은 기록용이고, 판단은 LLM이 이미 action에 담았다)."""
+    seen = raw.get('image_check') if isinstance(raw, dict) else None
+    if not isinstance(seen, dict):
+        return {}
+    out = {k: seen[k] for k in IMAGE_CHECKS if seen.get(k) in IMAGE_VALUES}
+    return {} if all(v == 'no_image' for v in out.values()) else out

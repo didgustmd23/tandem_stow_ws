@@ -117,6 +117,25 @@ def test_plan_on_old_snapshot_is_stale():
     rejected(plan, snapshot(2, snapshot_id=8), 'STALE_SNAPSHOT')
 
 
+def test_old_snapshot_passes_only_when_team_area_is_unchanged():
+    """번호가 올랐어도 그 팀 영역이 그대로면(다른 팀의 변화) 통과. 영역이 바뀌었거나 모르면 낡은 것이다."""
+    plan = plan_for(snapshot(2, snapshot_id=7))
+    asked = []
+
+    def same(sid, team):
+        asked.append((sid, team))
+        return True
+    assert validate(plan, snapshot(2, snapshot_id=8), same) == (True, 'OK', '')
+    assert asked == [(7, 'team_1')]
+    ok, reason, _ = validate(plan, snapshot(2, snapshot_id=8), lambda sid, team: False)
+    assert (ok, reason) == (False, 'STALE_SNAPSHOT')
+    # 나머지 검사는 지금 snapshot으로 한다: 그 사이 작업이 대기 상태가 아니면 영역 판정과 상관없이 거절
+    now = snapshot(2, snapshot_id=8)
+    now['tasks'][0]['state'] = 2
+    ok, reason, _ = validate(plan, now, same)
+    assert not ok and reason != 'STALE_SNAPSHOT'
+
+
 # ── 대상 범위 ───────────────────────────────────────────────────────────
 @pytest.mark.parametrize('change, detail', [
     (lambda p: p.update(team_id='team_9'), 'UNKNOWN_TEAM'),

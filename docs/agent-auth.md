@@ -40,7 +40,10 @@ TS_SECURITY=1 TS_AGENT_MODE=ASSISTED bash scripts/demo_ops.sh --headless 2
 | `NONE` | 그 밖 |
 
 - ASSISTED는 `VERIFIED`일 때만 받는다. 아니면 ADVISORY로 낮춰 뜨고 `agent_mode_downgrade`(사유)를 남긴다.
-- ASSISTED에서 실행에 반영하는 것은 조작 로봇 Agent의 **집기 후보 선호뿐**이다. 검증을 통과하면 결정이 `ACCEPTED`이고 다음 집기 Goal에 실린다(조작 서버가 다시 확인하고 최종 선택한다, 설계 7.13절). 중앙 계획과 보류 요청은 ASSISTED에서도 기록만 한다(작업 관리의 실행이 계획 형식이 아니고, 보류 반영은 E-24-A의 일이다).
+- ASSISTED에서 실행에 반영하는 것은 둘이다.
+  - 조작 로봇 Agent의 **집기 후보 선호**: 검증을 통과하면 결정이 `ACCEPTED`이고 다음 집기 Goal에 실린다(조작 서버가 다시 확인하고 최종 선택한다, 설계 7.13절).
+  - 로봇별 Agent의 **보류 요청과 재검토 요청**(E-24-A): 보류 요청은 실제 팀 보류가 되고, 재검토 요청은 자기 자리가 건 보류만 받는다. 푸는 판정은 작업 관리가 한다([holds.md](holds.md) 3절).
+- 중앙 계획은 ASSISTED에서도 기록만 한다(작업 관리의 실행이 계획 형식이 아니다).
 - 발신자 확인은 "그 토픽에 쓸 권한이 그 enclave에만 있다"로 한다. DDS는 받은 메시지를 쓴 쪽의 인증서를 응용에 알려 주지 않는다. 그 위에 지금의 필드 대조(경로의 Agent = `sender_agent_id`, 세션, 세대, 대상, 허용 행동)를 그대로 한다.
 - 시뮬레이션 시험용 모드(`TS_SIM_APPLY_CANDIDATES`, 인증 없음)는 그대로 둔다(ADVISORY에서만). ASSISTED가 같은 반영을 인증 아래에서 한다.
 

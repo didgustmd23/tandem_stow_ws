@@ -74,6 +74,19 @@ def test_candidate_is_only_for_preference():
 def test_stale_snapshot_and_scene_are_not_violations():
     """낡은 snapshot, 사라진 후보 묶음, 바뀐 장면은 STALE_SNAPSHOT이다(발신자 위반으로 세지 않는 사유)."""
     assert validate_proposal(proposal('PREFER_CANDIDATE', snapshot_id=7), snapshot(), MANIP)[:2] == (False, 'STALE_SNAPSHOT')
+
+
+def test_old_snapshot_passes_when_own_team_area_is_unchanged():
+    """다른 팀만 바뀐 사이에 온 제안은 통과(자기 팀 영역으로 본다). 후보 묶음·장면 검사는 그대로다."""
+    old = proposal('PREFER_CANDIDATE', snapshot_id=7)
+    asked = []
+    same = lambda sid, team: asked.append((sid, team)) or True
+    assert validate_proposal(old, snapshot(), MANIP, same)[:2] == (True, 'OK')
+    assert asked == [(7, 'team_1')]
+    assert validate_proposal(old, snapshot(), MANIP, lambda sid, team: False)[:2] == (False, 'STALE_SNAPSHOT')
+    gone = proposal('PREFER_CANDIDATE', snapshot_id=7,
+                    candidate=dict(candidate_set_id='cs-robot_1-3', candidate_id='fixed', scene_revision=3))
+    assert validate_proposal(gone, snapshot(), MANIP, same)[:2] == (False, 'STALE_SNAPSHOT')
     gone = proposal('PREFER_CANDIDATE', candidate=dict(candidate_set_id='cs-robot_1-3', candidate_id='fixed', scene_revision=3))
     assert validate_proposal(gone, snapshot(), MANIP) == (False, 'STALE_SNAPSHOT', 'CANDIDATE_SET_GONE:cs-robot_1-3')
     moved = proposal('PREFER_CANDIDATE', candidate=dict(candidate_set_id='cs-robot_1-4', candidate_id='fixed', scene_revision=3))
@@ -96,7 +109,7 @@ def test_permission_by_role():
     without_sets = snapshot()
     without_sets['candidate_sets'] = []               # 운송 로봇의 snapshot에는 후보 묶음이 없다. 그래도 권한 위반으로 걸려야 한다
     assert validate_proposal(p, without_sets, TRANS)[1] == 'PERMISSION_DENIED'
-    for action in ('ASSIGN_TASK', 'RECOMMEND_RETRY', 'MOVE_TO_LOCATION', 'REQUEST_RESUME_REVIEW'):
+    for action in ('ASSIGN_TASK', 'RECOMMEND_RETRY', 'MOVE_TO_LOCATION'):   # 재검토 요청은 받는다(ASSISTED, E-24-A)
         assert validate_proposal(proposal(action), snapshot(), MANIP)[:2] == (False, 'PERMISSION_DENIED')
     wrong = hold('BATTERY_LOW', MANIP, evidence_state_ids=['candidate_set:cs-robot_1-4:4'])
     assert validate_proposal(wrong, snapshot(), MANIP)[2] == 'HOLD_REASON_NOT_ALLOWED:MANIPULATOR:BATTERY_LOW'
@@ -242,3 +255,32 @@ def test_desk_hands_over_only_a_current_opinion_that_arrived_in_time():
     assert pick(desk(candidates=moved), 'robot_1', 'task-0001', now - 2.0) == (None, 'CANDIDATE_SET_CHANGED')
     old = {'robot_1': (held, now - 10.0)}
     assert pick(desk(candidates=old), 'robot_1', 'task-0001', now - 2.0) == (None, 'NO_CURRENT_CANDIDATE_SET')
+
+
+def with_hold(snap, seat_hold='hold-0001', tasks=('task-0001',)):
+    snap['holds'] = [dict(hold_id=seat_hold, state=2, reason_code='BATTERY_LOW', source='AGENT', team_id='team_1',
+                          robot_ids=['robot_1', 'robot_2'], task_ids=list(tasks), detail='')] if seat_hold else []
+    return snap
+
+
+def review(agent=TRANS, **change):
+    fields = dict(reason_code='CONDITION_CLEARED', task_id='', evidence_state_ids=['hold:hold-0001'])
+    fields.update(change)
+    return proposal('REQUEST_RESUME_REVIEW', agent, **fields)
+
+
+def test_resume_review_names_one_own_hold():
+    assert validate_proposal(review(), with_hold(snapshot()), TRANS)[0]
+    assert validate_proposal(review(task_id='task-0001'), with_hold(snapshot()), TRANS)[0]
+    assert validate_proposal(review(MANIP), with_hold(snapshot()), MANIP)[0]
+    # 근거 없음, 보류 둘, 범위 밖(남의 자리)의 보류
+    assert validate_proposal(review(evidence_state_ids=[]), with_hold(snapshot()), TRANS)[1] == 'SCHEMA_INVALID'
+    two = review(evidence_state_ids=['hold:hold-0001', 'hold:hold-0002'])
+    assert validate_proposal(two, with_hold(snapshot()), TRANS)[:2] == (False, 'SCHEMA_INVALID')
+    ok, reason, why = validate_proposal(review(), with_hold(snapshot(), seat_hold=''), TRANS)
+    assert (ok, reason) == (False, 'EVIDENCE_MISMATCH') and why.startswith('UNKNOWN_EVIDENCE'), why
+
+
+def test_resume_review_task_must_be_in_the_hold():
+    snap = with_hold(snapshot(), tasks=('task-0009',))
+    assert validate_proposal(review(task_id='task-0001'), snap, TRANS) == (False, 'PRECONDITION_FAILED', 'TASK_NOT_IN_HOLD:task-0001')

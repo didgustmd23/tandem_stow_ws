@@ -74,7 +74,8 @@ ap.add_argument('--grip-test', action='store_true',
                 help='진단용: WSL 없이 5초에 집게를 0.6까지 닫고 10초에 연다(관절 값을 기록한다)')
 ap.add_argument('--render-close', action='store_true', help='렌더 시점을 집게 가까이로')
 ap.add_argument('--box', default='',
-                help='상자 하나를 놓는다: "x,y,z"(월드 = 지도 좌표, 상자 중심). 한 변 0.10 m, 0.3 kg(가제보 입고 상자와 같다)')
+                help='상자 하나를 놓는다: "x,y,z[,yaw도]"(월드 = 지도 좌표, 상자 중심). 한 변 0.10 m, 0.3 kg(가제보 입고 상자와 같다). '
+                     'yaw를 주면 상자를 세로축으로 그만큼 돌려 놓는다')
 ap.add_argument('--feeder', type=int, default=0,
                 help='입고 장치용 상자 수. 창고 밖에 세워 두었다가 /isaac/spawn_box 요청마다 하나씩 옮겨 놓는다')
 ap.add_argument('--keep-viewport', action='store_true',
@@ -962,11 +963,13 @@ for a in robots:
 
 
 # ── 상자: 가제보 입고 상자와 같은 크기·질량·마찰(1.0). 집게 손가락과 마찰을 더 큰 쪽으로 섞는다 ──────────
-def make_box(path, x, y, z, color=(0.85, 0.45, 0.15)):
+def make_box(path, x, y, z, color=(0.85, 0.45, 0.15), yaw_deg=0.0):
     cube = UsdGeom.Cube.Define(stage, path)
     cube.CreateSizeAttr(1.0)
     bxf = UsdGeom.Xformable(cube)
     bxf.AddTranslateOp().Set(Gf.Vec3d(x, y, z))
+    if yaw_deg:
+        bxf.AddRotateZOp().Set(float(yaw_deg))
     bxf.AddScaleOp().Set(Gf.Vec3f(BOX_SIZE, BOX_SIZE, BOX_SIZE))
     cube.CreateDisplayColorAttr([Gf.Vec3f(*color)])
     UsdPhysics.RigidBodyAPI.Apply(cube.GetPrim())
@@ -985,9 +988,9 @@ def make_box(path, x, y, z, color=(0.85, 0.45, 0.15)):
 
 box_path = None
 if args.box:
-    bx, by, bz = (float(v) for v in args.box.split(','))
-    box_path = make_box('/World/box_0', bx, by, bz)
-    log('상자', (bx, by, bz))
+    bx, by, bz, *byaw = (float(v) for v in args.box.split(','))
+    box_path = make_box('/World/box_0', bx, by, bz, yaw_deg=byaw[0] if byaw else 0.0)
+    log('상자', (bx, by, bz), f'yaw {byaw[0]}도' if byaw else '')
 COLORS = [(0.85, 0.45, 0.15), (0.75, 0.6, 0.35), (0.3, 0.5, 0.8), (0.6, 0.25, 0.25), (0.35, 0.6, 0.35)]
 feed_paths = [make_box(f'/World/feed/box_{i:02d}', PARK[0], PARK[1] + 0.4 * i, BOX_SIZE / 2 + 0.002, COLORS[i % len(COLORS)])
               for i in range(args.feeder)]

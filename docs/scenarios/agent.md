@@ -105,24 +105,34 @@ sequenceDiagram
   Note over P,D: 같은 도메인에서 올바른 ID를 쓰면 막지 못함(인증 없음)
 ```
 
-## E-24-A — Agent의 보류·재검토 (미구현)
+## E-24-A — Agent의 보류·재검토 (구현, 시뮬레이션 미확인)
 
-인증 뒤 ASSISTED에서 실행하는 시험이다. 지금 Agent의 보류 요청은 기록만 한다. 아래는 설계가 기대하는 흐름이다.
+ASSISTED(인증 `VERIFIED`)에서 Agent의 보류 요청이 실제 팀 보류가 된다. ADVISORY에서는 지금처럼 기록만 한다. 규칙은 [holds.md](../holds.md) 3절. 단위 시험으로 확인했고, 시뮬레이션 시험은 아직 하지 않았다.
 
 ```mermaid
 sequenceDiagram
   participant E as Agent(인증됨)
   participant D as 작업 관리
-  E->>D: REQUEST_HOLD
-  D->>D: 발신 권한·모드·수신 상태 검사
-  D->>D: 보류(E-24-R과 같은 판정)
-  E->>D: REQUEST_RESUME_REVIEW
-  D->>D: 재개 조건 재판정(Agent가 풀지 않음)
+  E->>D: REQUEST_HOLD(근거 상태)
+  D->>D: 발신 권한·모드·수신 상태·근거·예산 검사
+  D->>D: 팀 보류(출처 AGENT)
+  D-->>E: ACCEPTED(hold_id), snapshot의 holds에 보임
+  E->>D: REQUEST_RESUME_REVIEW(hold:<id>)
+  alt 같은 자리가 건 진행 중 보류
+    D->>D: 사유·재개 조건 재판정(Agent가 풀지 않음)
+  else 남의 보류·끝난 보류
+    D-->>E: PRECONDITION_FAILED
+  end
+  opt 120초 동안 요청 없음
+    D->>D: 한 번 재판정: 풀렸으면 RELEASED, 아니면 FAILED
+  end
 ```
 
 ## E-25 — 후보 의견 없음·지연 (일부)
 
-집기는 의견을 기다리지 않는다. 관측이 끝날 때까지 도착한 유효한 의견만 시험 모드에서 Goal에 싣는다. 실행 중에는 바꾸지 않는다.
+집기는 의견을 오래 기다리지 않는다. 시험 모드에서만, 관측이 끝났는데 의견이 아직 없으면 짧게(`preference_wait_s`, 기본 3초) 더 기다린다. Agent가 ACTIVE가 아니거나 의견이 낡았으면(근거 묶음이 지금 것과 다름) 기다리지 않고 바로 기본 전략으로 집는다. 그 뒤에 온 의견은 이번 집기에 쓰지 않고, 실행 중에는 바꾸지 않는다. 기다린 시간은 `candidate_preference` 기록의 `waited_s`에 남는다.
+
+짧게라도 기다리는 이유: 조작 로봇 Agent의 추론(관측 영상을 함께 보는 모델은 몇 초 걸린다)이 관측 자세에 머무는 시간(2.5초)보다 조금 늦게 끝날 수 있다. 상한이 있어서 Agent가 멈추거나 느려도 집기는 그 시간 안에 기본 전략으로 넘어간다.
 
 ```mermaid
 sequenceDiagram
@@ -131,9 +141,12 @@ sequenceDiagram
   participant C as 조작 서버
   D->>C: 관측
   C-->>D: 관측 끝
+  opt 의견이 아직 없음(ACTIVE, 낡지 않음)
+    D->>D: 최대 preference_wait_s(3초) 기다림
+  end
   alt 유효한 의견 있음(ACTIVE, 같은 장면)
     D->>C: 집기 Goal + 의견
-  else 없음, 늦음, 만료, 격리
+  else 없음, 대기 시간 넘김, 만료, 격리
     D->>C: 기본 전략으로 집기
   end
   E->>D: 늦게 온 의견

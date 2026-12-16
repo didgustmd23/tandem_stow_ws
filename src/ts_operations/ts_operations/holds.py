@@ -25,13 +25,15 @@ class HoldBook:
         self.next_hold, self.next_fail = 1, 1
 
     def create(self, reason_code, source, now, team_id='', robots=(), tasks=(), objects=(), station='', detail='',
-               recheck_limit=0, time_limit=0.0, terminal_cause='', auto=True):
+               recheck_limit=0, time_limit=0.0, terminal_cause='', auto=True, review_on_timeout=False):
         """보류를 만든다. terminal_cause를 주면 복구가 없는 사유다: 안전 경계를 확인한 뒤 첫 재판정에서 그 원인으로 실패 종료한다.
-        auto가 False면(운영자 보류) 재검토 요청이 와야 재판정한다."""
+        auto가 False면(운영자·Agent 보류) 재검토 요청이 와야 재판정한다. review_on_timeout이면 time_limit이 지났을 때
+        요청이 없어도 한 번 재판정한다(Agent 보류: 건 Agent가 사라져도 사유가 해소됐으면 풀린다. 아니면 예산 소진으로 끝난다)."""
         hold = dict(hold_id=f'hold-{self.prefix}{self.next_hold:04d}', state=PENDING, reason_code=reason_code,
                     source=source, team_id=team_id, robot_ids=list(robots), task_ids=list(tasks), object_ids=list(objects),
                     station_id=station, detail=detail, stop_state=STOP_UNKNOWN, recheck_count=0,
                     recheck_limit=recheck_limit, time_limit=time_limit, terminal_cause=terminal_cause, auto=auto,
+                    review_on_timeout=review_on_timeout,
                     created=now, updated=now, last_check=now, review_requested=False, failure_event_id='', note='')
         self.next_hold += 1
         self.holds[hold['hold_id']] = hold
@@ -129,7 +131,8 @@ class HoldBook:
         if hold['terminal_cause']:
             return self._fail(hold, now, hold['terminal_cause'], hold['detail'])
         ok, why = resolved
-        if not hold['auto'] and not requested:
+        timed_out = hold.get('review_on_timeout') and hold['time_limit'] and now - hold['created'] > hold['time_limit']
+        if not hold['auto'] and not requested and not timed_out:
             ok, why = False, '재검토 요청을 기다린다'
         if ok:
             fine, blocker = release_ok

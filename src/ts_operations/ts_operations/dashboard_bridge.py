@@ -754,18 +754,21 @@ class DashboardBridge(Node):
                 clock = dict({k: v for k, v in self.time_validity.items() if k != 'at'},
                              stale=now - self.time_validity['at'] > 3.0)
             plans = {r: pts for r, (at, pts) in self.plans.items() if now - at <= PLAN_STALE_S and len(pts) >= 2}
-        events, agent_log = [], []
-        try:                                   # 기록 파일: 마지막 80줄, Agent 기록은 전부에서 마지막 60건
+        events, agent_log, hold_log = [], [], []
+        try:                                   # 기록 파일: 마지막 80줄, Agent 기록은 전부에서 마지막 60건, 보류 경과는 전부에서 마지막 400건
             with open(self.ledger_path) as f:
                 lines = f.readlines()
             for line in lines:
                 if '"kind": "agent_' in line or '"kind": "candidate_preference"' in line or '"kind": "grasp_result"' in line:
                     agent_log.append(json.loads(line))
+                elif '"kind": "hold"' in line:  # 보류 상태가 바뀐 경과(관제 화면 보류 탭의 상세)
+                    hold_log.append(json.loads(line))
             events = [json.loads(line) for line in lines[-80:]]
         except (OSError, ValueError):
             pass
         return dict(sim_time=round(self.get_clock().now().nanoseconds / 1e9, 1), tasks=tasks, corridors=corridors,
-                    robots=robots, events=events, agents=agents, agent_log=agent_log[-60:], holds=holds, failures=failures,
+                    robots=robots, events=events, agents=agents, agent_log=agent_log[-60:], holds=holds, hold_log=hold_log[-400:],
+                    failures=failures,
                     mode=mode, plans=plans, supervisor=supervisor, time_validity=clock)
 
     # ── HTTP ────────────────────────────────────────────────────────────

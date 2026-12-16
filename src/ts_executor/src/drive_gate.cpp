@@ -212,8 +212,12 @@ private:
   // 게이트를 건너뛰어 바퀴를 돌리거나, 거짓 "실제 정지 확인"을 내 상대 로봇이 팔을 움직이게 할 수 있다.
   // 막지는 못하므로 알아채고 안전한 쪽으로 멈춘다(그 뒤로는 0만 내고 구동 상태를 UNKNOWN으로 낸다). 다시 띄우기 전까지 유지한다.
   // 노드 이름은 속일 수 있지만, 같은 이름이 둘이면 그것도 가로채기로 본다.
-  bool pathTampered(std::string & what)
+  // 발견 직후에는 엔드포인트가 노드 이름 정보보다 먼저 도착해 이름이 _NODE_NAME_UNKNOWN_으로 보일 수 있다(정상 노드도
+  // 그렇다). 그런 발행자는 unknown으로 따로 알리고, 호출하는 쪽이 같은 상태가 이어질 때만 가로채기로 확정한다.
+  // 노드 정보를 내지 않는 바깥 발행자는 계속 이름이 없으므로 여전히 잡힌다.
+  bool pathTampered(std::string & what, bool & unknown)
   {
+    unknown = false;
     static const std::vector<std::pair<std::string, std::set<std::string>>> expected = {
       // cmd_vel_bridge: Clearpath의 Gazebo 중계(반대 방향 발행자). gz_bridge: 그 중계를 로봇당 하나로 합친 것(scripts/merge_bridges.py)
       {"cmd_vel", {"drive_gate", "cmd_vel_bridge", "gz_bridge"}},
@@ -228,18 +232,27 @@ private:
         const auto & name = info.node_name();
         if (info.node_namespace() != ns || !allowed.count(name) || ++seen[name] > 1) {
           what = full + "에 " + info.node_namespace() + "/" + name;
+          if (name == "_NODE_NAME_UNKNOWN_") {
+            unknown = true;
+            continue;
+          }
+          unknown = false;   // 이름이 있는 낯선 발행자는 바로 확정
           return true;
         }
       }
     }
-    return false;
+    return unknown;
   }
 
   void onTimer()
   {
     if (++check_tick_ % 20 == 0 && !tampered_) {     // 1초마다
       std::string what;
-      if (pathTampered(what)) {
+      bool unknown = false;
+      const bool found = pathTampered(what, unknown);
+      // 이름 없는 발행자는 UNKNOWN_CONFIRM_S초 연속일 때만 확정한다(발견 경쟁의 오탐을 거른다)
+      unknown_streak_ = found && unknown ? unknown_streak_ + 1 : 0;
+      if (found && (!unknown || unknown_streak_ >= UNKNOWN_CONFIRM_S)) {
         std::lock_guard<std::mutex> guard(mutex_);
         tampered_ = true;
         delayed_.clear();
@@ -311,7 +324,8 @@ private:
   rclcpp::Clock steady_{RCL_STEADY_TIME};
   rclcpp::Subscription<TimeValidity>::SharedPtr time_sub_;
   uint32_t blocked_{0};
-  unsigned tick_{0}, check_tick_{0};
+  unsigned tick_{0}, check_tick_{0}, unknown_streak_{0};
+  static constexpr unsigned UNKNOWN_CONFIRM_S = 3;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
   rclcpp::Publisher<TwistStamped>::SharedPtr out_pub_;
   rclcpp::Publisher<ActuationState>::SharedPtr state_pub_;

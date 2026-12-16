@@ -42,8 +42,8 @@ trap 'echo; echo "[시연] 종료 중"; bash scripts/sim_stop.sh >/dev/null 2>&1
 done; done
 : > log/ops_ledger.jsonl
 rm -f log/ops_ledger_state.json   # 시연은 빈 상태에서 시작한다(작업 관리는 상태 파일이 있으면 되살린다)
-# TS_AGENT_MODE=ADVISORY 를 주면 중앙 Agent(모의 LLM)가 계획을 내고 작업 관리가 검증·기록한다. 실제 운송은 그대로 규칙이 정한다
-AGENT_MODE=${TS_AGENT_MODE:-OFF}
+# Agent 설정(TS_AGENT_MODE, TS_AGENT_BACKEND 등)과 기동 함수: scripts/agents.sh
+source "$(dirname "$0")/agents.sh" || exit 1
 # 학습된 이동시간 예측 모델이 있으면 주행 구간마다 예측과 실제 시간을 기록한다(참고값, 운영에는 쓰지 않는다). 끄려면 TS_ETA=0
 ETA=()
 [ "${TS_ETA:-1}" != 0 ] && [ -f "$TS_WS/models/eta_a200.pkl" ] && ETA=(-p "eta_model:=$TS_WS/models/eta_a200.pkl")
@@ -56,9 +56,6 @@ SIM_APPLY=()
 # TS_INJECT_DOCK_SHORT=m: 시험용. 첫 회차에 조작 로봇이 입고 도크에서 m만큼 덜 들어가 선다(음수면 더 들어간다, docs/reobserve.md).
 # TS_INJECT_LOST_RESPONSES=N: 시험용. 작업 관리가 처음 N번의 로컬 작업 수락 응답을 잃은 것으로 친다(응답 유실 E-04).
 # 실행 ID로 실행기에 결과를 묻고 이어 가야 한다(같은 동작을 두 번 하지 않는다)
-# 집기 후보 게시(조작 쪽, Agent를 켤 때): 성공 확률 모델이 있으면 후보마다 확률이 붙는다
-GRASP=()
-[ -f "$TS_WS/models/grasp_a200.pkl" ] && GRASP=(-p "model:=$TS_WS/models/grasp_a200.pkl")
 # Fleet(설계 9.10절): TS_FLEET에 적은 로봇 가운데 팀 자리에 앉지 않은 것은 같은 역할의 예비다(config/fleet.yaml)
 FLEET_CSV=$(echo ${TS_FLEET:-robot_1 robot_2} | tr ' ' ',')
 TEAMS_ARG="[$(IFS=,; echo "${TEAMS[*]}")]"
@@ -80,7 +77,7 @@ if [ "$SUPERVISE" = 1 ]; then
   fi
   # 감독기가 띄우는 조작 서버의 enclave(보안을 끄면 빈 값)
   export TS_SEC_MANIP_robot_1="$(ts_sec manip_robot_1)" TS_SEC_MANIP_robot_3="$(ts_sec manip_robot_3)"
-  export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_POLICY="${TS_AGENT_POLICY:-rule}"
+  export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_ARGS TS_ROBOT_AGENT_ARGS
   TM_CMD="${TS_SEC_ENV} ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
   SUP_CMD="$(ts_sec supervisor) ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
@@ -95,31 +92,11 @@ else
   $TS_SEC_ENV ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
     -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p inject_dock_short:="${TS_INJECT_DOCK_SHORT:-0.0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" \
     > log/task_manager.log 2>&1 &
-  if [ "$AGENT_MODE" != OFF ]; then
-    $TS_SEC_ENV ros2 run ts_agent central_agent --ros-args --enclave /tandem_stow/agent_central -p use_sim_time:=true -p backend:=mock \
-      -p mock_policy:="${TS_AGENT_POLICY:-rule}" > log/central_agent.log 2>&1 &
-    if [ "${TS_ROBOT_AGENTS:-1}" != 0 ]; then
-      for r in "${PS_MANIPS[@]}"; do
-        S=""; [ "$r" = robot_1 ] || S="_$r"
-        ros2 run ts_grasp_ml grasp_candidates --ros-args -r __ns:=/$r -p use_sim_time:=true "${GRASP[@]}" \
-          > log/grasp_candidates$S.log 2>&1 &
-      done
-      # 로봇별 Agent(TS_FLEET의 로봇마다, 예비 포함): 조작 로봇은 집기 후보 선호·보류 요청, 운송 로봇은 적재 미확인·저전력에
-      # 따른 보류 요청을 낸다. 자리에 앉지 않은 Agent에게는 snapshot이 가지 않는다
-      for r in "${PS_FLEET[@]}"; do
-        ROLE=TRANSPORTER; [ "$(ps_role "$r")" = manipulator ] && ROLE=MANIPULATOR
-        $TS_SEC_ENV ros2 run ts_agent robot_agent --ros-args --enclave /tandem_stow/agent_$r -r __ns:=/$r -p use_sim_time:=true -p role:=$ROLE -p backend:=mock \
-          > log/robot_agent_$r.log 2>&1 &
-      done
-    fi
-  fi
+  start_agents
   # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)
   $(ts_sec dashboard) ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true > log/dashboard_bridge.log 2>&1 &
 fi
-if [ "$AGENT_MODE" != OFF ]; then
-  echo "[시연] 중앙 Agent (모드 $AGENT_MODE, 모의 LLM 정책 ${TS_AGENT_POLICY:-rule})"
-  [ "${TS_ROBOT_AGENTS:-1}" != 0 ] && echo "[시연] 로봇별 Agent(${PS_FLEET[*]}, 자리에 앉은 것만 추론)와 집기 후보 게시(${PS_MANIPS[*]},성공 확률 모델 $([ ${#GRASP[@]} -gt 0 ] && echo 있음 || echo 없음))"
-fi
+announce_agents
 echo "[시연] 작업 관리를 띄웠다. 입고 상자 $COUNT개를 기다린다"
 echo "[시연] 관제 화면: http://localhost:8765/"
 $(ts_sec judge) python3 scripts/check_ops.py "$COUNT" --timeout $((600 + 500 * ((COUNT + 2) / 3))) $TS_EXPECT
