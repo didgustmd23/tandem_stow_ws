@@ -14,7 +14,9 @@ OPERATIONS = ('NAVIGATE_TO', 'REQUEST_CORRIDOR', 'WAIT', 'LOCK_HANDOFF', 'UNLOCK
 ROLES = ('MANIPULATOR', 'TRANSPORTER')
 FAIL_TERMINATE = 'FAIL_TERMINATE'
 ADAPTER_FIELDS = ('sender_agent_id', 'agent_session_id', 'agent_receive_generation', 'plan_id', 'plan_revision',
-                  'snapshot_id', 'schema_version')
+                  'snapshot_id', 'schema_version', 'map_revision', 'location_revision')
+# 좌표·자세 칸. LLM은 등록 지점 ID만 고른다(설계 7.12절). 이런 칸이 있으면 답 전체를 버린다
+COORDINATE_KEYS = ('x', 'y', 'z', 'yaw', 'theta', 'pose', 'position', 'orientation', 'coordinates', 'goal_pose')
 MAX_STEPS = 64
 MAX_TEXT = 200_000
 
@@ -60,6 +62,23 @@ def text_list(obj, name, where):
     return list(value)
 
 
+def reject_coordinates(obj, where):
+    found = [k for k in COORDINATE_KEYS if k in obj]
+    if found:
+        raise FormatError(f'COORDINATES_NOT_ALLOWED:{where}:{",".join(found)}')
+
+
+def stamp_revisions(plan, snapshot):
+    """계획에 지금 지도 revision과 단계마다 지점 revision을 적는다(어댑터가 채우는 값이다. LLM은 정하지 않는다).
+    작업 관리의 검증기가 이 값으로 바뀐 지점·지도의 낡은 계획을 거절한다."""
+    known = {loc['location_id']: loc for loc in snapshot.get('locations') or []}
+    plan['map_revision'] = int(snapshot.get('map_revision', 0))
+    for step in plan['steps']:
+        loc = known.get(step.get('location_id') or '')
+        step['location_revision'] = int(loc['revision']) if loc else 0
+    return plan
+
+
 def parse_plan(text):
     """LLM 출력 → 계획 사전(AgentPlan의 내용 필드만). 형식이 틀리면 FormatError.
     돌려주는 값: (계획, 버린 필드 이름 목록). 버린 필드는 LLM이 정할 수 없는데 써 넣은 것들이다.
@@ -68,6 +87,7 @@ def parse_plan(text):
     dropped = [f for f in ADAPTER_FIELDS if f in raw]
     if raw.get('no_action') is True:
         return None, dropped
+    reject_coordinates(raw, 'plan')
     plan = dict(team_id=text_field(raw, 'team_id', 'plan', required=True),
                 task_ids=text_list(raw, 'task_ids', 'plan'),
                 explanation=text_field(raw, 'explanation', 'plan')[:1000], steps=[])
@@ -82,6 +102,7 @@ def parse_plan(text):
         where = f'steps[{i}]'
         if not isinstance(s, dict):
             raise FormatError(f'NOT_AN_OBJECT:{where}')
+        reject_coordinates(s, where)
         step = dict(step_key=text_field(s, 'step_key', where, required=True),
                     operation=text_field(s, 'operation', where, required=True),
                     robot_role=text_field(s, 'robot_role', where, required=True),

@@ -50,6 +50,9 @@ class FakeNode:
         self.tray_capacity = 3
         self.pubs, self.records = {}, []
         self.book = hb.HoldBook()
+        # 등록 지점·지도(E-32): 이 시험들은 모든 자리가 활성이고 지도 확인을 쓰지 않는 경우다
+        self.locations = types.SimpleNamespace(active=lambda _loc: True, to_dict=lambda: {})
+        self.map = dict(ok=True, map_id='', map_revision=0, detail='')
 
     def hold_team(self, team_id, reason_code, detail, source='D_RULE', time_limit=0.0, auto=True,
                   review_on_timeout=False, extra=None, **_kw):

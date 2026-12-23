@@ -14,6 +14,10 @@ slots:
   rack_A-02: {y: 1.5}
   rack_A-03: {y: -1.5}
   rack_A-04: {y: -4.2}
+# 등록 지점 관리(설계 7.12절, E-32). 지점 ID는 지우지 않는다: 쓰지 않을 지점은 inactive_locations에 넣는다(선반을 넣으면 그 자리 전부).
+# surveyed_maps: 이 좌표를 어느 지도의 몇 번째 revision에서 확인했나(maps/<이름>.info.yaml의 map_revision)
+inactive_locations: []
+surveyed_maps: {tandem_warehouse_slam: 1, tandem_warehouse_isaac: 1}
 teams:
   team_1:
     dock: IB-01

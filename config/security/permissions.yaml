@@ -20,7 +20,7 @@ enclaves:
                 rt/*/actuation_state, rt/*/load_state, rt/fleet/time_validity]
     services: ['*/set_drive_lock', '*/executor/query', fleet/assignment_check, fleet/safe_stop/request,
                fleet/holds/request, fleet/holds/resume_review, fleet/tasks/cancel, fleet/corridors/set_weight,
-               fleet/post_action/release, fleet/supervisor/restart]
+               fleet/post_action/release, fleet/supervisor/restart, fleet/layout/reload]
     actions: ['*/navigate_to_pose', '*/compute_path_to_pose', '*/dock_at_pose', '*/execute_local_task', '*/battery/charge']
   agent_central:              # 중앙 Agent(E3): 전체 snapshot만 읽고 자기 경로에만 쓴다. 제어 평면에는 닿지 않는다
     publish: [rt/fleet/agent/agent_central/*]
@@ -88,7 +88,7 @@ enclaves:
     services: [fleet/supervisor/restart]
   operator:                   # 운영자 요청(scripts/op.sh, scripts/post_action.py): 작업 관리의 운영자 서비스만
     services: [fleet/safe_stop/request, fleet/holds/request, fleet/holds/resume_review, fleet/tasks/cancel,
-               fleet/corridors/set_weight, fleet/post_action/release]
+               fleet/corridors/set_weight, fleet/post_action/release, fleet/layout/reload]
   judge:                      # 판정·관찰 도구(check_ops.py, inject_fault.py, 이상 탐지 노드): 읽기만
     subscribe: [rt/*/actuation_state, rt/*/load_state, rt/*/amcl_pose, 'rt/*/cmd_vel_request', rt/*/battery_state,
                 rt/fleet/time_validity, 'rt/*/manipulate_object/_action/*']

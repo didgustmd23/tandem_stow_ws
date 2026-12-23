@@ -1,0 +1,5 @@
+# scripts/map_info.py가 쓴다. 지도 revision과 그림 해시(설계 7.12절). 손으로 고치지 않는다
+map_revision: 1
+image_sha256: 6eddb6530853e2ba240809e93e25de1cf8c2d8879fd36c7b54429a5a8729ab63
+adopted: '2026-12-16'
+note: E-32 첫 채택(SLAM 지도)

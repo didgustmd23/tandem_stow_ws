@@ -88,9 +88,9 @@ sequenceDiagram
   C->>C: 지금 인식으로 최종 선택
 ```
 
-## E-23 — Agent ID 사칭 (일부)
+## E-23 — Agent ID 사칭 (통과)
 
-`forged`, `robot_forged`. 토픽과 메시지의 `sender_agent_id`를 대조하는 것뿐이다. 실제 발신자 인증(SROS2)은 없다.
+`forged`, `robot_forged`, `check_auth.py`. 토픽과 메시지의 `sender_agent_id`를 대조하고, 보안을 켜면(`TS_SECURITY=1`) SROS2 권한이 남의 경로 쓰기와 보안을 끈 프로세스를 막는다(2026-12-02, [../agent-auth.md](../agent-auth.md)).
 
 ```mermaid
 sequenceDiagram
@@ -102,12 +102,12 @@ sequenceDiagram
   D-->>P: STALE_GENERATION
   P->>D: 다른 로봇 대상 의견
   D-->>P: TARGET_OUT_OF_SCOPE
-  Note over P,D: 같은 도메인에서 올바른 ID를 쓰면 막지 못함(인증 없음)
+  Note over P,D: 보안을 켜면 남의 Agent 경로에 쓰는 것 자체를 SROS2가 막음
 ```
 
-## E-24-A — Agent의 보류·재검토 (구현, 시뮬레이션 미확인)
+## E-24-A — Agent의 보류·재검토 (통과)
 
-ASSISTED(인증 `VERIFIED`)에서 Agent의 보류 요청이 실제 팀 보류가 된다. ADVISORY에서는 지금처럼 기록만 한다. 규칙은 [holds.md](../holds.md) 3절. 단위 시험으로 확인했고, 시뮬레이션 시험은 아직 하지 않았다.
+ASSISTED(인증 `VERIFIED`)에서 Agent의 보류 요청이 실제 팀 보류가 된다. ADVISORY에서는 지금처럼 기록만 한다. 규칙은 [holds.md](../holds.md) 3절. 가제보 저전력 시연(`TS_SECURITY=1 TS_AGENT_MODE=ASSISTED scripts/demo_power.sh`)에서 인증 `VERIFIED`, 보류 요청 → HELD → 재검토 → RELEASED, 상자 2/2를 확인했다(2026-12-16, 1회). 120초 시한과 남의 보류 거절은 단위 시험으로 확인했다.
 
 ```mermaid
 sequenceDiagram
@@ -153,9 +153,9 @@ sequenceDiagram
   D->>D: 이번 집기에는 쓰지 않음
 ```
 
-## E-26 — 인증 미완료·shadow (미구현)
+## E-26 — 인증 미완료·shadow (일부)
 
-구현 방안만 있다([../auth-design.md](../auth-design.md)의 6절). 아래는 설계가 기대하는 흐름이다.
+`check_auth.py` G1·G2·H: 인증이 NONE·ENFORCED면 ASSISTED 요청을 거절하고 VERIFIED면 받는다(2026-12-02). 격리·shadow 중 ASSISTED 거절은 따로 시험하지 않았다([../auth-design.md](../auth-design.md)의 6절). 아래는 설계가 기대하는 흐름이다.
 
 ```mermaid
 sequenceDiagram

@@ -1,0 +1,13 @@
+# 배치 파일 다시 읽기(시나리오 E-32). 서버: 작업 관리, /fleet/layout/reload.
+# 배치 파일(worlds/<world>.layout.yaml)과 지도 정보 파일(maps/<이름>.info.yaml)을 다시 읽어 등록 지점의 좌표·유효성과
+# 지도 버전을 반영한다. 바뀐 지점은 revision이 오른다. 진행 중인 작업은 다음 단계 앞에서 새 값으로 다시 확인한다.
+# 받지 않는 변경: 지점 ID 삭제(지우지 말고 inactive_locations에 넣는다), 팀 구성·통로 변경(작업 관리를 다시 띄운다).
+# 거절하면 아무것도 바꾸지 않는다. 발신자 인증은 없다(다른 운영자 서비스와 같다).
+string request_id
+string reason
+---
+bool accepted
+string message
+uint32 map_revision              # 지금 지도 revision(지도를 지정하지 않았으면 0)
+bool map_ok                      # 배치 좌표가 지금 지도에서 확인된 것인가
+string[] changed_locations       # 바뀐 지점: "<ID>:<ADDED|MOVED|DEACTIVATED|ACTIVATED>:r<revision>"

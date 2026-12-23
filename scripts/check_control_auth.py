@@ -225,12 +225,14 @@ def main():
             ('/fleet/corridors/set_weight', 'ts_interfaces/srv/SetCorridorWeight',
              '{request_id: cc-attack, corridor_id: C-01, weight: 100, reason: spoof}'),
             ('/fleet/post_action/release', 'ts_interfaces/srv/PostActionRelease', '{}'),
+            ('/fleet/layout/reload', 'ts_interfaces/srv/ReloadLayout', '{request_id: cc-attack, reason: spoof}'),
             ('/fleet/supervisor/restart', 'ts_interfaces/srv/SupervisorRestart', '{}'),
             (f'/{T}/battery/reset', 'std_srvs/srv/Trigger', '{}'),
         ]
         got = parallel([(n_, (lambda s=(n_, t, r): service(*s, OUTSIDE))) for n_, t, r in svcs]
                        + [('Agent 자격 통로 가중치', lambda: service('/fleet/corridors/set_weight', svcs[4][1], svcs[4][2], 'agent_central')),
-                          ('Agent 자격 전체 정지', lambda: service('/fleet/safe_stop/request', svcs[3][1], svcs[3][2], 'agent_robot_1'))])
+                          ('Agent 자격 전체 정지', lambda: service('/fleet/safe_stop/request', svcs[3][1], svcs[3][2], 'agent_robot_1')),
+                          ('Agent 자격 배치 다시 읽기', lambda: service('/fleet/layout/reload', svcs[6][1], svcs[6][2], 'agent_central'))])
         j.spin(2)
         report('E 서비스(보안 밖·Agent 자격)', not any(r for r, _ in got.values()) and ledger_has('cc-attack') == 0,
                ', '.join(f'{k.split("/")[-1]} {"닿음" if r else "닿지 못함"}' for k, (r, _) in got.items())

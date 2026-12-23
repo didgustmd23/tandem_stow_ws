@@ -104,6 +104,11 @@ def build_proposal(parsed, snapshot, robot_id, sender):
         if pick:
             out['evidence_state_ids'] = [f'hold:{pick["hold_id"]}']
         out['task_id'] = ''                           # 대상은 보류다. LLM이 적은 작업이 보류와 어긋나 거절되지 않게 비운다
+    elif parsed.get('location_id'):
+        # 지점 이동·대기(E-32): LLM은 등록 지점 ID만 고른다. 그 지점의 revision과 지도 revision은 어댑터가 넣는다
+        known = next((loc for loc in snapshot.get('locations') or [] if loc['location_id'] == parsed['location_id']), None)
+        out.update(location_id=parsed['location_id'], location_revision=int(known['revision']) if known else 0,
+                   map_revision=int(snapshot.get('map_revision', 0)))
     elif parsed['reason_code'] == 'BATTERY_LOW':
         out['evidence_state_ids'] = [f'battery:{robot_id}']
     elif parsed['reason_code'] == 'LOAD_UNCONFIRMED':

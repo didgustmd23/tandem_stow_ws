@@ -131,9 +131,9 @@ sequenceDiagram
   end
 ```
 
-## E-09 — 보류 중 Agent의 재검토 요청 (미구현)
+## E-09 — 보류 중 Agent의 재검토 요청 (통과)
 
-운영자의 `RequestResumeReview`는 있다(TC-08). Agent의 `REQUEST_RESUME_REVIEW` 제안은 받지 않는다. 아래는 설계가 기대하는 흐름이다.
+ASSISTED에서 Agent가 자기 자리가 건 보류에 `REQUEST_RESUME_REVIEW`를 보내면 작업 관리가 사유와 재개 조건을 다시 판정한다. Agent가 직접 풀지 않는다. 가제보 저전력 시연에서 충전이 끝나 사유가 풀린 뒤 재검토 → 해제를 확인했다(2026-12-16, 1회). 미충족이면 보류 유지, 남의 보류 거절은 단위 시험으로 확인했다.
 
 ```mermaid
 sequenceDiagram
@@ -148,9 +148,9 @@ sequenceDiagram
   end
 ```
 
-## E-13 — 상충 요청과 Agent 보류 (미구현)
+## E-13 — 상충 요청과 Agent 보류 (일부)
 
-로봇별 Agent의 보류 요청은 접수 번호를 붙여 기록만 한다. 단계를 막지 않는다. 아래는 설계가 기대하는 흐름이다.
+ASSISTED에서 로봇별 Agent의 보류 요청은 팀 보류가 되어 다음 단계를 막는다. 진행 중인 팔 동작은 끊지 않고, 진행 중인 주행은 취소해 세운다. 옛 snapshot에 근거한 제안은 거절한다(단위 시험). 운송 로봇을 안전 대기 지점으로 보내는 것은 없다(그 자리에 세운다). 아래는 설계가 기대하는 흐름이다.
 
 ```mermaid
 sequenceDiagram

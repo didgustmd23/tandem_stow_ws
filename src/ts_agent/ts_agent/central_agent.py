@@ -36,7 +36,7 @@ from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
 
 from ts_agent.backend import make_backend
-from ts_agent.plan_format import FormatError, parse_plan
+from ts_agent.plan_format import FormatError, parse_plan, stamp_revisions
 from ts_agent.prompts import SYSTEM, user_prompt
 from ts_interfaces.msg import AgentDecision, AgentPlan, AgentReasoningState, AgentReceiveState, FleetSnapshot
 
@@ -198,6 +198,7 @@ class CentralAgent(Node):
             plan.update(sender_agent_id=AGENT_ID, agent_session_id=self.session,
                         agent_receive_generation=self.generation, plan_id=f'plan-{self.session[:6]}-{self.count:03d}',
                         plan_revision=1, snapshot_id=snapshot['snapshot_id'], schema_version=SCHEMA_VERSION)
+            stamp_revisions(plan, snapshot)
             msg = AgentPlan()
             set_message_fields(msg, plan)
             self.pending[msg.plan_id] = team_id

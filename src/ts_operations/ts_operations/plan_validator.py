@@ -6,12 +6,14 @@ ROS에 기대지 않는 순수 함수다. 계획과 상태는 모두 사전(dict
 판정 순서와 사유 코드(계약 D-19)
   1. 형식         SCHEMA_INVALID        필드 누락, 모르는 operation·역할, 겹친 단계 이름, 없는 단계 참조, 의존 순환,
                                         실패 분기의 순환(끝없는 반복), 판정 영역·판정식이 없는 전제조건
-  2. 최신성       STALE_SNAPSHOT        계획이 근거로 든 snapshot이 지금 것이 아니다
+  2. 최신성       STALE_SNAPSHOT        계획이 근거로 든 snapshot이 지금 것이 아니다. 근거로 든 지도 revision이나 단계의
+                                        지점 revision이 지금 것과 다르다(MAP_REVISION·LOCATION_REVISION, 설계 7.12절)
   3. 대상 범위    TARGET_OUT_OF_SCOPE   없는 팀·작업·지점·물품, 팀 밖의 로봇, 다른 팀의 자리
   4. 권한         PERMISSION_DENIED     역할이 다른 로봇에게 시킴(조작을 운송 로봇에게 등), 잠금 중 주행, 적재 미확인 출발
   5. 근거         EVIDENCE_MISMATCH     작업의 물품·입고 지점이 실제와 다르다, 대기 중이 아닌 작업을 계획에 넣었다
   6. 전제         PRECONDITION_FAILED   자리가 비어 있지 않다, 적재함 용량 초과, 인계 잠금 없이 조작, 로봇이 고장 상태,
-                                        싣지 않은 물품을 내려놓음
+                                        싣지 않은 물품을 내려놓음, 비활성 지점(LOCATION_INACTIVE), 지도 불일치(MAP_MISMATCH)
+지점 전용 사유 코드는 계약 D-19에 없어서 위 코드에 구체 사유로 담는다. 좌표는 계획에 없다(LLM은 등록 지점 ID만 고른다).
 어느 하나라도 걸리면 거절한다. 통과는 "이 계획을 실행해도 된다"가 아니라 "기록·실행 검토의 대상이 된다"는 뜻이다.
 실제 실행 직전의 재검증과 A의 최종 구동 차단은 이 검사와 별개로 남는다.
 """
@@ -157,10 +159,38 @@ def ancestors(steps, key):
 # ── 2. 최신성 ───────────────────────────────────────────────────────────
 def check_fresh(plan, snapshot, area_unchanged=None):
     """근거 snapshot이 지금 것이거나, 번호는 올랐어도 그 팀 영역이 그대로면 통과. 다른 팀의 변화만으로는 낡지 않는다.
-    나머지 검사(대상·근거·전제조건)는 언제나 지금 snapshot으로 한다."""
+    나머지 검사(대상·근거·전제조건)는 언제나 지금 snapshot으로 한다.
+    지도 revision과 단계의 지점 revision도 지금 것이어야 한다(설계 7.12절: 바뀐 지점의 낡은 목표는 실행하지 않는다)."""
     if plan.get('snapshot_id') != snapshot['snapshot_id'] and not (
             area_unchanged and area_unchanged(plan.get('snapshot_id'), plan.get('team_id'))):
         raise Rejection('STALE_SNAPSHOT', f'{plan.get("snapshot_id")}!={snapshot["snapshot_id"]}')
+    check_revisions(plan.get('map_revision', 0), snapshot,
+                    [(s.get('location_id'), s.get('location_revision', 0)) for s in plan.get('steps') or []])
+
+
+def location_index(snapshot):
+    return {loc['location_id']: loc for loc in snapshot.get('locations') or []}
+
+
+def check_revisions(map_revision, snapshot, located, error=None):
+    """근거로 든 지도 revision과 (지점 ID, 지점 revision)들이 지금 것인가. 모르는 지점은 대상 검사가 본다."""
+    error = error or Rejection
+    if int(map_revision or 0) != int(snapshot.get('map_revision', 0)):
+        raise error('STALE_SNAPSHOT', f'MAP_REVISION:{map_revision}!={snapshot.get("map_revision", 0)}')
+    known = location_index(snapshot)
+    for location, revision in located:
+        if location and location in known and int(revision or 0) != int(known[location]['revision']):
+            raise error('STALE_SNAPSHOT', f'LOCATION_REVISION:{location}:{revision}!={known[location]["revision"]}')
+
+
+def location_problem(snapshot, location):
+    """지점을 지금 쓸 수 없는 사유('' = 쓸 수 있다): 지도 불일치, 비활성."""
+    if snapshot.get('locations') is not None and snapshot.get('map_ok') is False:
+        return 'MAP_MISMATCH'
+    known = location_index(snapshot)
+    if location in known and not known[location]['active']:
+        return f'LOCATION_INACTIVE:{location}'
+    return ''
 
 
 # ── 3. 대상 범위 ────────────────────────────────────────────────────────
@@ -263,6 +293,10 @@ def check_preconditions(plan, steps, snapshot, team):
 
     if team.get('stopped'):
         raise bad(f'TEAM_STOPPED:{team["team_id"]}')
+    for key, step in steps.items():
+        problem = location_problem(snapshot, step.get('location_id') or '')
+        if problem:
+            raise bad(f'{problem}:{key}' if problem == 'MAP_MISMATCH' else problem)
     for robot in snapshot['robots']:
         if robot['robot_id'] in (team['manipulator_id'], team['transport_id']) and robot['availability'] == 'FAULT':
             raise bad(f'ROBOT_FAULT:{robot["robot_id"]}')
@@ -300,16 +334,29 @@ def rule_plan(snapshot, team_id, schema_version=SCHEMA_VERSION):
     if team is None:
         return None
     queued = [t for t in snapshot['tasks'] if t['state'] == TASK_QUEUED and t['source_location_id'] == team['station_id']]
+    if location_problem(snapshot, team['station_id']):
+        return None                           # 입고 지점이 비활성이거나 지도가 맞지 않는다(E-32): 세울 계획이 없다
     free = {}
     for slot in snapshot['slots']:
-        if slot['team_id'] == team_id and slot['state'] == SLOT_FREE:
+        if slot['team_id'] == team_id and slot['state'] == SLOT_FREE and not location_problem(snapshot, slot['location_id']):
             free.setdefault(slot['location_id'].split('/')[0], []).append(slot['location_id'])
-    rack = next((r for r in team['rack_ids'] if free.get(r)), None)
+    rack = next((r for r in team['rack_ids'] if free.get(r) and not location_problem(snapshot, r)), None)
     if not queued or rack is None:
         return None
     count = min(len(queued), team['tray_capacity'], len(free[rack]))
-    return build_plan(team, queued[:count], dict(zip((t['task_id'] for t in queued[:count]), free[rack])), rack,
+    plan = build_plan(team, queued[:count], dict(zip((t['task_id'] for t in queued[:count]), free[rack])), rack,
                       snapshot['snapshot_id'], schema_version)
+    return stamp_revisions(plan, snapshot)
+
+
+def stamp_revisions(plan, snapshot):
+    """계획에 지금 지도 revision과 단계마다 지점 revision을 적는다(어댑터와 규칙 계획이 쓴다. LLM은 정하지 않는다)."""
+    known = location_index(snapshot)
+    plan['map_revision'] = int(snapshot.get('map_revision', 0))
+    for step in plan.get('steps') or []:
+        loc = known.get(step.get('location_id') or '')
+        step['location_revision'] = int(loc['revision']) if loc else 0
+    return plan
 
 
 def build_plan(team, tasks, destinations, rack, snapshot_id, schema_version=SCHEMA_VERSION):

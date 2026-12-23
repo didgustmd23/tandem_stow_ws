@@ -47,6 +47,8 @@ source "$(dirname "$0")/agents.sh" || exit 1
 # 학습된 이동시간 예측 모델이 있으면 주행 구간마다 예측과 실제 시간을 기록한다(참고값, 운영에는 쓰지 않는다). 끄려면 TS_ETA=0
 ETA=()
 [ "${TS_ETA:-1}" != 0 ] && [ -f "$TS_WS/models/eta_a200.pkl" ] && ETA=(-p "eta_model:=$TS_WS/models/eta_a200.pkl")
+# 위치 추정이 쓰는 지도(scripts/nav.sh의 기본값과 같다). 작업 관리가 지도 revision과 배치 좌표의 확인 revision을 대조한다(E-32)
+TS_MAP_PATH=${TS_MAP:-$TS_WS/maps/tandem_warehouse_slam.yaml}
 # TS_SIM_APPLY_CANDIDATES=1: 조작 로봇 Agent의 후보 선호를 집기에 반영한다(시뮬레이션 시험 전용, 발신자 인증 없음).
 # TS_AGENT_MODE=ADVISORY일 때만 켜진다(작업 관리가 확인한다)
 SIM_APPLY=()
@@ -78,7 +80,7 @@ if [ "$SUPERVISE" = 1 ]; then
   # 감독기가 띄우는 조작 서버의 enclave(보안을 끄면 빈 값)
   export TS_SEC_MANIP_robot_1="$(ts_sec manip_robot_1)" TS_SEC_MANIP_robot_3="$(ts_sec manip_robot_3)"
   export TS_GRASP_ARGS="${GRASP[*]}" TS_AGENT_ARGS TS_ROBOT_AGENT_ARGS
-  TM_CMD="${TS_SEC_ENV} ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\""
+  TM_CMD="${TS_SEC_ENV} ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p \"agent_mode:='$AGENT_MODE'\" ${ETA[*]} ${SIM_APPLY[*]} -p inject_lost_responses:=${TS_INJECT_LOST_RESPONSES:-0} -p inject_dock_short:=${TS_INJECT_DOCK_SHORT:-0.0} -p fleet_robots:=$FLEET_CSV -p \"teams:=$TEAMS_ARG\" -p map:=$TS_MAP_PATH"
   SUP_CMD="$(ts_sec supervisor) ros2 run ts_supervisor supervisor --config config/supervision.yaml --ledger log/supervisor_ledger.json --only $(IFS=,; echo "${SUP[*]}") --ros-args -p use_sim_time:=true"
   # 재시작 원장: 시연은 새 배치로 시작한다. 원장은 여기서만 만든다(감독기·하네스는 원장이 없으면 뜨지 않는다)
   rm -f log/service_ledger.json log/supervisor_ledger.json
@@ -90,7 +92,7 @@ if [ "$SUPERVISE" = 1 ]; then
   echo "[시연] 프로세스 감독: 작업 관리·감독기는 시험 하네스가, ${SUP[*]}는 공용 감독기가 띄운다"
 else
   $TS_SEC_ENV ros2 run ts_operations task_manager --ros-args --enclave /tandem_stow/task_manager -p use_sim_time:=true -p "agent_mode:='$AGENT_MODE'" "${ETA[@]}" "${SIM_APPLY[@]}" \
-    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p inject_dock_short:="${TS_INJECT_DOCK_SHORT:-0.0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" \
+    -p inject_lost_responses:="${TS_INJECT_LOST_RESPONSES:-0}" -p inject_dock_short:="${TS_INJECT_DOCK_SHORT:-0.0}" -p fleet_robots:="$FLEET_CSV" -p "teams:=$TEAMS_ARG" -p map:="$TS_MAP_PATH" \
     > log/task_manager.log 2>&1 &
   start_agents
   # 관제 화면: 작업·통로·로봇 상태를 브라우저로 본다(읽기 전용)

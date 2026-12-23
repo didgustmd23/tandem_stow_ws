@@ -1,5 +1,7 @@
 # TandemStow
 
+> 조작 로봇과 운송 로봇이 한 팀이 되어 창고 입고(집기 → 싣기 → 통로 통과 → 선반 넣기)를 하는 ROS 2 Jazzy 다중 로봇 시스템입니다. Gazebo와 Isaac Sim에서 같은 노드로 돌립니다.
+
 ![TandemStow 입고 시연: 왼쪽은 Gazebo 시뮬레이션, 오른쪽은 관제 화면](docs/media/tandemstow_intro.gif)
 
 *`scripts/demo_ops.sh 2`로 상자 2개를 입고하는 한 주기입니다(실제 약 5분을 6~14배속으로 줄였습니다).*
@@ -14,17 +16,89 @@
 | `robot_3` | 조작(예비) | `robot_1`과 같은 구성 |
 | `robot_4` | 운송(예비) | `robot_2`와 같은 구성 |
 
-시뮬레이터는 Gazebo Harmonic(기본, WSL)이고, 로봇 한 대는 Windows의 Isaac Sim 6.1에도 띄울 수 있습니다(주행·조작 확인, [아래](#isaac-sim에서-실행)). 어느 쪽이든 그 위의 Nav2·MoveIt·작업 계층은 같은 노드와 설정을 씁니다. 시뮬레이션은 수단이고 실제 로봇으로 옮기는 것을 전제로 합니다.
+시뮬레이터는 Gazebo Harmonic(기본, WSL)과 Windows의 Isaac Sim 6.1 두 가지입니다. Isaac에서도 2대·4대로 운송 시나리오 전체를 돌렸습니다([아래](#isaac-sim에서-실행)). 어느 쪽이든 그 위의 Nav2·MoveIt·작업 계층은 같은 노드와 설정을 씁니다. 시뮬레이션은 수단이고 실제 로봇으로 옮기는 것을 전제로 합니다.
 
 `robot_3`·`robot_4`는 `TS_FLEET`로 함께 띄우면 예비로 대기하다가, 같은 역할의 로봇이 고장 나면 그 자리를 이어받습니다([docs/fleet.md](docs/fleet.md)). `TS_TEAMS="team_1 team_2"`로 두 팀을 함께 운영하면 robot_3·robot_4가 team_2로 일합니다(입고 도크 IB-02, 선반 rack_A-01·A-02). 기본은 team_1의 두 대만 띄웁니다.
 
-## 환경
+## 아키텍처
 
-- Ubuntu 24.04 (WSL2에서 개발), ROS 2 **Jazzy**, Gazebo Harmonic
-- Clearpath Simulator (`clearpath_simulator`, `clearpath_gz`, `clearpath_manipulators` 등)
-- Nav2, slam_toolbox, MoveIt 2
-- Python: `numpy`, `opencv`, `yaml`
-- (선택) Windows의 Isaac Sim 6.1(`C:\isaacsim`): Isaac에서 돌릴 때만
+```mermaid
+flowchart TB
+  OP["운영자<br/>ros2 service · post_action.py"]
+  UI["관제 화면<br/>브라우저 · three.js"]
+  subgraph E["Agent 계층 · ts_agent — 제안만 한다"]
+    CA["중앙 Agent<br/>다음 회차 계획"]
+    RA["로봇별 Agent<br/>집기 후보 선호 · 보류 요청 · 관측 영상"]
+    LLM[("Ollama 로컬 LLM<br/>또는 모의 LLM")]
+  end
+  subgraph D["작업 관리 · ts_operations"]
+    VAL["계획 · 제안 검증기"]
+    TM["task_manager<br/>작업 등록 · 팀 배정 · 단계 지휘"]
+    POL["통로 허가 · 보류 · 실패 사건 · Fleet 재배정"]
+    LED[("실행 원장<br/>log/ops_ledger.jsonl")]
+    BR["dashboard_bridge"]
+  end
+  subgraph A["로봇별 실행 계층 · ts_executor"]
+    EX["task_executor<br/>실행 ID · 배정 확인 · lease"]
+    GATE["drive_gate<br/>최종 구동 게이트"]
+  end
+  subgraph C["능력 계층"]
+    NAV["Nav2 · AMCL"]
+    DOCK["ts_docking<br/>정밀 정차"]
+    MAN["ts_manipulation<br/>MoveIt 2 · UR5e · 2F-140"]
+    PER["ts_perception<br/>상자 · 적재함 인식 · YOLO11n"]
+    ML["ML 진단 · 참고값<br/>이상 탐지 · 이동시간 · 집기 확률"]
+  end
+  SIM["Gazebo Harmonic (WSL) · Isaac Sim 6.1 (Windows) · 실제 로봇"]
+
+  CA --> LLM
+  RA --> LLM
+  CA -- 계획 --> VAL
+  RA -- 제안 --> VAL
+  VAL -- 통과한 것만 --> TM
+  OP --> TM
+  UI <--> BR
+  BR <--> TM
+  TM --> POL
+  TM --> LED
+  TM -- 주행 목표 --> NAV
+  TM -- DockAtPose --> DOCK
+  TM -- ExecuteLocalTask --> EX
+  EX -- ManipulateObject --> MAN
+  NAV -- cmd_vel_request --> GATE
+  DOCK -- cmd_vel_request --> GATE
+  EX -- SetDriveLock --> GATE
+  GATE -- cmd_vel --> SIM
+  MAN -- 팔 · 집게 --> SIM
+  SIM -- 센서 · TF --> PER
+  SIM -- 센서 · TF --> NAV
+  SIM -- 센서 · TF --> ML
+  PER --> MAN
+```
+
+- 계층 이름(A·C·D·E)은 설계 문서의 것입니다. Agent는 계획과 제안만 내고, 작업 관리가 검증한 것만 씁니다. Agent는 좌표나 관절 명령을 만들지 않습니다.
+- 차체로 가는 주행 명령은 모두 최종 구동 게이트를 지납니다. 조작은 실행기의 lease가 살아 있을 때만 움직입니다.
+- 시뮬레이터 위의 노드와 설정은 Gazebo·Isaac·실제 로봇이 같이 씁니다. 바뀌는 것은 차체·센서·관절을 맡는 맨 아래뿐입니다.
+- 토픽·액션 이름까지 그린 제어 흐름은 [구조](#제어-흐름)에, 설계 시나리오별 흐름도는 [docs/scenarios/](docs/scenarios/README.md)에 있습니다.
+
+## 실행 환경
+
+개발과 시험에 쓴 환경입니다.
+
+| 항목 | 내용 |
+|---|---|
+| OS | Windows 11 + WSL2 Ubuntu 24.04. ROS 2와 Gazebo는 WSL 안에서, Isaac Sim은 Windows에서 돕니다 |
+| ROS | ROS 2 **Jazzy**(`ros-jazzy-desktop`), 통신 계층 Cyclone DDS(`rmw_cyclonedds_cpp`) |
+| 시뮬레이터 | Gazebo Harmonic 8.15.0(기본), Isaac Sim 6.1(선택, `C:\isaacsim`) |
+| GPU | NVIDIA GeForce RTX 5080(드라이버 621.01): Gazebo 렌더링, Isaac, 로컬 LLM. AMD 내장 GPU(선택). WSL에서는 Mesa 25.2.8 D3D12 드라이버로 그립니다 |
+| CPU·메모리 | AMD Ryzen 7 9800X3D(8코어 16스레드). WSL 메모리 한도 약 16 GB. Isaac은 Windows에서 약 9 GB를 씁니다 |
+| 로컬 LLM(선택) | Windows의 Ollama, `qwen3.5:9b`(Q4_K_M) |
+
+시험한 패키지 판:
+
+- Clearpath Simulator 2.9(`clearpath_simulator`, `clearpath_gz`, `clearpath_manipulators` 등)
+- Nav2 1.3.14, slam_toolbox 2.8.5, MoveIt 2 2.12.4, ros_gz 1.0.25, SROS2 0.13.6, vision_msgs 4.1.1
+- Python: 시스템의 `numpy`·`opencv`·`yaml`·`scikit-learn`, 가상환경(`scripts/setup_venv.sh`)의 `xgboost-cpu`·`onnxruntime`
 
 WSL2는 기본 렌더링이 CPU(llvmpipe)라 매우 느립니다. `scripts/env.sh`가 Mesa D3D12 드라이버로 GPU를 쓰도록 설정합니다.
 
@@ -36,13 +110,23 @@ MESA_D3D12_DEFAULT_ADAPTER_NAME=AMD scripts/demo_ops.sh --headless
 
 Gazebo 서버의 메모리가 라이다를 그릴 때마다 새는 문제가 있었습니다(로봇 2대 기준 NVIDIA 분당 약 170 MB, AMD 25~40 MB). 원인은 Mesa D3D12 드라이버의 버그이고, `scripts/env.sh`가 내보내는 `MESA_EXTENSION_OVERRIDE` 설정으로 두 어댑터 모두 0이 됩니다. 이 설정을 끄면 다시 샙니다. 조사 내용은 [docs/nvidia-investigation.md](docs/nvidia-investigation.md)에 있습니다.
 
-## 빌드
+## 설치와 빌드
+
+ROS 2 Jazzy와 Gazebo Harmonic을 설치한 Ubuntu 24.04(WSL2)에서 합니다. `apt` 설치에는 관리자 권한이 필요합니다.
 
 ```bash
+sudo apt install ros-jazzy-desktop ros-jazzy-clearpath-simulator ros-jazzy-clearpath-manipulators \
+  ros-jazzy-navigation2 ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox ros-jazzy-moveit \
+  ros-jazzy-ros-gz ros-jazzy-rmw-cyclonedds-cpp ros-jazzy-sros2 ros-jazzy-vision-msgs \
+  python3-sklearn python3-opencv python3-yaml
+git clone https://github.com/didgustmd23/tandem_stow_ws.git ~/tandem_stow_ws
 cd ~/tandem_stow_ws
+scripts/setup_venv.sh            # ML 라이브러리(xgboost-cpu, onnxruntime)를 .venv에 넣습니다
 source /opt/ros/jazzy/setup.bash
 colcon build
 ```
+
+학습한 모델(`models/`)은 저장소에 없습니다. 없으면 이동시간 예측·집기 확률 같은 참고값만 꺼지고 운송은 그대로 돕니다. 만드는 법은 [docs/ml.md](docs/ml.md)에 있습니다.
 
 모든 스크립트는 `scripts/env.sh`를 불러 ROS 환경, 빌드 결과(`install/`), 전용 도메인(`ROS_DOMAIN_ID=77`), Gazebo 파티션(`tandem_stow`), 통신 계층(Cyclone DDS, `config/cyclonedds.xml`)을 설정합니다. 그래서 다른 ROS 실행과 섞이지 않습니다.
 
@@ -149,6 +233,8 @@ python3 scripts/post_action.py failure fail-0001 "작업대 비움 확인"
 # 통로 가중치(0~100): 높을수록 덜 쓰고(1당 0.2 m 돌아가는 것으로 친다), 100이면 폐쇄. 다음 허가부터 적용, 재시작해도 유지
 ros2 service call /fleet/corridors/set_weight ts_interfaces/srv/SetCorridorWeight "{request_id: op-2, corridor_id: C-03, weight: 100, reason: 청소}"
 ros2 service call /fleet/corridors/set_weight ts_interfaces/srv/SetCorridorWeight "{request_id: op-3, corridor_id: C-03, weight: 0, reason: 청소 끝}"
+# 배치 다시 읽기: worlds/*.layout.yaml의 좌표나 inactive_locations를 고친 뒤 부른다. 지점 삭제·팀·통로 변경은 거절([docs/locations.md](docs/locations.md))
+ros2 service call /fleet/layout/reload ts_interfaces/srv/ReloadLayout "{request_id: op-4, reason: 선반 점검}"
 ```
 
 **7. 시뮬레이션 없이 확인할 수 있는 것**
@@ -194,17 +280,20 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 
 ### Isaac Sim에서 실행
 
-로봇 한 대(`robot_1`)를 Windows의 Isaac Sim에 띄우고, WSL에서 주행 계층이나 조작 계층을 붙입니다. 통신은 도메인 78(가제보 77과 분리), Cyclone DDS 상대 주소로 합니다. 처음 준비(작업 폴더, 로봇 USD, 창고 장면)와 실행 명령은 [isaac/windows/README.md](isaac/windows/README.md)에 있습니다.
+로봇을 Windows의 Isaac Sim에 띄우고, WSL에서 주행·조작 계층이나 작업 관리까지 붙입니다. 통신은 도메인 78(가제보 77과 분리), Cyclone DDS 상대 주소로 합니다. 처음 준비(작업 폴더, 로봇 USD, 창고 장면)와 실행 명령은 [isaac/windows/README.md](isaac/windows/README.md)에 있습니다.
 
 | 무엇 | Windows | WSL |
 |---|---|---|
 | 주행(Nav2·AMCL, 지도 `maps/tandem_warehouse_isaac.yaml`) | `run_robot.bat --no-odom-tf --duration 600` | `isaac/nav_isaac.sh robot_1` |
 | 조작(입고 작업대 앞 정차, 시험 상자) | `run_robot.bat --no-odom-tf --pose=-8.53,-1.6,3.1416 --box=-9.38,-1.6,0.56 --duration 300` | `isaac/manip_isaac.sh robot_1` |
+| 운송 시나리오 전체(2대, 상자 2개) | `set TS_ROBOTS=robot_1 robot_2` 뒤 `run_robot.bat --no-odom-tf --feeder 6 --duration 3600` | `isaac/ops_isaac.sh 2` |
+| 두 팀 운송(4대, 상자 4개) | `set TS_ROBOTS=robot_1 robot_2 robot_3 robot_4` 뒤 위와 같이 | `TS_TEAMS="team_1 team_2" isaac/ops_isaac.sh 4` |
 
 - 관제 화면용 창고 메시(`worlds/tandem_warehouse.isaac_scene.glb`)는 NVIDIA Isaac Sim 자산에서 내보낸 파일이라 저장소에 넣지 않습니다. Windows에서 `build_world.bat`을 돌리면 만들어지고, 없으면 관제 화면은 상자로 그립니다. `isaac/make_map.py`도 이 파일이 있어야 돕니다.
 - Isaac은 약 9 GB를 씁니다. 가제보와 함께 띄우지 않고, Isaac 둘을 겹쳐 띄우지 않습니다.
-- Isaac이 맡는 것은 차체·센서·관절뿐입니다. 가제보의 ros2_control 대신 `isaac/arm_bridge.py`가 팔 궤적·집게 Action을 냅니다. 운송 시나리오 전체(두 대, 작업 관리)는 아직 Isaac에서 돌리지 않았습니다.
-- 확인한 것과 겪은 문제는 [docs/experiments.md](docs/experiments.md)의 4·5절에 있습니다.
+- Isaac이 맡는 것은 차체·센서·관절뿐입니다. 가제보의 ros2_control 대신 `isaac/arm_bridge.py`가 팔 궤적·집게 Action을 냅니다. 작업 관리·실행기·Nav2는 가제보와 같은 것을 쓰고, 판정도 같은 `scripts/check_ops.py`로 합니다(실제 위치만 Isaac의 값으로 봅니다).
+- 운송 시연은 할 때마다 Isaac을 새로 띄웁니다. 띄워 둔 Isaac을 다시 쓰면 작업이 등록되지 않을 수 있습니다.
+- 확인한 것과 겪은 문제는 [docs/experiments.md](docs/experiments.md)의 4·5·8절에 있습니다.
 
 ### 시연 스크립트
 
@@ -323,7 +412,7 @@ config/             Nav2 설정(nav2_a200.yaml), 위치 추정 설정(localizati
 maps/               점유 지도 (pgm/yaml). 가제보 SLAM 지도와 Isaac 장면에서 자른 지도(tandem_warehouse_isaac)
 worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성. Isaac 장면의 관제 화면용 JSON(GLB는 저장소에 없음, 아래 Isaac 절 참고)
 isaac/              Isaac Sim 연결: 로봇 실행(run_robot.py, Windows), 창고 장면 짓기(build_warehouse.py), 팔·집게 중계(arm_bridge.py),
-                    주행·조작 계층 기동(nav_isaac.sh, manip_isaac.sh), 지도 만들기(make_map.py), Windows 쪽 준비(windows/)
+                    주행·조작·운송 계층 기동(nav_isaac.sh, manip_isaac.sh, ops_isaac.sh), 지도 만들기(make_map.py), Windows 쪽 준비(windows/)
 dashboard/          관제 화면 (index.html)
 models/             학습한 모델과 정상 주행 모음 (실행하면 만들어진다. 깃에 넣지 않는다)
 datasets/, runs/    YOLO 학습 영상과 학습 기록 (만들면 생긴다. 깃에 넣지 않는다)
@@ -360,17 +449,29 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 제어 이상 탐지는 진단만 합니다. 경보를 내지만 로봇을 세우거나 잠그지 않습니다.
 - 작업 관리는 로봇마다 실행기·Nav2·구동 게이트의 응답을 1초마다 봅니다. 2초 넘게 응답이 없으면 고장으로 보고 팀을 보류한 뒤, 실제 정지와 잠금을 확인하고 같은 역할의 예비로 바꿉니다. 물품을 실었거나 통로 안이면 바꾸지 않고 격리합니다. 바뀐 자리에서 빠진 로봇의 명령은 배정 확인에서 거절됩니다([docs/fleet.md](docs/fleet.md)).
 
-## 결과 요약
+## 결과
 
-모두 시뮬레이션에서 잰 값입니다(환경은 [docs/README.md](docs/README.md)). 실제 로봇 검증은 하지 않았습니다.
+주요 시험의 결과입니다. 모두 시뮬레이션에서 잰 값이고 실제 로봇 검증은 하지 않았습니다. 대부분 한 번씩 돌린 값이며, 자세한 조건과 반복 횟수는 각 문서에 있습니다.
 
-| 항목 | 결과 | 조건 | 근거 |
+| 시험 | 환경 | 결과 | 자세히 |
 |---|---|---|---|
-| 성공 보고 뒤 상자를 떨어뜨림 | 큰 상자 30회 중 11회 → 271회 중 0회 | Gazebo, 10초 들기 70회 + 3초 들기 201회 | [docs/agent.md](docs/agent.md) |
-| Gazebo 서버 메모리 누수(라이다 그리기 경로) | 약 170 MB/분 → 0 MB/분 | 로봇 2대, NVIDIA, 라이다 10 Hz, 배속 0.99 | [docs/experiments.md](docs/experiments.md) |
-| 조작 로봇 예비 재배정 | 4대에서 1회 통과 | 2026-12-04, 고장 주입 | [docs/fleet.md](docs/fleet.md) |
-| 중앙 Agent 계획(로컬 LLM) | 상황 24개 중 22개 통과 | 시뮬레이션 없이 측정, qwen3.5:9b | [docs/progress.md](docs/progress.md) |
-| Isaac Sim 운송 | 두 팀 4대로 상자 4개 운송 통과 | Windows Isaac Sim 6.1 + WSL, 배속 약 0.4 | [docs/progress.md](docs/progress.md) |
+| 운송 시나리오(상자 2개) | Gazebo 4대 | 통과. 선반 자리와의 수평 오차 1.7 cm, 통로 겹침·추가 시도 없음 | [fleet.md](docs/fleet.md) 2절, [scenarios/transport.md](docs/scenarios/transport.md) |
+| 두 팀 동시 운영(4대, 상자 12개) | Gazebo | 통과(1164초). 세 통로 동시 사용, 겹침·추가 시도 없음, 수평 1.7~2.1 cm | [fleet.md](docs/fleet.md) 5절 |
+| 고장 로봇의 예비 재배정(운송·조작) | Gazebo 4대 | 빈 로봇은 예비로 바꿔 같은 회차를 마침, 물품을 실은 로봇은 바꾸지 않고 격리. 모두 통과 | [fleet.md](docs/fleet.md) 4절 |
+| 4대 속도 조정(MPPI 그리기 끄기, 보지 않는 카메라 끄기, 라이다 20 Hz) | Gazebo 4대 | 평균 실시간 배율 0.63 → 0.92, 상자 4개 운송 539 → 395초 | [gazebo_speed.md](docs/gazebo_speed.md) |
+| 운송 시나리오 | Isaac 2대 / 4대 | 통과. 실시간 배율 0.77 / 0.39, 수평 1.2~1.9 cm | [experiments.md](docs/experiments.md) 5.6·5.7절 |
+| 운반 중 목적지 비활성 → 예약 옮기기(E-32) | Isaac 2대 | 통과. 도착 전에 같은 선반의 빈 자리로 옮김, 수평 2.7·2.8 cm | [experiments.md](docs/experiments.md) 8절 |
+| 성공 보고 뒤 상자를 떨어뜨림 | Gazebo, 10초 들기 70회 + 3초 들기 201회 | 큰 상자 30회 중 11회 → 271회 중 0회 | [agent.md](docs/agent.md) |
+| 가제보 서버 메모리 누수(라이다 그리기 경로) | Gazebo 2대, NVIDIA, 라이다 10 Hz | 약 170 MB/분 → 0 MB/분 | [experiments.md](docs/experiments.md) 1절 |
+| 이동시간 예측 | Gazebo 주행 213구간 | MAE 7.41 → 6.72초(선형식 → XGBoost, 5묶음 교차 평가) | [ml.md](docs/ml.md) 1절 |
+| 위치 이상 탐지 | Gazebo | 1.0 m·20도 어긋남을 네 번 모두 5초 안에 경보, 정상 주행의 이상 구간 비율 1.4% 이하 | [ml.md](docs/ml.md) 2절 |
+| 집기 성공 확률 | 집기 기록 | ROC-AUC 0.955, Brier 0.081(XGBoost, 5겹 교차 검증) | [ml.md](docs/ml.md) 3절 |
+| 물체 인식(YOLO11n) | 다른 구역 시험 영상 360장 | mAP50 0.901, 영상 1장 7.4 ms(CPU) | [ml.md](docs/ml.md) 4절 |
+| 중앙 Agent(`qwen3.5:9b`) | 상황 24개 | 다시 물은 뒤 22/24 통과, 응답 중앙값 9.5초 | [agent.md](docs/agent.md) |
+| 조작 로봇 Agent의 영상 관찰(VLM) | Isaac 관찰 영상 3장면 | 관찰 10/10, 판단 9/10, 응답 중앙값 1.4초 | [agent.md](docs/agent.md) |
+| 발신자 인증 / 제어 평면 인증 | Gazebo | 11/11, 13/13 통과 | [agent-auth.md](docs/agent-auth.md), [control-auth.md](docs/control-auth.md) |
+
+측정 과정과 시행착오는 [docs/experiments.md](docs/experiments.md)에 있습니다.
 
 ## 알려진 한계
 
@@ -381,8 +482,35 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 관제 화면의 통로 가중치 변경에는 로그인이 없습니다(이 PC에서 온 요청만 받음).
 - 보안을 켜지 않으면(`TS_SECURITY` 기본 `0`) 운영자 서비스, 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다. 켜면 막히지만 센서·`tf`·`/clock`은 보호 밖이고, 보안 밖 프로세스도 로봇을 세울 수는 있습니다([docs/control-auth.md](docs/control-auth.md)의 6절).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
-- 조작 로봇의 예비 재배정은 4대에서 1회 통과했습니다(2026-12-04, 처음에는 시뮬레이션 속도가 시간 유효성 하한에 걸려 3대로만 통과, [docs/fleet.md](docs/fleet.md) 6절). 반복 시험은 하지 않았습니다. 고장 로봇이 입고 도크나 선반의 진입로를 막으면 바꾸지 않고 팀을 격리할 뿐, 치운 뒤 이어 가거나 다른 도크로 돌리는 절차는 없습니다. 두 팀 동시 운영은 짧은 운송(상자 2~4개)만 시험했고, 그 중 고장·장시간 운영은 하지 않았습니다.
-- Isaac Sim에서는 두 대(조작·운송)로 상자 2개 운송, 두 팀 4대로 상자 4개 운송까지 통과했습니다(배속 약 0.4, [docs/progress.md](docs/progress.md)). README의 Isaac 실행 절은 로봇 한 대 기준입니다. 팔이 움직이면 차체가 1~2 cm 밀리고, 손목 카메라 컬러 영상은 Windows → WSL로 초당 약 1장만 닿습니다([docs/experiments.md](docs/experiments.md)의 5.4절).
+- 예비 재배정은 4대에서 운송·조작 로봇 고장을 한 번씩 통과했습니다. 고장 로봇이 입고 도크나 선반의 진입로를 막으면 바꾸지 않고 팀을 격리할 뿐, 치운 뒤 이어 가거나 다른 도크로 돌리는 절차는 없습니다. 두 팀 동시 운영의 고장(통로 안 고장 → 그 팀만 격리)과 상자 12개 반복은 각 1회만 돌렸습니다.
+- Isaac Sim에서는 운송(2대·4대)과 운반 중 목적지 변경까지 돌렸고, 고장·복구 시연은 돌리지 않았습니다. 4대는 같은 PC의 WSL과 CPU를 나눠 써 약 0.4배속입니다. 달리며 도는 동작은 차체에 보조 힘(`--assist`)을 주는 시뮬레이션 쪽 장치로 맞췄습니다. 팔이 움직이면 차체가 1~2 cm 밀리고, 손목 카메라 컬러 영상은 Windows → WSL로 초당 약 1장만 닿습니다([docs/experiments.md](docs/experiments.md)의 5.4절).
 - 아직 실제 로봇에서 돌린 적은 없습니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
 
 구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에, 설계 시나리오별 구현·시험 상태와 흐름도는 [docs/scenarios/](docs/scenarios/README.md)에 정리했습니다.
+
+## 참고한 오픈소스와 자료
+
+이 프로젝트가 쓰거나 설정·구성을 가져온 오픈소스입니다.
+
+| 이름 | 쓰는 곳 |
+|---|---|
+| [ROS 2 Jazzy](https://docs.ros.org/en/jazzy/) | 전체 |
+| [Clearpath Simulator](https://github.com/clearpathrobotics/clearpath_simulator), [Clearpath 문서](https://docs.clearpathrobotics.com/docs/ros/) | Husky A200 모델, `robot.yaml`에서 URDF·런치 생성, UR5e·Robotiq 2F-140 구성 |
+| [Gazebo Harmonic](https://gazebosim.org/docs/harmonic/), [ros_gz](https://github.com/gazebosim/ros_gz) | 기본 시뮬레이터와 ROS 중계 |
+| [NVIDIA Isaac Sim](https://docs.isaacsim.omniverse.nvidia.com/) | 두 번째 시뮬레이터(`isaac/`) |
+| [Nav2](https://docs.nav2.org/) | 주행(MPPI 제어기), 위치 추정(AMCL) |
+| [slam_toolbox](https://github.com/SteveMacenski/slam_toolbox) | 가제보 창고 지도 작성 |
+| [MoveIt 2](https://moveit.picknik.ai/) | 팔 경로 계획 |
+| [Eclipse Cyclone DDS](https://cyclonedds.io/), [SROS2](https://github.com/ros2/sros2) | 통신 계층, 발신자 인증 |
+| [Ultralytics YOLO11](https://docs.ultralytics.com/), [ONNX Runtime](https://onnxruntime.ai/) | 물체 인식 학습(학습 도구로만, AGPL-3.0)과 로봇 쪽 추론 |
+| [XGBoost](https://xgboost.readthedocs.io/), [scikit-learn](https://scikit-learn.org/) | 이동시간 예측·집기 확률, 이상 탐지(Isolation Forest) |
+| [Ollama](https://ollama.com/) | 로컬 LLM 서버(`qwen3.5:9b`) |
+| [three.js](https://threejs.org/) | 관제 화면의 3D 장면 |
+
+설정을 정할 때 참고한 문서입니다.
+
+- [Nav2 MPPI 설정 가이드(Jazzy)](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/controller_plugins/mppi_controller/configuring_mppic/)
+- [Nav2 costmap 설정(Jazzy)](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/costmap_2d/)
+- [ros_gz_bridge 문서(Jazzy, lazy 옵션)](https://docs.ros.org/en/jazzy/p/ros_gz_bridge)
+- 가제보 속도 조정에 쓴 공식 문서와 다른 프로젝트·커뮤니티 자료 전체는 [docs/gazebo_speed.md](docs/gazebo_speed.md) 5절에 있습니다.
+- Mesa D3D12 메모리 누수 조사 자료는 [docs/nvidia-investigation.md](docs/nvidia-investigation.md)에 있습니다.

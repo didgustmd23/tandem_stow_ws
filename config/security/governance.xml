@@ -325,6 +325,24 @@
           <data_protection_kind>ENCRYPT</data_protection_kind>
         </topic_rule>
         <topic_rule>
+          <topic_expression>rq/fleet/layout/reload*</topic_expression>
+          <enable_discovery_protection>true</enable_discovery_protection>
+          <enable_liveliness_protection>false</enable_liveliness_protection>
+          <enable_read_access_control>true</enable_read_access_control>
+          <enable_write_access_control>true</enable_write_access_control>
+          <metadata_protection_kind>SIGN</metadata_protection_kind>
+          <data_protection_kind>ENCRYPT</data_protection_kind>
+        </topic_rule>
+        <topic_rule>
+          <topic_expression>rr/fleet/layout/reload*</topic_expression>
+          <enable_discovery_protection>true</enable_discovery_protection>
+          <enable_liveliness_protection>false</enable_liveliness_protection>
+          <enable_read_access_control>true</enable_read_access_control>
+          <enable_write_access_control>true</enable_write_access_control>
+          <metadata_protection_kind>SIGN</metadata_protection_kind>
+          <data_protection_kind>ENCRYPT</data_protection_kind>
+        </topic_rule>
+        <topic_rule>
           <topic_expression>rq/fleet/post_action/*</topic_expression>
           <enable_discovery_protection>true</enable_discovery_protection>
           <enable_liveliness_protection>false</enable_liveliness_protection>

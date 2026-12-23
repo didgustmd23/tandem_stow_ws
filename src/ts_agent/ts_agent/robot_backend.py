@@ -7,7 +7,7 @@
 import json
 
 from ts_agent.backend import Backend, OllamaBackend, pretend_inference
-from ts_agent.proposal_format import HOLD_REASONS, IMAGE_CHECKS, IMAGE_VALUES, ROLE_ACTIONS
+from ts_agent.proposal_format import HOLD_REASONS, IMAGE_CHECKS, IMAGE_VALUES, PROMPT_ACTIONS
 from ts_agent.robot_prompts import GRASP_UNLIKELY_BELOW, open_task_ids, read_request
 
 
@@ -18,7 +18,7 @@ def proposal_schema(role):
     (관찰을 따로 묻지 않았더니 영상을 정확히 묘사하고도 판단에는 쓰지 않았다, qwen3.5:9b)."""
     text = {'type': 'string'}
     properties = {'explanation': text, 'task_id': text, 'candidate_id': text, 'reason_code': text,
-                  'action': {'type': 'string', 'enum': list(ROLE_ACTIONS[role])}}
+                  'action': {'type': 'string', 'enum': list(PROMPT_ACTIONS[role])}}
     required = ['explanation', 'task_id', 'candidate_id', 'reason_code', 'action']
     if role == 'MANIPULATOR':
         check = {'type': 'object', 'properties': {k: {'type': 'string', 'enum': list(IMAGE_VALUES)} for k in IMAGE_CHECKS},
