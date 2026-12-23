@@ -201,6 +201,7 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | 주행(Nav2·AMCL, 지도 `maps/tandem_warehouse_isaac.yaml`) | `run_robot.bat --no-odom-tf --duration 600` | `isaac/nav_isaac.sh robot_1` |
 | 조작(입고 작업대 앞 정차, 시험 상자) | `run_robot.bat --no-odom-tf --pose=-8.53,-1.6,3.1416 --box=-9.38,-1.6,0.56 --duration 300` | `isaac/manip_isaac.sh robot_1` |
 
+- 관제 화면용 창고 메시(`worlds/tandem_warehouse.isaac_scene.glb`)는 NVIDIA Isaac Sim 자산에서 내보낸 파일이라 저장소에 넣지 않습니다. Windows에서 `build_world.bat`을 돌리면 만들어지고, 없으면 관제 화면은 상자로 그립니다. `isaac/make_map.py`도 이 파일이 있어야 돕니다.
 - Isaac은 약 9 GB를 씁니다. 가제보와 함께 띄우지 않고, Isaac 둘을 겹쳐 띄우지 않습니다.
 - Isaac이 맡는 것은 차체·센서·관절뿐입니다. 가제보의 ros2_control 대신 `isaac/arm_bridge.py`가 팔 궤적·집게 Action을 냅니다. 운송 시나리오 전체(두 대, 작업 관리)는 아직 Isaac에서 돌리지 않았습니다.
 - 확인한 것과 겪은 문제는 [docs/experiments.md](docs/experiments.md)의 4·5절에 있습니다.
@@ -320,7 +321,7 @@ config/             Nav2 설정(nav2_a200.yaml), 위치 추정 설정(localizati
                     통신 설정(cyclonedds.xml), 작업 관리 입력의 발행 노드 목록(input_sources.yaml),
                     공용 감독기의 허용 목록(supervision.yaml), 로봇별 역할·공구·적재함(fleet.yaml), 발신자 인증 원본(security/)
 maps/               점유 지도 (pgm/yaml). 가제보 SLAM 지도와 Isaac 장면에서 자른 지도(tandem_warehouse_isaac)
-worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성. Isaac 장면의 관제 화면용 JSON·GLB
+worlds/             창고 월드(SDF)와 배치 정보(layout.yaml) — scripts/make_world.py로 생성. Isaac 장면의 관제 화면용 JSON(GLB는 저장소에 없음, 아래 Isaac 절 참고)
 isaac/              Isaac Sim 연결: 로봇 실행(run_robot.py, Windows), 창고 장면 짓기(build_warehouse.py), 팔·집게 중계(arm_bridge.py),
                     주행·조작 계층 기동(nav_isaac.sh, manip_isaac.sh), 지도 만들기(make_map.py), Windows 쪽 준비(windows/)
 dashboard/          관제 화면 (index.html)
