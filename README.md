@@ -290,7 +290,6 @@ Gazebo 서버의 메모리가 실행 내내 조금씩 늘기 때문에, 실행�
 | 두 팀 운송(4대, 상자 4개) | `set TS_ROBOTS=robot_1 robot_2 robot_3 robot_4` 뒤 위와 같이 | `TS_TEAMS="team_1 team_2" isaac/ops_isaac.sh 4` |
 
 - 관제 화면용 창고 메시(`worlds/tandem_warehouse.isaac_scene.glb`)는 NVIDIA Isaac Sim 자산에서 내보낸 파일이라 저장소에 넣지 않습니다. Windows에서 `build_world.bat`을 돌리면 만들어지고, 없으면 관제 화면은 상자로 그립니다. `isaac/make_map.py`도 이 파일이 있어야 돕니다.
-
 - Isaac은 약 9 GB를 씁니다. 가제보와 함께 띄우지 않고, Isaac 둘을 겹쳐 띄우지 않습니다.
 - Isaac이 맡는 것은 차체·센서·관절뿐입니다. 가제보의 ros2_control 대신 `isaac/arm_bridge.py`가 팔 궤적·집게 Action을 냅니다. 작업 관리·실행기·Nav2는 가제보와 같은 것을 쓰고, 판정도 같은 `scripts/check_ops.py`로 합니다(실제 위치만 Isaac의 값으로 봅니다).
 - 운송 시연은 할 때마다 Isaac을 새로 띄웁니다. 띄워 둔 Isaac을 다시 쓰면 작업이 등록되지 않을 수 있습니다.
@@ -452,7 +451,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 
 ## 결과
 
-주요 시험의 결과입니다. 대부분 한 번씩 돌린 값이고, 자세한 조건과 반복 횟수는 각 문서에 있습니다.
+주요 시험의 결과입니다. 모두 시뮬레이션에서 잰 값이고 실제 로봇 검증은 하지 않았습니다. 대부분 한 번씩 돌린 값이며, 자세한 조건과 반복 횟수는 각 문서에 있습니다.
 
 | 시험 | 환경 | 결과 | 자세히 |
 |---|---|---|---|
@@ -462,6 +461,8 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 | 4대 속도 조정(MPPI 그리기 끄기, 보지 않는 카메라 끄기, 라이다 20 Hz) | Gazebo 4대 | 평균 실시간 배율 0.63 → 0.92, 상자 4개 운송 539 → 395초 | [gazebo_speed.md](docs/gazebo_speed.md) |
 | 운송 시나리오 | Isaac 2대 / 4대 | 통과. 실시간 배율 0.77 / 0.39, 수평 1.2~1.9 cm | [experiments.md](docs/experiments.md) 5.6·5.7절 |
 | 운반 중 목적지 비활성 → 예약 옮기기(E-32) | Isaac 2대 | 통과. 도착 전에 같은 선반의 빈 자리로 옮김, 수평 2.7·2.8 cm | [experiments.md](docs/experiments.md) 8절 |
+| 성공 보고 뒤 상자를 떨어뜨림 | Gazebo, 10초 들기 70회 + 3초 들기 201회 | 큰 상자 30회 중 11회 → 271회 중 0회 | [agent.md](docs/agent.md) |
+| 가제보 서버 메모리 누수(라이다 그리기 경로) | Gazebo 2대, NVIDIA, 라이다 10 Hz | 약 170 MB/분 → 0 MB/분 | [experiments.md](docs/experiments.md) 1절 |
 | 이동시간 예측 | Gazebo 주행 213구간 | MAE 7.41 → 6.72초(선형식 → XGBoost, 5묶음 교차 평가) | [ml.md](docs/ml.md) 1절 |
 | 위치 이상 탐지 | Gazebo | 1.0 m·20도 어긋남을 네 번 모두 5초 안에 경보, 정상 주행의 이상 구간 비율 1.4% 이하 | [ml.md](docs/ml.md) 2절 |
 | 집기 성공 확률 | 집기 기록 | ROC-AUC 0.955, Brier 0.081(XGBoost, 5겹 교차 검증) | [ml.md](docs/ml.md) 3절 |
@@ -482,7 +483,7 @@ docs/               진행 현황과 실험 기록. docs/reports/ 에 모델별 
 - 보안을 켜지 않으면(`TS_SECURITY` 기본 `0`) 운영자 서비스, 구동 잠금 서비스, 팔·집게 제어기 Action은 같은 ROS 도메인의 누구나 부를 수 있습니다. 켜면 막히지만 센서·`tf`·`/clock`은 보호 밖이고, 보안 밖 프로세스도 로봇을 세울 수는 있습니다([docs/control-auth.md](docs/control-auth.md)의 6절).
 - 목적지 선택은 규칙 기반입니다(선반 순서, 자리 번호 순서).
 - 예비 재배정은 4대에서 운송·조작 로봇 고장을 한 번씩 통과했습니다. 고장 로봇이 입고 도크나 선반의 진입로를 막으면 바꾸지 않고 팀을 격리할 뿐, 치운 뒤 이어 가거나 다른 도크로 돌리는 절차는 없습니다. 두 팀 동시 운영의 고장(통로 안 고장 → 그 팀만 격리)과 상자 12개 반복은 각 1회만 돌렸습니다.
-- Isaac Sim에서는 운송(2대·4대)과 운반 중 목적지 변경까지 돌렸고, 고장·복구 시연은 돌리지 않았습니다. 4대는 같은 PC의 WSL과 CPU를 나눠 써 약 0.4배속입니다. 달리며 도는 동작은 차체에 보조 힘(`--assist`)을 주는 시뮬레이션 쪽 장치로 맞췄습니다. 손목 카메라 컬러 영상은 Windows → WSL로 초당 약 1장만 닿습니다([docs/experiments.md](docs/experiments.md)의 5.4절).
+- Isaac Sim에서는 운송(2대·4대)과 운반 중 목적지 변경까지 돌렸고, 고장·복구 시연은 돌리지 않았습니다. 4대는 같은 PC의 WSL과 CPU를 나눠 써 약 0.4배속입니다. 달리며 도는 동작은 차체에 보조 힘(`--assist`)을 주는 시뮬레이션 쪽 장치로 맞췄습니다. 팔이 움직이면 차체가 1~2 cm 밀리고, 손목 카메라 컬러 영상은 Windows → WSL로 초당 약 1장만 닿습니다([docs/experiments.md](docs/experiments.md)의 5.4절).
 - 아직 실제 로봇에서 돌린 적은 없습니다. `robot.yaml`의 hosts·IP는 실물 연결용 자리값입니다.
 
 구현 범위와 남은 일은 [docs/progress.md](docs/progress.md)에, 설계 시나리오별 구현·시험 상태와 흐름도는 [docs/scenarios/](docs/scenarios/README.md)에 정리했습니다.
