@@ -11,6 +11,7 @@
 | [fleet.md](fleet.md) | Fleet과 역할별 예비 재배정(설계 5-C): 4대 구성, 재배정 조건, 1·2·4대 부하(P2), 4대 운영(P3), E-33 결과, 프로세스 합치기, 두 팀 동시 운영(P6), 한계 |
 | [gazebo_speed.md](gazebo_speed.md) | 가제보·ROS 2 다수 로봇 시뮬레이션 속도 조정의 근거: MPPI 설정, 카메라 lazy 중계, 라이다 주기, 다른 프로젝트 방식, 옮길 때의 조건과 출처 |
 | [time.md](time.md) | 시간 유효성(설계 6·7.6절, E-16): sim time 정지·역행·RTF 이탈 감시와 재동기화 |
+| [locations.md](locations.md) | 등록 지점과 지도 버전(설계 7.12절, E-32): 지점 revision, 비활성, 배치 다시 읽기, 진행 중 작업의 예약 옮기기, 지도 채택, Agent 검증 |
 | [reobserve.md](reobserve.md) | 재관측 이동(설계 9.7절, E-21): 상자가 예상 지점에서 벗어났을 때 다시 정차해 집기 |
 | [auth-design.md](auth-design.md) | 발신자 인증 설계: 위협, 단계별 대책, 0단계 수정 결과 |
 | [agent-auth.md](agent-auth.md) | 발신자 인증 1단계: Agent 평면 SROS2, 인증 상태와 ASSISTED 관문 |
@@ -18,7 +19,7 @@
 | [agent.md](agent.md) | E 계층(LLM Agent): 지금 있는 것, 실행, 구조, 작업 관리의 검증, 검증 결과, 설계와 다른 점 |
 | [ml.md](ml.md) | ML 항목: 이동시간 예측(XGBoost)과 위치 이상 탐지(Isolation Forest)의 구성, 평가 결과, 한계. 가상환경과 자료 수집 |
 | [reports/](reports/) | 모델별 전처리·학습·평가 보고서(노트북 5개) |
-| [experiments.md](experiments.md) | 실험 기록: 가제보 메모리 누수, 렌더링 어댑터 비교, 제어 이상 탐지기 조정, Isaac Sim 주행과 AMCL 센서 모형, Isaac Sim 조작 연결 |
+| [experiments.md](experiments.md) | 실험 기록: 가제보 메모리 누수, 렌더링 어댑터 비교, 제어 이상 탐지기 조정, Isaac Sim 주행과 AMCL 센서 모형, Isaac Sim 조작 연결, 가제보 4대 속도·통신 설정, Agent 측정(부하·LLM·VLM·의견 대기), Isaac 운반 중 목적지 변경 |
 | [nvidia-investigation.md](nvidia-investigation.md) | 라이다 메모리 누수에서 NVIDIA까지 좁혀 간 조사 과정과 결과 |
 | [../isaac/windows/README.md](../isaac/windows/README.md) | Isaac Sim(Windows) 준비와 실행: 작업 폴더, 로봇 USD 가져오기, 창고 장면, 실행 명령 |
 
