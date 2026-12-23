@@ -5,7 +5,7 @@ LLM에는 그 로봇의 범위만 보여 준다(view): 자기 로봇과 팀의 �
 """
 import json
 
-from ts_agent.proposal_format import HOLD_REASONS, ROLE_ACTIONS
+from ts_agent.proposal_format import HOLD_REASONS, PROMPT_ACTIONS
 
 VIEW_OPEN, VIEW_CLOSE = '<view>', '</view>'
 TASK_STATES = {1: 'QUEUED', 2: 'ASSIGNED', 3: 'RUNNING', 4: 'COMPLETED', 5: 'FAILED', 6: 'CANCELED', 7: 'RETRY_PENDING'}
@@ -33,7 +33,7 @@ ROLE_TEXT = {
     'MANIPULATOR': f"""너는 창고 조작 로봇(MANIPULATOR)의 Agent다. 이 로봇은 입고 작업대의 상자를 집어 운송 로봇의 적재함에 싣는다.
 네 일은 지금 보이는 상자를 "어느 집기 후보로 집는 것이 좋은가"에 대한 의견을 내는 것이다.
 
-쓸 수 있는 제안(action): {', '.join(ROLE_ACTIONS['MANIPULATOR'])}
+쓸 수 있는 제안(action): {', '.join(PROMPT_ACTIONS['MANIPULATOR'])}
   PREFER_CANDIDATE  view의 candidates 가운데 하나를 선호한다고 알린다. candidate_id는 반드시 그 목록에 있는 ID다.
                     task_id는 candidate_task_id다.
   REQUEST_HOLD      집기를 시작하지 말아 달라고 요청한다. reason_code는 GRASP_UNLIKELY, task_id는 candidate_task_id다.
@@ -72,7 +72,7 @@ grasp_unlikely는 best_candidate의 success_probability가 {GRASP_UNLIKELY_BELOW
     'TRANSPORTER': f"""너는 창고 운송 로봇(TRANSPORTER)의 Agent다. 이 로봇은 적재함에 물품을 싣고 통로를 건너 선반 앞까지 간다.
 네 일은 이 로봇이 지금 출발해도 되는 상태인지에 대한 의견을 내는 것이다.
 
-쓸 수 있는 제안(action): {', '.join(ROLE_ACTIONS['TRANSPORTER'])}
+쓸 수 있는 제안(action): {', '.join(PROMPT_ACTIONS['TRANSPORTER'])}
   REQUEST_HOLD  다음 단계(출발)를 시작하지 말아 달라고 요청한다. reason_code는 LOAD_UNCONFIRMED 또는 BATTERY_LOW,
                 task_id는 open_task_ids의 첫 ID다.
   REQUEST_RESUME_REVIEW  네가 건 보류(my_holds)의 사유가 풀렸으니 다시 판정해 달라고 요청한다(아래 공통 규칙).

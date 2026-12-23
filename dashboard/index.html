@@ -1285,8 +1285,11 @@ function renderList() {
       ${r.fleet ? pill(FLEET_PILL[r.fleet.availability] ? FLEET_PILL[r.fleet.availability][0] + (r.fleet.availability === "BUSY" ? " · 세대 " + r.fleet.generation : "") : r.fleet.availability, (FLEET_PILL[r.fleet.availability] || [0, "mute"])[1]) : ""}
       ${pill(r.localized ? robotStatus(r) : "없음", r.localized ? "info" : "mute")}</div>${r.fleet && r.fleet.fault ? `<div class="row"><small style="white-space:normal;color:var(--bad, #c33)">${esc(r.id)} 고장: ${esc(r.fleet.fault)}</small></div>` : ""}`).join("");
   else if (tab === "stock") { const all = []; for (const team of Object.values(layout.teams)) for (const rack of team.slots) for (let i = 0; i < SHELF_LATERAL.length; i++) all.push(`${rack}/L2/${i}`);
+    // 비활성 지점(E-32): 선반째 또는 자리 하나. 새 목적지로 쓰지 않는다(놓인 재고는 그대로 보인다)
+    const off = new Set(layout.inactive_locations || []), inactive = id => off.has(id) || off.has(id.split("/")[0]);
     rows = all.map(id => { const done = T.find(t => t.destination === id && t.state === "COMPLETED"), res = T.find(t => t.destination === id && t.state !== "COMPLETED");
-      return `<div class="row"><div class="t"><b>${esc(id)}</b><small>${done ? esc(done.object) + " · " + esc(done.id) : res ? "예약: " + esc(res.id) + " (" + esc(res.object) + ")" : "비어 있음"}</small></div>${pill(done ? "재고" : res ? (res.state === "FAILED" ? "예약 유지(실패)" : "예약") : "빈 자리", done ? "ok" : res ? (res.state === "FAILED" ? "bad" : "warn") : "mute")}</div>`; }).join(""); }
+      const shut = inactive(id) ? pill("비활성", "bad") : "";
+      return `<div class="row"><div class="t"><b>${esc(id)}</b><small>${done ? esc(done.object) + " · " + esc(done.id) : res ? "예약: " + esc(res.id) + " (" + esc(res.object) + ")" : inactive(id) ? "배치에서 비활성화됨" : "비어 있음"}</small></div>${shut}${pill(done ? "재고" : res ? (res.state === "FAILED" ? "예약 유지(실패)" : "예약") : inactive(id) ? "사용 안 함" : "빈 자리", done ? "ok" : res ? (res.state === "FAILED" ? "bad" : "warn") : "mute")}</div>`; }).join(""); }
   else if (tab === "agent") {
     const mode = state.mode ? state.mode.agent_mode : "";
     const head = `<div class="row"><div class="t"><b>운영 모드 ${esc(mode || "알 수 없음")}</b><small>${mode === "ADVISORY" ? "Agent의 계획·제안은 검증하고 기록만 한다. 실행은 규칙대로" : mode === "OFF" ? "Agent 창구가 꺼져 있다" : ""}</small></div></div>`;
@@ -1432,6 +1435,8 @@ async function start() {
   } catch (e) { $("#route").innerHTML = `<div class="empty">창고 형상을 받지 못했다: ${esc(e.message)}</div>`; }
   initCorridorPop();
   poll(); pollMotion();
+  // 배치가 바뀌면(지점 비활성·위치 변경, E-32) 다시 받는다. 팀·로봇은 바뀌지 않으므로 다시 짓지 않는다
+  setInterval(() => fetch("/api/layout").then(r => r.json()).then(d => { if (layout) layout = d; }).catch(() => {}), 5000);
 }
 start();
 </script>

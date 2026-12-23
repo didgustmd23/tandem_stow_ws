@@ -17,3 +17,7 @@ string[] missing_sources        # 받지 못한 관측의 출처(예: robot_1/am
 CandidateSet[] candidate_sets   # 그 로봇이 게시 중인 집기 후보 묶음(유효하고 낡지 않은 것만)
 LoadState[] loads               # 그 로봇의 적재 판정(운송 로봇)
 HoldStatus[] holds              # 그 로봇의 자리가 걸어 아직 진행 중인 Agent 보류(ASSISTED, 설계 E-24-A). 재검토 요청의 근거
+# 등록 지점과 지도 버전(설계 7.12절, E-32). 계획·제안은 지점 ID와 이 revision만 쓴다(좌표 없음)
+uint32 map_revision            # 지금 지도 revision(지도를 지정하지 않은 실행은 0)
+bool map_ok                    # 배치 좌표가 지금 지도에서 확인된 것인가(아니면 새 작업을 시작하지 않는다)
+LocationState[] locations      # 팀의 등록 지점(입고 지점·선반·자리)

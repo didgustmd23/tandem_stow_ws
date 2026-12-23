@@ -399,7 +399,11 @@ lines = [f'# scripts/make_world.py가 생성. 좌표는 map 기준 m, 값은 개
          f'table_top_z: {TABLE_Z}', f'pick_x: {PICK_X:.3f}', f'shelf_top_z: [{SHELF_Z[0]}, {SHELF_Z[1]}]',
          f'rack_x: {RACK_X}',
          f'inbound: {{start: [{FEED_X}, {FEED_START_Y}], feed_x: {FEED_X}, belt_top_z: {TABLE_Z}, box_size: 0.10, box_mass: 0.3}}',
-         'slots:'] + [f'  {k}: {{y: {v}}}' for k, v in SLOTS.items()] + ['teams:']
+         'slots:'] + [f'  {k}: {{y: {v}}}' for k, v in SLOTS.items()] + [
+         # 등록 지점 관리(설계 7.12절, E-32). 다시 만들면 비활성 목록은 비고, 지도 확인 revision은 1로 돌아간다
+         '# 등록 지점 관리(설계 7.12절, E-32). 지점 ID는 지우지 않는다: 쓰지 않을 지점은 inactive_locations에 넣는다(선반을 넣으면 그 자리 전부).',
+         '# surveyed_maps: 이 좌표를 어느 지도의 몇 번째 revision에서 확인했나(maps/<이름>.info.yaml의 map_revision)',
+         'inactive_locations: []', 'surveyed_maps: {tandem_warehouse_slam: 1, tandem_warehouse_isaac: 1}', 'teams:']
 for name, t in TEAMS.items():
     lines += [f'  {name}:', f'    dock: {t["dock"]}', f'    station: {t["station"]}', f'    dock_y: {t["y"]}',
               f'    manipulator: {t["manip"]}', f'    transport: {t["transport"]}',

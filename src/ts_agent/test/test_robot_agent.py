@@ -73,7 +73,7 @@ def test_parse_keeps_only_what_the_llm_may_decide():
                            explanation='높다', sender_agent_id='agent_central', target_robot_id='robot_9', snapshot_id=1))
     parsed, dropped = parse_proposal('```json\n' + text + '\n```', 'MANIPULATOR')
     assert parsed == dict(action='PREFER_CANDIDATE', task_id='task-0001', reason_code='BEST_PROBABILITY', candidate_id='aligned',
-                          explanation='높다')
+                          explanation='높다', location_id='')
     assert sorted(dropped) == ['sender_agent_id', 'snapshot_id', 'target_robot_id']
 
 
@@ -352,3 +352,38 @@ def test_mock_asks_review_only_when_the_reason_cleared():
 def test_review_parses_without_a_task():
     parsed, _ = parse_proposal('{"action": "REQUEST_RESUME_REVIEW", "reason_code": "CONDITION_CLEARED", "task_id": ""}', 'TRANSPORTER')
     assert parsed['action'] == 'REQUEST_RESUME_REVIEW'
+
+
+# ── 지점 이동·대기와 좌표(E-32) ─────────────────────────────────────────
+def test_location_actions_parse_with_location_id_only():
+    from ts_agent.proposal_format import PROMPT_ACTIONS
+    assert 'MOVE_TO_LOCATION' not in PROMPT_ACTIONS['TRANSPORTER']          # LLM에는 아직 내놓지 않는다
+    parsed, dropped = parse_proposal('{"action": "MOVE_TO_LOCATION", "reason_code": "STAGE_NEAR_RACK", '
+                                     '"location_id": "rack_A-04", "location_revision": 9}', 'TRANSPORTER')
+    assert parsed['location_id'] == 'rack_A-04' and dropped == ['location_revision']
+    with pytest.raises(FormatError, match='MISSING:proposal.location_id'):
+        parse_proposal('{"action": "WAIT_AT_LOCATION", "reason_code": "WAIT_FOR_SLOT"}', 'TRANSPORTER')
+    parsed, _ = parse_proposal('{"action": "NO_ACTION", "reason_code": "NOTHING_TO_DO", "location_id": "IB-01"}', 'TRANSPORTER')
+    assert parsed['location_id'] == ''
+
+
+@pytest.mark.parametrize('body', [
+    '{"action": "MOVE_TO_LOCATION", "reason_code": "STAGE_NEAR_RACK", "location_id": "rack_A-04", "x": 12.0, "y": 3.5}',
+    '{"action": "NO_ACTION", "reason_code": "NOTHING_TO_DO", "goal_pose": [1, 2, 0]}',
+])
+def test_coordinates_from_llm_are_rejected(body):
+    with pytest.raises(FormatError, match='COORDINATES_NOT_ALLOWED'):
+        parse_proposal(body, 'TRANSPORTER')
+
+
+def test_plan_with_coordinates_is_rejected_and_revisions_are_stamped():
+    from ts_agent.plan_format import parse_plan, stamp_revisions
+    step = '{"step_key": "s1", "operation": "LOAD_FROM_STATION", "robot_role": "MANIPULATOR", "location_id": "IB-01"'
+    with pytest.raises(FormatError, match=r'COORDINATES_NOT_ALLOWED:steps\[0\]:pose'):
+        parse_plan('{"team_id": "team_1", "task_ids": ["task-0001"], "steps": [' + step + ', "pose": [1, 2]}]}')
+    with pytest.raises(FormatError, match='COORDINATES_NOT_ALLOWED:plan:x'):
+        parse_plan('{"team_id": "team_1", "task_ids": ["task-0001"], "x": 1.0, "steps": [' + step + '}]}')
+    plan = dict(steps=[dict(location_id='IB-01'), dict(location_id='')])
+    snap = dict(map_revision=4, locations=[dict(location_id='IB-01', revision=3)])
+    assert stamp_revisions(plan, snap) == dict(map_revision=4, steps=[dict(location_id='IB-01', location_revision=3),
+                                                                     dict(location_id='', location_revision=0)])

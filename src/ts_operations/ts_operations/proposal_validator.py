@@ -5,6 +5,11 @@
   역할          받을 수 있는 제안                                             보류 요청에 쓸 수 있는 사유
   MANIPULATOR   NO_ACTION, PREFER_CANDIDATE, REQUEST_HOLD, REQUEST_RESUME_REVIEW   GRASP_UNLIKELY
   TRANSPORTER   NO_ACTION, REQUEST_HOLD, REQUEST_RESUME_REVIEW                     BATTERY_LOW, LOAD_UNCONFIRMED
+  두 역할 모두   MOVE_TO_LOCATION, WAIT_AT_LOCATION(등록 지점 ID만. 검증해 기록만 하고 실행하지 않는다, E-32)
+
+지점 이동·대기 제안은 location_id로 팀 범위의 등록 지점 하나를 든다. 어댑터가 그 지점의 revision과 지도 revision을
+채운다. 지금 것과 다르면 STALE_SNAPSHOT, 팀 밖이거나 모르는 지점이면 TARGET_OUT_OF_SCOPE, 비활성 지점이거나 지도가
+맞지 않으면 PRECONDITION_FAILED다(지점 전용 코드는 D-19에 없어 구체 사유에 담는다). 좌표는 받지 않는다.
 
 재검토 요청(REQUEST_RESUME_REVIEW)은 근거로 보류 하나(hold:<hold_id>)를 든다. 그 로봇 범위의 snapshot에 있는 보류, 곧
 같은 자리의 Agent가 걸어 아직 진행 중인 보류만 가리킬 수 있다(남의 보류는 EVIDENCE_MISMATCH). 재개 명령이 아니다:
@@ -23,13 +28,16 @@
 검증 통과가 제안이 옳다는 뜻은 아니다. ADVISORY에서는 어떤 제안도 실행에 쓰이지 않는다.
 """
 
+from ts_operations.plan_validator import check_revisions, location_index, location_problem
+
 SCHEMA_VERSION = 1
 ACTIONS = {1: 'NO_ACTION', 2: 'ASSIGN_TASK', 3: 'DEFER_TASK', 4: 'RECOMMEND_RETRY', 5: 'RECOMMEND_REASSIGN',
            6: 'RECOMMEND_PRIORITY_CHANGE', 7: 'REQUEST_HOLD', 8: 'REQUEST_RESUME_REVIEW', 9: 'PREFER_CANDIDATE',
            10: 'MOVE_TO_LOCATION', 11: 'WAIT_AT_LOCATION'}
 ACTION_IDS = {name: number for number, name in ACTIONS.items()}
-ROLE_ACTIONS = {'MANIPULATOR': ('NO_ACTION', 'PREFER_CANDIDATE', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW'),
-                'TRANSPORTER': ('NO_ACTION', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW')}
+LOCATION_ACTIONS = ('MOVE_TO_LOCATION', 'WAIT_AT_LOCATION')
+ROLE_ACTIONS = {'MANIPULATOR': ('NO_ACTION', 'PREFER_CANDIDATE', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW') + LOCATION_ACTIONS,
+                'TRANSPORTER': ('NO_ACTION', 'REQUEST_HOLD', 'REQUEST_RESUME_REVIEW') + LOCATION_ACTIONS}
 HOLD_REASONS = {'MANIPULATOR': ('GRASP_UNLIKELY',), 'TRANSPORTER': ('BATTERY_LOW', 'LOAD_UNCONFIRMED')}
 # 가장 좋은 후보의 성공 확률이 이보다 낮아야 "집기 어려움"으로 보류를 요청할 수 있다(개발 초깃값)
 GRASP_UNLIKELY_BELOW = 0.30
@@ -99,6 +107,11 @@ def check_schema(proposal):
         raise Rejection('SCHEMA_INVALID', 'MISSING:evidence_state_ids')
     if action == 'REQUEST_RESUME_REVIEW' and len(hold_evidence(proposal)) != 1:
         raise Rejection('SCHEMA_INVALID', 'ONE_HOLD_EVIDENCE')            # 재검토는 보류 하나씩 요청한다
+    location = text(proposal, 'location_id')
+    if action in LOCATION_ACTIONS and not location:
+        raise Rejection('SCHEMA_INVALID', 'MISSING:location_id')
+    if action not in LOCATION_ACTIONS and location:
+        raise Rejection('SCHEMA_INVALID', f'LOCATION_WITH_{action}')       # 지점은 이동·대기 제안에만 넣는다
     return action
 
 
@@ -121,6 +134,9 @@ def check_fresh(proposal, snapshot, team_id='', area_unchanged=None):
     if proposal.get('snapshot_id') != snapshot['snapshot_id'] and not (
             area_unchanged and area_unchanged(proposal.get('snapshot_id'), team_id)):
         raise Rejection('STALE_SNAPSHOT', f'{proposal.get("snapshot_id")}!={snapshot["snapshot_id"]}')
+    if ACTIONS.get(proposal.get('action')) in LOCATION_ACTIONS:
+        check_revisions(proposal.get('map_revision', 0), snapshot,
+                        [(proposal.get('location_id'), proposal.get('location_revision', 0))], Rejection)
 
 
 def check_candidate_set(proposal, snapshot, action):
@@ -142,6 +158,10 @@ def check_scope(proposal, snapshot, agent):
         raise Rejection('TARGET_OUT_OF_SCOPE', f'OTHER_TEAM:{proposal["team_id"]}')
     if proposal['target_robot_id'] != agent['robot_id']:
         raise Rejection('TARGET_OUT_OF_SCOPE', f'OTHER_ROBOT:{proposal["target_robot_id"]}')
+    location = proposal.get('location_id', '')
+    if location and location not in location_index(snapshot):
+        # 로봇별 snapshot에는 그 팀의 등록 지점만 있다: 다른 팀 지점, 지어낸 ID, 좌표 문자열은 모두 여기서 걸린다
+        raise Rejection('TARGET_OUT_OF_SCOPE', f'UNKNOWN_LOCATION:{location}')
     task_id = proposal.get('task_id', '')
     if task_id:
         task = next((t for t in snapshot['tasks'] if t['task_id'] == task_id), None)
@@ -242,6 +262,14 @@ def open_tasks(snapshot, team_id):
 def check_preconditions(proposal, snapshot, action, agent):
     if action == 'NO_ACTION':
         return
+    if action in LOCATION_ACTIONS:
+        problem = location_problem(snapshot, proposal['location_id'])
+        if problem:
+            raise Rejection('PRECONDITION_FAILED', problem)
+        task_id = proposal.get('task_id', '')
+        if task_id and next(t for t in snapshot['tasks'] if t['task_id'] == task_id)['state'] not in TASK_OPEN:
+            raise Rejection('PRECONDITION_FAILED', f'TASK_NOT_OPEN:{task_id}')
+        return                                         # 작업 없이 낼 수 있다(대기 위치 의견 등)
     task_id = proposal.get('task_id', '')
     if action == 'REQUEST_HOLD' and not task_id:
         raise Rejection('PRECONDITION_FAILED', 'HOLD_WITHOUT_TASK')

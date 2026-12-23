@@ -41,7 +41,8 @@ from ts_interfaces.msg import (AgentDecision, AgentPlan, AgentProposal, AgentRec
                                GroupTask, LoadState, SlotState)
 from ts_operations.plan_validator import SCHEMA_VERSION, destinations_of, rule_plan, validate
 from ts_operations import holds as hb
-from ts_operations.proposal_validator import ACTIONS, GRASP_UNLIKELY_BELOW, HoldBudget, hold_evidence, validate_proposal
+from ts_operations.proposal_validator import (ACTIONS, GRASP_UNLIKELY_BELOW, LOCATION_ACTIONS, HoldBudget, hold_evidence,
+                                             validate_proposal)
 from ts_operations.time_gate import boottime
 
 MODES = {'OFF': FleetSnapshot.MODE_OFF, 'ADVISORY': FleetSnapshot.MODE_ADVISORY, 'ASSISTED': FleetSnapshot.MODE_ASSISTED}
@@ -211,7 +212,9 @@ class AgentDesk:
                       tasks=[t for t in snapshot['tasks'] if t['team_id'] == team_id
                              or (not t['team_id'] and t['source_location_id'] == team['station_id'])],
                       corridors=[], slots=[], candidate_sets=[], loads=[],
-                      missing_sources=[m for m in snapshot['missing_sources'] if m.startswith(f'{robot}/')])
+                      missing_sources=[m for m in snapshot['missing_sources'] if m.startswith(f'{robot}/')],
+                      map_revision=snapshot['map_revision'], map_ok=snapshot['map_ok'],
+                      locations=[loc for loc in snapshot['locations'] if team_id in loc['team_ids']])
         held = self.candidates.get(robot)
         if agent['role'] == 'MANIPULATOR':
             if held and held[0]['valid'] and boottime() - held[1] <= CANDIDATE_MAX_AGE:
@@ -275,6 +278,9 @@ class AgentDesk:
                     state, obj, task_id = SlotState.STATE_OCCUPIED, n.inventory[slot], ''
                 elif slot in n.reserved:
                     state, obj, task_id = SlotState.STATE_RESERVED, '', n.reserved[slot]
+                elif not n.locations.active(slot):
+                    # 비활성 빈 자리(E-32): FREE로 보이면 Agent·규칙 계획이 목적지로 고를 수 있다
+                    state, obj, task_id = SlotState.STATE_INACTIVE, '', ''
                 else:
                     state, obj, task_id = SlotState.STATE_FREE, '', ''
                 slots.append(dict(location_id=slot, team_id=team_id, state=state, object_id=obj, task_id=task_id))
@@ -291,13 +297,20 @@ class AgentDesk:
                                battery_low=bool(n.battery_low.get(rid, False)), assignment_generation=0))
         tasks = [dict(task_id=tid, receipt_event_id=t['receipt'], object_id=t['object'], team_id=t['team'],
                       assignment_generation=t['generation'], state=t['state'], step=t['step'],
-                      source_location_id=t['source'], destination_location_id=t['destination'], message=t['message'])
+                      source_location_id=t['source'], destination_location_id=t['destination'], message=t['message'],
+                      source_location_revision=int(t.get('source_revision', 0)),
+                      destination_location_revision=int(t.get('destination_revision', 0)),
+                      map_revision=int(t.get('map_revision', 0)))
                  for tid, t in ((tid, n.tasks[tid]) for tid in n.order)]
+        # 등록 지점(설계 7.12절, E-32): ID·종류·팀·revision·활성만. 좌표는 Agent에 보이지 않는다
+        locations = [dict(location_id=loc, kind=int(e['kind']), team_ids=list(e['teams']), revision=int(e['revision']),
+                          active=bool(e['active'])) for loc, e in sorted(n.locations.to_dict().items())]
         corridors = [dict(corridor_id=cid, state=c['state'], owner_robot_id=c['owner'], active_grant_id=c['grant'],
                           corridor_revision=c['revision'], weight=float(c.get('weight', 0.0)),
                           closed=float(c.get('weight', 0.0)) >= 100.0) for cid, c in sorted(n.corridors.items())]
         return dict(schema_version=SCHEMA_VERSION, mode=MODES[self.mode], teams=teams, robots=robots, tasks=tasks,
-                    corridors=corridors, slots=slots, missing_sources=sorted(missing))
+                    corridors=corridors, slots=slots, missing_sources=sorted(missing),
+                    map_revision=int(n.map['map_revision']), map_ok=bool(n.map['ok']), locations=locations)
 
     @staticmethod
     def relevant(snapshot):
@@ -334,7 +347,9 @@ class AgentDesk:
                         tasks=[{k: v for k, v in t.items() if k not in ('step', 'message')} for t in s['tasks']
                                if t['team_id'] == tid or (not t['team_id'] and t['source_location_id'] == team['station_id'])],
                         slots=[x for x in s['slots'] if x['team_id'] == tid],
-                        missing=[m for m in s['missing_sources'] if m.startswith(mine)])
+                        missing=[m for m in s['missing_sources'] if m.startswith(mine)],
+                        map=(s.get('map_revision'), s.get('map_ok')),
+                        locations=[x for x in s.get('locations', []) if tid in x['team_ids']])
             out[tid] = hashlib.sha256(json.dumps(area, sort_keys=True).encode()).hexdigest()
         return out
 
@@ -463,6 +478,9 @@ class AgentDesk:
             hold_id = hold_evidence(proposal)[0]
             ok, reason, detail = self.request_review(agent_id, scope, msg, hold_id)
             decision = AgentDecision.ACCEPTED if ok else AgentDecision.REJECTED
+        elif ok and action in LOCATION_ACTIONS:
+            # 등록 지점 이동·대기(E-32): 어느 모드에서도 검증해 기록만 한다. 이동은 작업 관리의 규칙이 정한다
+            decision, reason, detail = AgentDecision.RECORDED_ONLY, 'MODE_RECORD_ONLY', 'NOT_EXECUTED'
         elif ok:
             # ADVISORY: 기록만 한다. 보류 요청은 실제로 단계를 막지 않는다
             decision, reason = AgentDecision.RECORDED_ONLY, 'MODE_RECORD_ONLY'
@@ -477,6 +495,9 @@ class AgentDesk:
                       decision=('ACCEPTED' if decision == AgentDecision.ACCEPTED else 'RECORDED_ONLY') if ok else 'REJECTED',
                       reason=reason, detail=detail, hold_id=hold_id, budget_hold_id=budget_id, mode=self.mode,
                       explanation=msg.explanation[:300])
+        if action in LOCATION_ACTIONS:
+            fields.update(location_id=msg.location_id, location_revision=int(msg.location_revision),
+                          map_revision=int(msg.map_revision))
         if action == 'PREFER_CANDIDATE':
             # 조작 쪽이 의견 없이 고를 후보(기본 순위의 첫째)와 견준다
             held = next((s for s in snapshot['candidate_sets'] if s['candidate_set_id'] == msg.candidate.candidate_set_id), None)
@@ -498,6 +519,7 @@ class AgentDesk:
                     if action == 'PREFER_CANDIDATE' else msg.reason_code)
             done = '반영(ASSISTED)' if decision == AgentDecision.ACCEPTED else f'기록({self.mode})'
             what = what if action != 'REQUEST_RESUME_REVIEW' else hold_id
+            what = f'{msg.location_id} r{msg.location_revision}' if action in LOCATION_ACTIONS else what
             log.info(f'[Agent {agent_id}] 제안 {msg.proposal_id} {done}: {action} {what} {detail}'.rstrip())
         else:
             log.warn(f'[Agent {agent_id}] 제안 {msg.proposal_id} 거절: {reason} {detail}')

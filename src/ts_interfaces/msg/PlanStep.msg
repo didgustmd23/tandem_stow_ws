@@ -8,6 +8,7 @@ string robot_role               # 수행 역할: MANIPULATOR 또는 TRANSPORTER
 string robot_id                 # 비어 있으면 작업 관리가 배정한다
 string object_id                # 대상 물품 ID(물품을 다루는 단계)
 string location_id              # 대상 등록 지점 ID(입고 지점, 선반, 선반 자리)
+uint32 location_revision        # 그 지점의 revision(snapshot의 locations). 어댑터가 채운다. 0은 지점 없음
 PlanCondition[] preconditions   # 이 단계의 전제조건
 string on_failure               # 실패하면 이동할 step_key, 또는 FAIL_TERMINATE(후속 분기 없음)
 bool terminal                   # 계획의 마지막 단계인지

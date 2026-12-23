@@ -117,7 +117,7 @@ done
 : > log/ops_ledger.jsonl
 rm -f log/ops_ledger_state.json
 run task_manager ros2 run ts_operations task_manager --ros-args -p use_sim_time:=true -p "agent_mode:='OFF'" \
-  -p fleet_robots:="$(IFS=,; echo "${FLEET[*]}")" -p "teams:=[$(IFS=,; echo "${TEAMS[*]}")]"
+  -p fleet_robots:="$(IFS=,; echo "${FLEET[*]}")" -p "teams:=[$(IFS=,; echo "${TEAMS[*]}")]" -p map:="$MAP"
 # 관제 화면은 Isaac 창고 장면(worlds/<world>.isaac_scene.json·.glb, isaac/build_warehouse.py가 만듦)으로 그린다
 run dashboard_bridge ros2 run ts_operations dashboard_bridge --ros-args -p use_sim_time:=true -p scene:=isaac
 sleep 5

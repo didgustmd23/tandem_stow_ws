@@ -109,7 +109,7 @@ def test_permission_by_role():
     without_sets = snapshot()
     without_sets['candidate_sets'] = []               # 운송 로봇의 snapshot에는 후보 묶음이 없다. 그래도 권한 위반으로 걸려야 한다
     assert validate_proposal(p, without_sets, TRANS)[1] == 'PERMISSION_DENIED'
-    for action in ('ASSIGN_TASK', 'RECOMMEND_RETRY', 'MOVE_TO_LOCATION'):   # 재검토 요청은 받는다(ASSISTED, E-24-A)
+    for action in ('ASSIGN_TASK', 'RECOMMEND_RETRY', 'RECOMMEND_REASSIGN'):   # 재검토 요청·지점 이동은 받는다(E-24-A, E-32)
         assert validate_proposal(proposal(action), snapshot(), MANIP)[:2] == (False, 'PERMISSION_DENIED')
     wrong = hold('BATTERY_LOW', MANIP, evidence_state_ids=['candidate_set:cs-robot_1-4:4'])
     assert validate_proposal(wrong, snapshot(), MANIP)[2] == 'HOLD_REASON_NOT_ALLOWED:MANIPULATOR:BATTERY_LOW'

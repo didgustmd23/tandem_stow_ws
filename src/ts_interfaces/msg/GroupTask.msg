@@ -20,3 +20,7 @@ string step                      # 진행 중인 단계(LOAD, TRANSPORT, UNLOAD 
 string source_location_id        # 입고 지점
 string destination_location_id   # 목적지 자리(예: rack_A-03/L2/0). 정해지기 전에는 빈 문자열
 string message                   # 실패 사유 등
+# 배정 때 확인한 등록 지점·지도의 revision(설계 7.12절). 목적지를 옮기면 그때 값으로 고친다. 0은 아직 정하지 않음
+uint32 source_location_revision
+uint32 destination_location_revision
+uint32 map_revision

@@ -1,0 +1,5 @@
+# scripts/map_info.py가 쓴다. 지도 revision과 그림 해시(설계 7.12절). 손으로 고치지 않는다
+map_revision: 1
+image_sha256: faea8a3ce1fa4d76fa2284d8e5d8d557aef649a798bf433575b27c728e3c4b2e
+adopted: '2026-12-16'
+note: E-32 첫 채택(Isaac 장면 지도)

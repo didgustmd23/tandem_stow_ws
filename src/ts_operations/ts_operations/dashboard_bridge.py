@@ -108,6 +108,20 @@ def yaw_of(q):
 
 
 class DashboardBridge(Node):
+    def fresh_layout(self):
+        """배치 파일이 바뀌었으면 다시 읽는다(E-32: 지점 비활성·위치 변경을 화면에 반영). 읽지 못하면 이전 것을 쓴다.
+        팀·로봇·통로는 작업 관리가 바꾸지 못하게 막으므로(locations.layout_problems) 여기서는 지점 쪽만 달라진다.
+        작업 관리가 그 변경을 받아들였는지는 /fleet/layout/reload의 응답과 기록(layout_reload)으로 본다."""
+        try:
+            mtime = os.path.getmtime(self.layout_path)
+            if mtime != self.layout_mtime:
+                with open(self.layout_path) as f:
+                    self.layout = yaml.safe_load(f)
+                self.layout_mtime = mtime
+        except (OSError, yaml.YAMLError) as e:
+            self.get_logger().warn(f'배치 파일을 다시 읽지 못했다(이전 배치를 쓴다): {e}')
+        return self.layout
+
     def __init__(self):
         super().__init__('dashboard_bridge')
         workspace = os.environ.get('TS_WS', os.getcwd())
@@ -115,7 +129,9 @@ class DashboardBridge(Node):
         world = self.declare_parameter('world', 'tandem_warehouse').value
         self.web_dir = self.declare_parameter('web_dir', os.path.join(workspace, 'dashboard')).value
         self.ledger_path = self.declare_parameter('ledger', os.path.join(workspace, 'log', 'ops_ledger.jsonl')).value
-        self.layout = yaml.safe_load(open(os.path.join(workspace, 'worlds', world + '.layout.yaml')))
+        self.layout_path = os.path.join(workspace, 'worlds', world + '.layout.yaml')
+        self.layout = yaml.safe_load(open(self.layout_path))
+        self.layout_mtime = os.path.getmtime(self.layout_path)
         # 창고 형상 파일. 기본은 가제보 월드의 상자들. Isaac Sim 창고로 돌릴 때는 isaac/build_warehouse.py가 내보낸
         # <world>.isaac_scene.json을 준다(scene:=isaac). 파일 이름이나 경로를 그대로 줄 수도 있다
         scene = self.declare_parameter('scene', '').value
@@ -868,7 +884,7 @@ class DashboardBridge(Node):
                         if os.path.isfile(f):
                             return self.send(open(f, 'rb').read(), 'application/json; charset=utf-8')
                     if path == '/api/layout':
-                        return self.send(json.dumps(bridge.layout, ensure_ascii=False).encode(), 'application/json; charset=utf-8')
+                        return self.send(json.dumps(bridge.fresh_layout(), ensure_ascii=False).encode(), 'application/json; charset=utf-8')
                     if path == '/api/scene':
                         return self.send(open(bridge.scene_path, 'rb').read(), 'application/json')
                     if path == '/api/scene.glb':

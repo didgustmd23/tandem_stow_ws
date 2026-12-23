@@ -77,12 +77,13 @@ from ts_interfaces.msg import (ActuationState, CorridorState, CorridorStateList,
                                GroupTaskList, HoldStatus, HoldStatusList, LoadState, OperationMode, ReceiptEvent,
                                FleetRobotList, RobotSummary, TimeValidity)
 from ts_interfaces.srv import (CancelTask, CheckAssignment, PostActionRelease, QueryExecution, RequestHold, RequestResumeReview,
-                               RequestSafeStop, SetCorridorWeight, SetDriveLock, SupervisorRestart)
+                               ReloadLayout, RequestSafeStop, SetCorridorWeight, SetDriveLock, SupervisorRestart)
 from ts_operations import auth_state
 from ts_operations import corridor_policy
 from ts_operations import fleet as fleet_mod
 from ts_operations import holds as hb
 from ts_operations import input_guard
+from ts_operations import locations as loc_mod
 from ts_operations import ledger_store
 from ts_operations import post_action as pa
 from ts_operations.agent_desk import AgentDesk
@@ -135,6 +136,15 @@ class TaskManager(Node):
         value = self.declare_parameter('agent_mode', 'OFF', ParameterDescriptor(dynamic_typing=True)).value
         agent_mode = 'OFF' if value is False else str(value).upper()
         self.site = Site(layout)
+        # 등록 지점과 지도 버전(설계 7.12절, 시나리오 E-32, locations.py). 지점의 revision은 상태 파일에 남아 다시 떠도 이어진다.
+        # map: 위치 추정이 쓰는 지도(maps/<이름>.yaml). 옆의 정보 파일과 배치의 surveyed_maps를 대조한다. 비면 대조하지 않는다
+        self.layout_path = layout
+        self.map_path = str(self.declare_parameter('map', '').value or '')
+        # 지점 비활성으로 건 보류(LOCATION_INACTIVE)의 시간 예산(초). 지나도록 유효한 자리가 생기지 않으면 실패 종료한다
+        self.location_hold_limit = float(self.declare_parameter('location_hold_limit', 1800.0).value)
+        self.locations = loc_mod.LocationBook()
+        self.locations.apply(self.site.layout)
+        self.map = loc_mod.map_status(self.map_path, self.site.layout)
         # Fleet(설계 9.10절, fleet.py): 로봇마다 역할·능력·상태·배정 세대. fleet_robots가 비면 운영하는 팀의 로봇만.
         # 팀에 앉지 않은 로봇은 같은 역할의 예비다. 팀 자리의 로봇이 고장나면 조건을 확인한 뒤 예비로 바꾼다
         fleet_cfg = self.declare_parameter('fleet_config', os.path.join(workspace, 'config', 'fleet.yaml')).value
@@ -355,6 +365,7 @@ class TaskManager(Node):
         self.create_service(SetCorridorWeight, '/fleet/corridors/set_weight', self.on_corridor_weight, callback_group=self.group)
         self.create_service(CheckAssignment, '/fleet/assignment_check', self.on_assignment_check, callback_group=self.group)
         self.create_service(PostActionRelease, '/fleet/post_action/release', self.on_post_action, callback_group=self.group)
+        self.create_service(ReloadLayout, '/fleet/layout/reload', self.on_layout_reload, callback_group=self.group)
         self.create_timer(1.0, self.publish, callback_group=self.group, clock=self.steady)
         self.create_timer(1.0, self.check_sources, callback_group=self.group, clock=self.steady)
         self.create_timer(1.0, self.review_holds, callback_group=self.group, clock=self.steady)
@@ -374,6 +385,8 @@ class TaskManager(Node):
             self.restore_state(saved)
         self.persist_ready = True
         self.persist()
+        self.record('map_status', **self.map)
+        self.check_map()
         # 감독기의 재시작 서비스는 상태를 되살린 뒤에 연다: 그전에는 감독기가 작업 관리가 없는 것으로 보고 아무것도 띄우지 않는다
         self.create_service(SupervisorRestart, '/fleet/supervisor/restart', self.on_supervisor_restart,
                             callback_group=self.group)
@@ -388,11 +401,13 @@ class TaskManager(Node):
         return SetParametersResult(successful=True)
 
     # ── Fleet: 자리 배정·고장·예비 재배정(fleet.py, 설계 9.10절) ─────────────
-    def apply_seats(self, team_id):
-        """Fleet의 자리 배정을 배치 계산(Site)에 반영한다: 정차 자세는 자리를, 대기 자세는 로봇을 따른다."""
+    def apply_seats(self, team_id, site=None):
+        """Fleet의 자리 배정을 배치 계산(Site)에 반영한다: 정차 자세는 자리를, 대기 자세는 로봇을 따른다.
+        site: 다시 읽은 배치(바꿔 끼우기 전에 자리를 먼저 앉힌다). 비우면 지금 배치."""
+        site = site or self.site
         seats = dict(self.fleet.seats[team_id])
-        homes = {rid: self.site.home_of(rid, self.fleet.robots[rid]['home_team']) for rid in seats.values()}
-        self.site.seat(team_id, seats, self.fleet.seat_key[team_id], homes)
+        homes = {rid: site.home_of(rid, self.fleet.robots[rid]['home_team']) for rid in seats.values()}
+        site.seat(team_id, seats, self.fleet.seat_key[team_id], homes)
 
     def set_partners(self, team_id):
         team = self.site.team(team_id)
@@ -734,6 +749,10 @@ class TaskManager(Node):
             return (bool(spare), f'예비 {spare}로 바꿨다' if spare else '예비 재배정을 판단하는 중')
         if reason == 'TIME_INVALID':
             return self.time_resynced(hold)
+        if reason == 'LOCATION_INACTIVE':
+            return self.location_ready(hold)
+        if reason == 'MAP_MISMATCH':
+            return self.map['ok'], self.map['detail']
         if reason == 'NODE_RESTART':
             pending = hold.get('restart_pending', [])
             return (not pending), ('다시 띄운 노드의 준비를 감독기가 확인했다' if not pending
@@ -1327,7 +1346,7 @@ class TaskManager(Node):
                 in_handover=self.in_handover, stopped=self.stopped, safe_stop=self.safe_stop,
                 distrusted=[[k, r, why] for (k, r), why in self.distrusted.items()],
                 object_budget=self.object_budget, holds=self.book.to_dict(), executions=self.execs.to_dict(),
-                restarts=self.restarts, fleet=self.fleet.to_dict())
+                restarts=self.restarts, fleet=self.fleet.to_dict(), locations=self.locations.to_dict(), map=dict(self.map))
 
     def persist(self):
         """상태 파일을 새로 쓴다. 쓰지 못하면 오류를 남긴다(운영은 계속하지만 재시작 뒤에는 되살릴 수 없다)."""
@@ -1342,7 +1361,12 @@ class TaskManager(Node):
     def restore_state(self, s):
         """상태 파일에서 되살린다. 실제 상태와의 대조는 startup()이 한다. 진행 중이던 보류는 정지를 다시 확인한다."""
         now = boottime()
+        location_changes = []
         with self.lock:
+            if s.get('locations'):
+                # 지점 revision은 이어 쓴다. 꺼져 있는 동안 배치 파일이 바뀌었으면 지금 반영하고 기록한다
+                self.locations = loc_mod.LocationBook(s['locations'])
+                location_changes = self.locations.apply(self.site.layout)
             self.object_budget = {o: dict(b) for o, b in s.get('object_budget', {}).items()}
             for tid in s['order']:
                 t = dict(s['tasks'][tid])
@@ -1369,6 +1393,8 @@ class TaskManager(Node):
             self.book = hb.HoldBook.from_dict(s['holds'], now)
             self.execs = ledger_store.Executions(s['executions']['records'], s['executions']['attempts'])
             self.refresh_halted()
+        if location_changes:
+            self.record('location_changes', cause='restore', changes=location_changes)
         self.record('restore', phase='loaded', tasks=len(self.tasks), holds=len(self.book.active()),
                     isolated=sorted(self.book.isolated()[0]), open_executions=len(self.execs.open()),
                     corridors_to_check=self.restore_corridors, saved_wall=s.get('saved_wall'))
@@ -1492,7 +1518,10 @@ class TaskManager(Node):
                 tasks.tasks.append(GroupTask(
                     task_id=task_id, receipt_event_id=t['receipt'], object_id=t['object'], team_id=t['team'],
                     assignment_generation=t['generation'], state=t['state'], step=t['step'],
-                    source_location_id=t['source'], destination_location_id=t['destination'], message=t['message']))
+                    source_location_id=t['source'], destination_location_id=t['destination'], message=t['message'],
+                    source_location_revision=int(t.get('source_revision', 0)),
+                    destination_location_revision=int(t.get('destination_revision', 0)),
+                    map_revision=int(t.get('map_revision', 0))))
             corridors = CorridorStateList(stamp=tasks.stamp)
             for cid, c in sorted(self.corridors.items()):
                 corridors.corridors.append(CorridorState(
@@ -1577,16 +1606,127 @@ class TaskManager(Node):
         return None
 
     def free_slots(self, team_id):
-        """비어 있고 예약도 없는 자리가 있는 첫 선반의 (선반 ID, 자리 목록)."""
+        """비어 있고 예약도 없는 유효한 자리가 있는 첫 선반의 (선반 ID, 자리 목록). 비활성 지점(E-32)은 쓰지 않는다."""
         with self.lock:
             by_rack = {}
             for slot in self.site.destination_slots(team_id):
-                if slot not in self.inventory and slot not in self.reserved:
+                if slot not in self.inventory and slot not in self.reserved and self.locations.active(slot):
                     by_rack.setdefault(self.site.rack_of(slot), []).append(slot)
         for rack in self.site.team(team_id)['slots']:
             if by_rack.get(rack):
                 return rack, by_rack[rack]
         return None, []
+
+    # ── 등록 지점·지도 버전(설계 7.12절, 시나리오 E-32) ─────────────────────
+    def check_map(self):
+        """지도와 배치 좌표가 맞지 않으면 운영 중인 팀을 보류한다(새 단계를 막는다). 맞게 되면 재판정에서 풀린다."""
+        if self.map['ok']:
+            return
+        self.get_logger().error(f'[지도] {self.map["detail"]} — 새 단계를 막는다')
+        for team_id in self.team_ids:
+            if team_id not in self.stopped:
+                self.hold_team(team_id, 'MAP_MISMATCH', self.map['detail'])
+
+    def on_layout_reload(self, request, response):
+        """배치 파일과 지도 정보를 다시 읽는다(/fleet/layout/reload). 받지 않는 변경이 하나라도 있으면 아무것도 바꾸지 않는다.
+        진행 중인 작업은 여기서 건드리지 않는다: 각 팀이 다음 단계 앞에서 새 값으로 다시 확인한다(팔 동작은 끊지 않는다)."""
+        try:
+            fresh = Site(self.layout_path)
+        except Exception as e:
+            response.accepted, response.message = False, f'배치 파일을 읽지 못했다: {e}'
+            self.record('layout_reload', accepted=False, reason=request.reason, message=response.message)
+            return response
+        with self.lock:
+            problems = loc_mod.layout_problems(self.site.layout, fresh.layout)
+            if not problems:
+                book = loc_mod.LocationBook(self.locations.to_dict())
+                changes = book.apply(fresh.layout)
+                for team_id in self.team_ids:
+                    self.apply_seats(team_id, fresh)
+                self.site = fresh
+                self.locations = book
+                self.map = loc_mod.map_status(self.map_path, fresh.layout)
+                impact = sorted(f'{slot}:{tid}' for slot, tid in self.reserved.items() if not book.active(slot))
+                stranded = sorted(f'{slot}:{obj}' for slot, obj in self.inventory.items() if not book.active(slot))
+        response.map_revision, response.map_ok = int(self.map['map_revision']), bool(self.map['ok'])
+        if problems:
+            response.accepted, response.message = False, '받지 않는 변경: ' + '; '.join(problems)
+            self.record('layout_reload', accepted=False, reason=request.reason, message=response.message)
+            self.get_logger().error(f'[배치] 다시 읽기 거절: {response.message}')
+            return response
+        response.accepted = True
+        response.changed_locations = [f'{c["location_id"]}:{c["change"]}:r{c["revision"]}' for c in changes]
+        response.message = (f'바뀐 지점 {len(changes)}개' + (f', 비활성 자리의 예약 {impact}(다음 단계 앞에서 옮긴다)' if impact else '')
+                            + (f', 비활성 자리의 재고 {stranded}(그대로 둔다)' if stranded else '')
+                            + f'. 지도: {self.map["detail"]}')
+        self.record('layout_reload', accepted=True, reason=request.reason, changes=changes, reserved_inactive=impact,
+                    inventory_inactive=stranded, map=dict(self.map))
+        self.get_logger().info(f'[배치] 다시 읽음: {response.message}')
+        self.check_map()
+        self.publish()
+        self.persist()
+        return response
+
+    def destination_plan(self, team_id, task_ids, fixed_rack=None):
+        """실은 작업들의 목적지를 지금 유효한 자리로 맞춘 안(locations.plan_destinations). lock 안에서 부른다."""
+        current = {tid: self.tasks[tid]['destination'] for tid in task_ids}
+        own = {slot for slot, tid in self.reserved.items() if tid in current}
+        taken = (set(self.inventory) | set(self.reserved)) - own
+        return loc_mod.plan_destinations(current, self.site.team(team_id)['slots'], self.locations.active, taken, fixed_rack)
+
+    def location_ready(self, hold):
+        """LOCATION_INACTIVE 보류가 풀려도 되는가: 기다리던 입고 지점이 다시 유효하거나, 실은 물품을 내릴 유효한 자리가 생겼다."""
+        need = hold.get('location_need') or {}
+        with self.lock:
+            if need.get('station'):
+                ok = self.locations.active(need['station'])
+                return ok, f'입고 지점 {need["station"]} ' + ('다시 유효' if ok else '아직 비활성')
+            tasks = [tid for tid in need.get('tasks', []) if tid in self.tasks]
+            plan = self.destination_plan(hold['team_id'], tasks, need.get('fixed_rack') or None)
+        return plan is not None, ('내릴 유효한 자리가 생겼다' if plan is not None else '내릴 유효한 빈 자리가 아직 모자란다')
+
+    def ensure_destinations(self, team_id, tasks, fixed_rack=None):
+        """실은 물품의 목적지가 모두 유효한지 확인하고, 아니면 예약을 같은 팀의 다른 빈 자리로 옮긴다(시나리오 E-32).
+        자리가 없으면 팀을 보류(LOCATION_INACTIVE)하고 풀리기를 기다려 다시 본다. 결과: 내릴 선반 ID, 보류가 실패로 끝나면 None.
+        fixed_rack: 이미 그 선반 앞에 섰다. 그 선반 안에서만 옮긴다."""
+        ids = [t['id'] for t in tasks]
+        while rclpy.ok():
+            moved = []
+            with self.lock:
+                plan = self.destination_plan(team_id, ids, fixed_rack)
+                if plan is not None:
+                    for task in tasks:
+                        old, new = task['destination'], plan[task['id']]
+                        if new != old:
+                            if self.reserved.get(old) == task['id']:
+                                self.reserved.pop(old)
+                            self.reserved[new] = task['id']
+                            task['destination'] = new
+                            moved.append((task, old, new))
+                        task['destination_revision'] = self.locations.revision(new)
+            if plan is not None:
+                for task, old, new in moved:
+                    why = f'{old} 비활성' if not self.locations.active(old) else '한 선반에 모아 내리려고'
+                    self.record('reservation_moved', task_id=task['id'], object=task['object'], team=team_id, old=old, new=new,
+                                revision=task['destination_revision'], reason=why)
+                    self.set_task(task, message=f'목적지를 {old}에서 {new}로 옮겼다({why})')
+                return loc_mod.rack_of(plan[ids[0]]) if ids else (fixed_rack or '')
+            detail = (f'실은 물품 {ids}을 내릴 유효한 빈 자리가 없다' + (f'(선반 {fixed_rack} 앞)' if fixed_rack else ''))
+            self.hold_team(team_id, 'LOCATION_INACTIVE', detail, time_limit=self.location_hold_limit,
+                           extra=dict(location_need=dict(tasks=ids, fixed_rack=fixed_rack or '')))
+            team = self.site.team(team_id)
+            if not (self.wait_clear(team['manipulator']) and self.wait_clear(team['transport'])):
+                return None
+        return None
+
+    def wait_station(self, team_id, station):
+        """입고 지점이 비활성이면 팀을 보류하고 다시 유효해지기를 기다린다. 결과: 보류가 실패로 끝나면 False."""
+        if self.locations.active(station):
+            return True
+        self.hold_team(team_id, 'LOCATION_INACTIVE', f'입고 지점 {station}이 비활성이다', time_limit=self.location_hold_limit,
+                       extra=dict(location_need=dict(station=station)))
+        team = self.site.team(team_id)
+        return self.wait_clear(team['manipulator']) and self.wait_clear(team['transport'])
 
     # ── 통로 허가 ────────────────────────────────────────────────────────
     def set_corridor(self, cid, state, owner='', grant=''):
@@ -2355,7 +2495,7 @@ class TaskManager(Node):
         return (new_park, edge), target
 
     def team_loop(self, team_id):
-        docked, resume = False, False
+        docked, resume, docked_rev = False, False, 0
         while rclpy.ok():
             # 자리의 로봇은 예비 재배정(fleet.py)으로 바뀔 수 있다: 회차마다 다시 읽는다
             team = self.site.team(team_id)
@@ -2367,6 +2507,14 @@ class TaskManager(Node):
             first = self.next_queued(team_id, None)
             if first is None:
                 return
+            # 입고 지점이 비활성이면(E-32) 다시 유효해질 때까지 팀을 보류한다. 그사이 좌표가 바뀌었을 수 있어 처음부터 다시 읽는다
+            station, station_rev = team['dock'], self.locations.revision(team['dock'])
+            if not self.locations.active(station):
+                if not self.wait_station(team_id, station):
+                    return self.stop_team(team_id, [], f'입고 지점 {station}이 비활성인 채 보류가 끝났다')
+                continue
+            if docked and docked_rev != station_rev:
+                docked = False                        # 입고 지점의 정차 자세가 바뀌었다: 새 자세로 다시 선다
             if resume:
                 # 예비로 바꾼 뒤 같은 회차를 이어 간다: 최상위 실행 ID를 그대로 써서 앞 로봇의 실행 기록에 잇는다
                 self.record('trip_resume', team=team_id, root=self.trip_root[team_id], robots=[m, t], generation=seat_gen)
@@ -2385,6 +2533,8 @@ class TaskManager(Node):
                     docked, resume = False, True
                     continue
                 return self.stop_team(team_id, [], self.halted.get(t) or self.halted.get(m))
+            if self.locations.revision(station) != station_rev:
+                continue                              # 보류를 기다리는 사이 입고 지점이 바뀌었다(E-32): 새 값으로 다시 시작한다
             # 대기 위치(충전 자리)에 있을 때만 전원을 본다. 저전력이면 충전부터 한다
             if not docked and not self.ensure_charged(team_id, first):
                 return self.stop_team(team_id, [], '충전하지 못했다')
@@ -2410,7 +2560,7 @@ class TaskManager(Node):
                         continue
                     self.set_task(first, state=GroupTask.STATE_FAILED, message='입고 도크에 정차하지 못했다')
                     return self.stop_team(team_id)
-                docked = True
+                docked, docked_rev = True, station_rev
 
             # 인계 잠금: 두 로봇의 구동을 잠그고 실제 정지를 확인한 뒤에만 팔을 움직인다
             if not self.handover(team_id, True):
@@ -2420,12 +2570,18 @@ class TaskManager(Node):
             # 싣기: 적재함이 차거나, 선반의 빈 자리만큼 실었거나, 기다려도 다음 상자가 없을 때까지
             loaded, hold = [], ''
             while len(loaded) < min(self.tray_capacity, len(slots)):
+                if self.locations.revision(station) != station_rev:
+                    break                             # 입고 지점이 바뀌었다(E-32): 더 싣지 않고 실은 것만 가져간다
                 task = self.next_queued(team_id, None if not loaded else self.load_wait)
                 if task is None:
                     break
                 with self.lock:
+                    if not self.locations.active(slots[len(loaded)]):
+                        break                         # 기다리는 사이 예약할 자리가 비활성이 됐다: 실은 것만 가져간다
                     task.update(team=team_id, generation=task['generation'] + 1, destination=slots[len(loaded)])
                     task['root'] = f'root-{task["id"]}-g{task["generation"]}'   # 최상위 실행 ID(배정마다 새로)
+                    task.update(source_revision=station_rev, destination_revision=self.locations.revision(task['destination']),
+                                map_revision=int(self.map['map_revision']))
                     self.reserved[task['destination']] = task['id']
                 self.set_task(task, state=GroupTask.STATE_ASSIGNED)
                 self.set_task(task, state=GroupTask.STATE_RUNNING, step='LOAD')
@@ -2477,6 +2633,11 @@ class TaskManager(Node):
                 # 운송: 도크에서 물러나 통로를 건너 목적지 선반 앞에 선다
                 for task, _ in loaded:
                     self.set_task(task, step='TRANSPORT')
+                # 떠나기 전에 목적지가 아직 유효한지 본다(E-32). 비활성이면 예약을 옮기고, 자리가 없으면 보류해 기다린다
+                rack = self.ensure_destinations(team_id, [x for x, _ in loaded])
+                if rack is None:
+                    return self.stop_team(team_id, [x for x, _ in loaded], '실은 물품을 내릴 자리를 정하지 못했다(지점 비활성)')
+                rack_rev = self.locations.revision(rack)
                 dest = {r: self.site.dest_dock(team_id, r, rack) for r in (m, t)}
                 ok = self.handover(team_id, False) and self.leave_pair(m, source[m], t, source[t])
                 docked = False
@@ -2484,12 +2645,37 @@ class TaskManager(Node):
                 if not ok:
                     return self.stop_team(team_id, [x for x, _ in loaded], '목적지까지 가지 못했다')
                 at_dest = True
+                # 건너오는 사이 목적지나 선반 정차 자세가 바뀌었으면 새 값으로 다시 선다(낡은 목표에서 내려놓지 않는다)
+                while True:
+                    new_rack = self.ensure_destinations(team_id, [x for x, _ in loaded])
+                    if new_rack is None:
+                        return self.stop_team(team_id, [x for x, _ in loaded], '실은 물품을 내릴 자리를 정하지 못했다(지점 비활성)')
+                    if new_rack == rack and self.locations.revision(rack) == rack_rev:
+                        break
+                    old = dest
+                    rack, rack_rev = new_rack, self.locations.revision(new_rack)
+                    dest = {r: self.site.dest_dock(team_id, r, rack) for r in (m, t)}
+                    self.record('redock', team=team_id, rack=rack, revision=rack_rev, cause='layout_change')
+                    if not (self.leave_pair(m, old[m], t, old[t]) and self.arrive_pair(m, dest[m], t, dest[t])):
+                        return self.stop_team(team_id, [x for x, _ in loaded], '바뀐 목적지에 다시 서지 못했다')
                 if not self.handover(team_id, True):
                     return self.stop_team(team_id, [x for x, _ in loaded], '목적지에서 인계 잠금(실제 정지 확인)에 실패했다')
 
                 # 내려놓기: 적재함의 자리에서 집어 예약한 선반 자리에 놓는다. 놓였다는 결과가 온 뒤에만 재고를 고친다
                 tray_at_dest = self.site.tray(dest[m][0], dest[t][0])
                 for position, (task, index) in enumerate(loaded):
+                    # 집기 전에(팔 동작을 끊지 않는다) 남은 물품의 자리와 선반 정차 자세를 다시 본다(E-32)
+                    remaining = [x for x, _ in loaded[position:] if x['state'] == GroupTask.STATE_RUNNING]
+                    if self.ensure_destinations(team_id, remaining, fixed_rack=rack) is None:
+                        return self.stop_team(team_id, remaining, '선반 앞에서 내릴 자리를 정하지 못했다(지점 비활성)')
+                    if self.locations.revision(rack) != rack_rev:
+                        old, rack_rev = dest, self.locations.revision(rack)
+                        dest = {r: self.site.dest_dock(team_id, r, rack) for r in (m, t)}
+                        self.record('redock', team=team_id, rack=rack, revision=rack_rev, cause='layout_change')
+                        if not (self.handover(team_id, False) and self.leave_pair(m, old[m], t, old[t])
+                                and self.arrive_pair(m, dest[m], t, dest[t]) and self.handover(team_id, True)):
+                            return self.stop_team(team_id, remaining, '바뀐 선반 정차 자세에 다시 서지 못했다')
+                        tray_at_dest = self.site.tray(dest[m][0], dest[t][0])
                     self.set_task(task, step='UNLOAD')
                     ok, why, safe = self.pick(m, task, self.site.tray_slot(tray_at_dest, index), container=tray_at_dest)
                     if ok:
@@ -2514,11 +2700,15 @@ class TaskManager(Node):
 
             # 복귀: 기다리는 작업이 있으면 입고 도크로, 없거나 입고 지점이 보류됐으면 대기 위치로
             # 저전력이면 입고 도크로 바로 가지 않고 대기 위치로 돌아가 충전한 뒤 다음 회차를 시작한다
-            more = not hold and self.next_queued(team_id, 0.0) is not None and not self.team_low(team_id)
+            # 입고 지점이 비활성이면(E-32) 대기 위치로 돌아간다. 돌아가는 입고 도크 자세는 지금 배치에서 새로 읽는다
+            more = (not hold and self.next_queued(team_id, 0.0) is not None and not self.team_low(team_id)
+                    and self.locations.active(station))
             go_home = (lambda: self.navigate(m, self.site.home(team_id, m)), lambda: self.navigate(t, self.site.home(team_id, t)))
             if at_dest and more:
+                source = {r: self.site.source_dock(team_id, r) for r in (m, t)}
+                back_rev = self.locations.revision(station)
                 ok = ok and self.cross(team_id, False, lambda: self.arrive(m, *source[m]), lambda: self.arrive(t, *source[t]))
-                docked = ok
+                docked, docked_rev = ok, back_rev
             elif at_dest:
                 ok = ok and self.cross(team_id, False, *go_home)
             elif hold:                               # 아무것도 싣지 못하고 입고 도크에 서 있다

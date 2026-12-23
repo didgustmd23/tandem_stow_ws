@@ -231,17 +231,33 @@ sequenceDiagram
   D-->>IN: 거절(이미 배치됨)
 ```
 
-## E-32 — 지도·지점 변경 (미구현)
+## E-32 — 지도·지점 변경 (일부)
 
-배치 파일(`worlds/*.layout.yaml`)은 기동할 때 한 번 읽는다. 아래는 설계가 기대하는 흐름이다.
+배치 파일을 고치고 `/fleet/layout/reload`를 부르면 작업 관리가 다시 읽는다. 좌표가 바뀐 지점은 revision이 오르고, 쓰지 않을 지점은 지우지 않고 비활성으로 둔다. 진행 중인 작업은 다음 단계 앞에서 새 값으로 다시 확인한다. 규칙과 사용법은 [../locations.md](../locations.md)에 있다.
 
 ```mermaid
 sequenceDiagram
-  participant M as 지도·지점 관리
+  participant O as 운영자
   participant D as 작업 관리
+  participant T as 팀 루프
   participant E as Agent
-  M->>D: 지점 revision 변경(삭제·이동)
-  D->>D: 진행 중 목표의 의미 ID 재검증
-  E->>D: 계획(옛 revision 또는 임의 좌표)
-  D-->>E: 거절
+  O->>D: 배치 수정 후 /fleet/layout/reload
+  D->>D: 삭제·팀·통로 변경이면 거절(아무것도 바꾸지 않음)
+  D->>D: 바뀐 지점 revision 올림, snapshot 갱신
+  T->>D: 내리기 전 목적지 확인
+  alt 같은 팀에 빈 자리 있음
+    D->>T: 예약 옮김(reservation_moved)
+  else 없음 또는 입고 지점 비활성
+    D->>T: 팀 보류 LOCATION_INACTIVE
+  end
+  E->>D: 계획·제안(옛 revision, 비활성 지점, 좌표)
+  D-->>E: 거절(STALE_SNAPSHOT, PRECONDITION_FAILED, 형식 오류)
 ```
+
+- 확인한 것:
+  - 단위 시험(지점 장부, 목적지 다시 맞추기, 계획·제안 검증, 좌표 거절).
+  - 작업 관리만 띄운 다시 읽기(비활성 r2 → 재활성 r3, 팀 구성 변경 거절, 2026-12-16).
+  - Isaac 운송 2개(2026-12-16): box_001이 운반을 시작한 직후 목적지 `rack_A-03/L2/0`을 비활성으로 다시 읽자(r2), 도착 전에 같은 선반의 `rack_A-03/L2/2`로 예약을 옮겼고(`reservation_moved`) 두 상자 모두 자리에서 수평 3 cm 안으로 들어갔습니다.
+- 남은 것:
+  - 옮길 자리가 없을 때 `LOCATION_INACTIVE` 보류의 시뮬레이션 재현.
+  - 지점 이동·대기 제안의 실행(지금은 검증 뒤 기록만).
